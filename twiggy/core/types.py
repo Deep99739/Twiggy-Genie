@@ -110,7 +110,7 @@ class Bill(BaseModel):
 
 
 class CartView(BaseModel):
-    cart_id: str
+    cart_id: str | None  # None until the user's first add creates the cart
     version: int
     restaurant: CartRestaurantRef | None
     lines: list[CartLineView]

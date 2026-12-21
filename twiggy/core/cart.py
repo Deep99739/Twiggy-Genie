@@ -1,0 +1,413 @@
+"""The caller's cart: one active cart per user, holding dishes from one restaurant.
+
+The dietary guardrail is enforced here, in code: a dish that breaks the caller's diet or
+allergens is refused with up to three safe alternatives from the same restaurant, and
+nothing about the cart changes. Prices are read from the dish when the cart is shown;
+the order keeps its own snapshot later.
+
+Every mutation locks the active cart row (`SELECT … FOR UPDATE`) and bumps `version`
+by exactly one, so concurrent calls for the same user apply one after another and a
+quote can tell when the cart has changed. Reads never write. Nothing here commits.
+"""
+
+from dataclasses import dataclass
+
+from pydantic import BaseModel
+from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert
+
+from twiggy.core.catalog import restaurant_messages, to_dish_view, untracked_message
+from twiggy.core.constants import (
+    DELIVERY_FEE_INR,
+    MAX_CART_LINES,
+    MAX_CART_TOTAL_INR,
+    MAX_QTY_PER_LINE,
+)
+from twiggy.core.errors import DomainError
+from twiggy.core.geo import haversine_km, travel_minutes
+from twiggy.core.policy import check_dish
+from twiggy.core.tokens import new_id
+from twiggy.core.types import (
+    Bill,
+    BlockedReason,
+    CartLineView,
+    CartRestaurantRef,
+    CartView,
+    Ctx,
+    DishView,
+    LatLng,
+    Message,
+    Profile,
+)
+from twiggy.core.users import get_profile, resolve_address
+from twiggy.db.models import Address, Cart, CartLine, Dish, Restaurant
+
+MAX_SAFE_ALTERNATIVES = 3
+
+
+class CartResult(BaseModel):
+    cart: CartView
+    messages: list[Message]
+
+
+@dataclass
+class LoadedCart:
+    cart: Cart
+    lines: list[tuple[CartLine, Dish]]  # in the order they were added
+    restaurant: Restaurant | None
+
+
+# --- loading ----------------------------------------------------------------------------------
+
+
+async def load_active_cart(ctx: Ctx, *, for_update: bool = False) -> LoadedCart | None:
+    """The caller's active cart with its lines and restaurant, or None if there is none.
+
+    With `for_update`, the cart row stays locked until the transaction ends, and the
+    rows are re-read from the database rather than trusted from the session.
+    """
+    query = select(Cart).where(Cart.user_id == ctx.user_id, Cart.status == "active")
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    cart = await ctx.session.scalar(query)
+    if cart is None:
+        return None
+
+    lines_query = (
+        select(CartLine, Dish)
+        .join(Dish, Dish.id == CartLine.dish_id)
+        .where(CartLine.cart_id == cart.id)
+        .order_by(CartLine.created_at, CartLine.id)
+    )
+    if for_update:
+        lines_query = lines_query.execution_options(populate_existing=True)
+    lines = [(line, dish) for line, dish in await ctx.session.execute(lines_query)]
+    restaurant = (
+        await ctx.session.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
+    )
+    return LoadedCart(cart=cart, lines=lines, restaurant=restaurant)
+
+
+async def _lock_or_create(ctx: Ctx) -> LoadedCart:
+    """Lock the caller's active cart, creating it first if there is none.
+
+    `ON CONFLICT DO NOTHING` on the one-active-cart index makes a concurrent first add
+    wait for the other transaction and then reuse its cart instead of failing.
+    """
+    # Retried because a cart can stop being active (be ordered) between the two statements.
+    for _ in range(3):
+        await ctx.session.execute(
+            insert(Cart)
+            .values(id=new_id("crt"), user_id=ctx.user_id, status="active", version=0)
+            .on_conflict_do_nothing(
+                index_elements=["user_id"], index_where=text("status = 'active'")
+            )
+        )
+        loaded = await load_active_cart(ctx, for_update=True)
+        if loaded is not None:
+            return loaded
+    raise RuntimeError("could not lock an active cart")
+
+
+# --- views and messages -----------------------------------------------------------------------
+
+
+async def _default_origin(ctx: Ctx) -> LatLng | None:
+    try:
+        address: Address = await resolve_address(ctx, None)
+    except DomainError as e:
+        if e.code == "address_not_found":
+            return None
+        raise
+    return LatLng(lat=address.lat, lng=address.lng)
+
+
+def _distance(origin: LatLng, restaurant: Restaurant) -> tuple[float, int]:
+    km = haversine_km(origin, LatLng(lat=restaurant.lat, lng=restaurant.lng))
+    return round(km, 1), travel_minutes(km)
+
+
+def _subtotal(lines: list[tuple[CartLine, Dish]]) -> int:
+    return sum(dish.price * line.quantity for line, dish in lines)
+
+
+def _empty_view() -> CartView:
+    return CartView(
+        cart_id=None,
+        version=0,
+        restaurant=None,
+        lines=[],
+        bill=Bill(subtotal=0, delivery_fee=DELIVERY_FEE_INR, total=DELIVERY_FEE_INR),
+        eta_minutes=None,
+        item_count=0,
+    )
+
+
+async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
+    """The caller's cart as it stands now, with any warnings about it."""
+    profile = profile or await get_profile(ctx)
+    loaded = await load_active_cart(ctx)
+    messages: list[Message] = []
+    if loaded is None:
+        view = _empty_view()
+    else:
+        restaurant = loaded.restaurant if loaded.lines else None
+        travel: int | None = None
+        if restaurant is not None:
+            origin = await _default_origin(ctx)
+            km = 0.0  # with no address, distance is unknown: only the closed check applies
+            if origin is not None:
+                km, travel = _distance(origin, restaurant)
+            messages.extend(restaurant_messages(restaurant, km, travel or 0))
+        subtotal = _subtotal(loaded.lines)
+        max_prep = max((dish.prep_minutes for _, dish in loaded.lines), default=None)
+        view = CartView(
+            cart_id=loaded.cart.id,
+            version=loaded.cart.version,
+            restaurant=(
+                CartRestaurantRef(
+                    id=restaurant.id, name=restaurant.name, is_open=restaurant.is_open
+                )
+                if restaurant is not None
+                else None
+            ),
+            lines=[
+                CartLineView(
+                    line_id=line.id,
+                    dish_id=dish.id,
+                    name=dish.name,
+                    quantity=line.quantity,
+                    unit_price=dish.price,
+                    line_total=dish.price * line.quantity,
+                    veg_type=dish.veg_type,
+                    spice_level=dish.spice_level,
+                    allergens=list(dish.allergens),
+                )
+                for line, dish in loaded.lines
+            ],
+            bill=Bill(
+                subtotal=subtotal,
+                delivery_fee=DELIVERY_FEE_INR,
+                total=subtotal + DELIVERY_FEE_INR,
+            ),
+            eta_minutes=(
+                max_prep + travel if max_prep is not None and travel is not None else None
+            ),
+            item_count=sum(line.quantity for line, _ in loaded.lines),
+        )
+    messages.extend(untracked_message(profile))
+    return CartResult(cart=view, messages=messages)
+
+
+# --- errors -----------------------------------------------------------------------------------
+
+
+def _check_quantity(quantity: int, *, minimum: int) -> None:
+    if not minimum <= quantity <= MAX_QTY_PER_LINE:
+        raise DomainError(
+            "quantity_out_of_range",
+            f"Quantity must be between {minimum} and {MAX_QTY_PER_LINE}.",
+            details={"quantity": quantity, "min": minimum, "max": MAX_QTY_PER_LINE},
+        )
+
+
+def _line_quantity_error(current: int, adding: int) -> DomainError:
+    return DomainError(
+        "quantity_out_of_range",
+        f"The cart already has {current} of this dish; adding {adding} would pass the "
+        f"limit of {MAX_QTY_PER_LINE} per line.",
+        details={"current": current, "adding": adding, "max": MAX_QTY_PER_LINE},
+    )
+
+
+def _total_error(total: int) -> DomainError:
+    return DomainError(
+        "cart_limit_exceeded",
+        f"That would bring the cart to ₹{total}, over the ₹{MAX_CART_TOTAL_INR} limit.",
+        details={"total": total, "limit": MAX_CART_TOTAL_INR},
+    )
+
+
+async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[DishView]:
+    """Up to three dishes from the same restaurant that fit the profile, nearest in price."""
+    origin = await _default_origin(ctx)
+    restaurant = await ctx.session.get(Restaurant, dish.restaurant_id)
+    travel = _distance(origin, restaurant)[1] if origin and restaurant else 0
+    menu = await ctx.session.scalars(select(Dish).where(Dish.restaurant_id == dish.restaurant_id))
+    views = [view for view in (to_dish_view(d, profile, travel) for d in menu) if view.compatible]
+    views.sort(key=lambda v: (abs(v.price - dish.price), -v.rating, v.id))
+    return views[:MAX_SAFE_ALTERNATIVES]
+
+
+async def _blocked_error(
+    ctx: Ctx, dish: Dish, profile: Profile, reasons: list[BlockedReason]
+) -> DomainError:
+    alternatives = await _safe_alternatives(ctx, dish, profile)
+    hint = (
+        " Safe alternatives from the same restaurant are listed in the details."
+        if alternatives
+        else " Nothing else on this restaurant's menu fits your profile."
+    )
+    return DomainError(
+        reasons[0].code,
+        f"{dish.name} cannot be added: {' '.join(r.detail for r in reasons)}{hint}",
+        details={
+            "dish_id": dish.id,
+            "blocked_reasons": [r.model_dump() for r in reasons],
+            "safe_alternatives": [v.model_dump() for v in alternatives],
+        },
+    )
+
+
+# --- tools ------------------------------------------------------------------------------------
+
+
+async def view_cart(ctx: Ctx) -> CartResult:
+    """The caller's cart. Never creates one: with no cart yet, an empty view."""
+    return await _result(ctx)
+
+
+async def add_to_cart(
+    ctx: Ctx, *, dish_id: str, quantity: int = 1, replace_cart: bool = False
+) -> CartResult:
+    """Add a dish, or raise its quantity if it is already in the cart.
+
+    The dish must exist, its restaurant must be open, and it must fit the caller's diet
+    and allergens. A cart holding another restaurant's dishes is refused unless
+    `replace_cart` is set, which empties it first; with dishes from the same restaurant
+    `replace_cart` changes nothing. A refused call leaves the cart as it was.
+    """
+    _check_quantity(quantity, minimum=1)
+    dish = await ctx.session.get(Dish, dish_id)
+    if dish is None:
+        raise DomainError(
+            "not_found", f"No dish with id {dish_id!r}.", details={"dish_id": dish_id}
+        )
+    restaurant = await ctx.session.get(Restaurant, dish.restaurant_id)
+    assert restaurant is not None, "dish without a restaurant"
+    if not restaurant.is_open:
+        raise DomainError(
+            "restaurant_closed",
+            f"{restaurant.name} is closed now and cannot take orders.",
+            details={"restaurant_id": restaurant.id},
+        )
+    profile = await get_profile(ctx)
+    compatible, reasons = check_dish(
+        veg_type=dish.veg_type,
+        jain_friendly=dish.jain_friendly,
+        allergens=dish.allergens,
+        diet=profile.diet,
+        profile_allergens=profile.allergens,
+    )
+    if not compatible:
+        raise await _blocked_error(ctx, dish, profile, reasons)
+
+    loaded = await _lock_or_create(ctx)
+    cart, lines = loaded.cart, loaded.lines
+    replacing = bool(lines) and cart.restaurant_id != dish.restaurant_id
+    if replacing:
+        if not replace_cart:
+            current = loaded.restaurant
+            raise DomainError(
+                "cart_restaurant_conflict",
+                f"Your cart has dishes from {current.name if current else 'another restaurant'}."
+                " A cart holds one restaurant at a time; set replace_cart to empty it first.",
+                details={
+                    "current_restaurant": {
+                        "id": cart.restaurant_id,
+                        "name": current.name if current else None,
+                    },
+                    "requested_restaurant": {"id": restaurant.id, "name": restaurant.name},
+                },
+            )
+        lines = []
+
+    existing = next((line for line, d in lines if d.id == dish.id), None)
+    current_qty = existing.quantity if existing else 0
+    if current_qty + quantity > MAX_QTY_PER_LINE:
+        raise _line_quantity_error(current_qty, quantity)
+    if existing is None and len(lines) + 1 > MAX_CART_LINES:
+        raise DomainError(
+            "cart_limit_exceeded",
+            f"A cart can hold at most {MAX_CART_LINES} different dishes.",
+            details={"lines": len(lines), "limit": MAX_CART_LINES},
+        )
+    total = _subtotal(lines) + dish.price * quantity + DELIVERY_FEE_INR
+    if total > MAX_CART_TOTAL_INR:
+        raise _total_error(total)
+
+    if replacing:
+        await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == cart.id))
+    if existing is not None:
+        existing.quantity = current_qty + quantity
+    else:
+        ctx.session.add(
+            CartLine(id=new_id("ln"), cart_id=cart.id, dish_id=dish.id, quantity=quantity)
+        )
+    cart.restaurant_id = dish.restaurant_id
+    cart.version += 1
+    await ctx.session.flush()
+    return await _result(ctx, profile)
+
+
+async def update_cart_item(
+    ctx: Ctx, *, quantity: int, line_id: str | None = None, dish_id: str | None = None
+) -> CartResult:
+    """Set a line's quantity, picked by `line_id` or `dish_id`; 0 removes the line.
+
+    Setting the quantity it already has changes nothing, including the version.
+    The dish was checked against the profile when it was added, so this does not check
+    it again; preview and placement do.
+    """
+    if (line_id is None) == (dish_id is None):
+        raise DomainError(
+            "invalid_input",
+            "Give exactly one of line_id or dish_id.",
+            details={"line_id": line_id, "dish_id": dish_id},
+        )
+    _check_quantity(quantity, minimum=0)
+    loaded = await load_active_cart(ctx, for_update=True)
+    match = next(
+        (
+            (line, dish)
+            for line, dish in (loaded.lines if loaded else [])
+            if line.id == line_id or (dish_id is not None and dish.id == dish_id)
+        ),
+        None,
+    )
+    if loaded is None or match is None:
+        what = f"line {line_id!r}" if line_id is not None else f"dish {dish_id!r}"
+        raise DomainError(
+            "not_found",
+            f"Your cart has no {what}.",
+            details={"line_id": line_id, "dish_id": dish_id},
+        )
+    line, dish = match
+    cart = loaded.cart
+    others = [(ln, d) for ln, d in loaded.lines if ln is not line]
+    total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR
+    if total > MAX_CART_TOTAL_INR:
+        raise _total_error(total)
+
+    if quantity == line.quantity:
+        return await _result(ctx)  # nothing changes, so the version stays
+    if quantity == 0:
+        await ctx.session.execute(delete(CartLine).where(CartLine.id == line.id))
+        if not others:
+            cart.restaurant_id = None
+    else:
+        line.quantity = quantity
+    cart.version += 1
+    await ctx.session.flush()
+    return await _result(ctx)
+
+
+async def clear_cart(ctx: Ctx) -> CartResult:
+    """Empty the cart. With no cart, or an empty one, nothing changes."""
+    loaded = await load_active_cart(ctx, for_update=True)
+    if loaded is not None and loaded.lines:
+        await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == loaded.cart.id))
+        loaded.cart.restaurant_id = None
+        loaded.cart.version += 1
+        await ctx.session.flush()
+    return await _result(ctx)

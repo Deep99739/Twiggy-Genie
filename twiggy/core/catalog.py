@@ -230,7 +230,30 @@ def _distance(caller: _Caller, restaurant: Restaurant) -> tuple[float, int]:
     return round(km, 1), travel_minutes(km)
 
 
-def _untracked_message(profile: Profile) -> list[Message]:
+def restaurant_messages(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
+    """Warnings about a restaurant itself: closed now, or far from the delivery address."""
+    messages: list[Message] = []
+    if not restaurant.is_open:
+        messages.append(
+            Message(
+                code="restaurant_closed",
+                severity="recoverable",
+                content=f"{restaurant.name} is closed now and cannot take orders.",
+            )
+        )
+    if km > FAR_DISTANCE_KM:
+        messages.append(
+            Message(
+                code="far_restaurant",
+                severity="requires_buyer_review",
+                content=f"{restaurant.name} is in {restaurant.city}, {km:.0f} km away. "
+                f"Delivery would take about {travel} minutes.",
+            )
+        )
+    return messages
+
+
+def untracked_message(profile: Profile) -> list[Message]:
     if not profile.allergens_untracked:
         return []
     names = ", ".join(profile.allergens_untracked)
@@ -416,7 +439,7 @@ async def search_restaurants(
     for dish in all_dishes:
         dishes.setdefault(dish.restaurant_id, []).append(dish)
 
-    messages = _untracked_message(profile)
+    messages = untracked_message(profile)
     for phrase in query_diet.not_applied:
         messages.append(
             Message(
@@ -619,25 +642,8 @@ async def get_menu(
     ]
     views.sort(key=lambda d: (not d.compatible, -d.rating, d.id))
 
-    messages: list[Message] = []
-    if not restaurant.is_open:
-        messages.append(
-            Message(
-                code="restaurant_closed",
-                severity="recoverable",
-                content=f"{restaurant.name} is closed now and cannot take orders.",
-            )
-        )
-    if km > FAR_DISTANCE_KM:
-        messages.append(
-            Message(
-                code="far_restaurant",
-                severity="requires_buyer_review",
-                content=f"{restaurant.name} is in {restaurant.city}, {km:.0f} km away. "
-                f"Delivery would take about {travel} minutes.",
-            )
-        )
-    messages.extend(_untracked_message(caller.profile))
+    messages = restaurant_messages(restaurant, km, travel)
+    messages.extend(untracked_message(caller.profile))
 
     return MenuResult(
         restaurant=RestaurantInfo(

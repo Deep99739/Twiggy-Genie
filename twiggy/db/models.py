@@ -169,11 +169,15 @@ class Cart(Base):
 class CartLine(Base):
     __tablename__ = "cart_lines"
     __table_args__ = (UniqueConstraint("cart_id", "dish_id"),)
+    # Fetch created_at on insert so it is never lazy-loaded (which async sessions forbid).
+    __mapper_args__ = {"eager_defaults": True}
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     cart_id: Mapped[str] = mapped_column(Text, ForeignKey("carts.id", ondelete="CASCADE"))
     dish_id: Mapped[str] = mapped_column(Text, ForeignKey("dishes.id"))
     quantity: Mapped[int] = mapped_column(Integer)
+    # Orders lines by when they were added; clock_timestamp() advances within a transaction.
+    created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
 
 
 class Quote(Base):
