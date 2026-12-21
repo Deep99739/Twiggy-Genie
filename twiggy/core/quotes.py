@@ -211,6 +211,24 @@ def profile_conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError 
     )
 
 
+def spend_limit_error(total: int, limit: int | None) -> DomainError | None:
+    """`over_spend_limit` when `total` is above the user's agent spend limit.
+
+    Unlike the ₹2,000 rule and the profile budget there is nothing to acknowledge: only
+    the user can raise the limit, in Settings.
+    """
+    if limit is None or total <= limit:
+        return None
+    return DomainError(
+        "over_spend_limit",
+        f"The total is ₹{total:,}, above the ₹{limit:,} spend limit the user set for "
+        "orders placed through an agent. Tell the user; only they can raise it, in Settings "
+        "on the Twiggy website.",
+        severity="requires_buyer_input",
+        details={"total": total, "agent_spend_limit": limit},
+    )
+
+
 def ack_reasons_for(total: int, budget: int | None) -> list[AckReason]:
     reasons: list[AckReason] = []
     if total > REASK_THRESHOLD_INR:
@@ -239,10 +257,11 @@ async def preview_order(
 ) -> PreviewResult:
     """Price the caller's cart for an address and issue a ten-minute confirmation id.
 
-    Refuses an empty cart, a closed restaurant, any line that no longer fits the
-    current profile, an address that is not the caller's, and a total above
-    `max_total`. A refused preview changes nothing; a successful one supersedes the
-    caller's earlier active quotes.
+    Refuses, in this order: an empty cart, a closed restaurant, any line that no longer
+    fits the current profile, an address that is not the caller's, a total above the
+    cart cap, above the user's agent spend limit (`over_spend_limit`, no acknowledgment
+    path) or above `max_total`. A refused preview changes nothing; a successful one
+    supersedes the caller's earlier active quotes.
     """
     _check_max_total(max_total)
     now = ctx.now()
@@ -280,6 +299,8 @@ async def preview_order(
     # Only reachable when a dish was repriced after it was added: the cart refuses it.
     if total > MAX_CART_TOTAL_INR:
         raise total_error(total)
+    if (limit_error := spend_limit_error(total, profile.agent_spend_limit)) is not None:
+        raise limit_error
     if max_total is not None and total > max_total:
         raise DomainError(
             "over_request_budget",

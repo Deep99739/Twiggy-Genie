@@ -82,7 +82,10 @@ class Session(Base):
 
 class Profile(Base):
     __tablename__ = "profiles"
-    __table_args__ = (CheckConstraint(one_of("diet", DIETS), name="diet"),)
+    __table_args__ = (
+        CheckConstraint(one_of("diet", DIETS), name="diet"),
+        CheckConstraint("agent_spend_limit BETWEEN 1 AND 100000", name="agent_spend_limit_range"),
+    )
 
     user_id: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
@@ -96,6 +99,9 @@ class Profile(Base):
     onboarded: Mapped[bool] = mapped_column(Boolean, server_default="false")
     # Whether Genie may infer a usual order from past orders (core/memory.py).
     memory_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    # A per-order ceiling on what an agent may preview, in rupees; None is no limit. Set
+    # only from a signed-in browser session (PATCH /api/v1/profile), never with a token.
+    agent_spend_limit: Mapped[int | None] = mapped_column(Integer)
 
 
 class Address(Base):

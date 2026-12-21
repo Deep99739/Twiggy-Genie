@@ -38,6 +38,8 @@ DEFAULT_CITY: City = "Bengaluru"
 ALLOWED_DIETS: list[str] = [*get_args(Diet), "vegan"]
 ALLOWED_CITIES: list[str] = list(CITY_CENTROIDS)
 MAX_BUDGET = 10_000_000  # rupees; far above any real order, well inside the int column
+MIN_AGENT_SPEND_LIMIT = 1
+MAX_AGENT_SPEND_LIMIT = 100_000  # rupees; the profiles CHECK constraint holds the same range
 _DIGITS = re.compile(r"[0-9]{1,10}")  # bounded so int() never sees a huge string
 
 
@@ -91,6 +93,29 @@ def _parse_budget(value: object) -> int | None:
     if budget is None or budget < 0 or budget > MAX_BUDGET:
         raise _invalid("budget", "budget must be a whole, non-negative number of rupees or null.")
     return budget
+
+
+def _parse_spend_limit(value: object) -> int | None:
+    """A JSON whole number of rupees from 1 to 100,000, or None for no limit.
+
+    Stricter than the budget: no numeric strings, floats or booleans, since the only
+    caller is the Settings page, which sends a number.
+    """
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not MIN_AGENT_SPEND_LIMIT <= value <= MAX_AGENT_SPEND_LIMIT
+    ):
+        raise _invalid(
+            "agent_spend_limit",
+            f"agent_spend_limit must be a whole number of rupees from {MIN_AGENT_SPEND_LIMIT} "
+            f"to {MAX_AGENT_SPEND_LIMIT:,}, or null for no limit.",
+            min=MIN_AGENT_SPEND_LIMIT,
+            max=MAX_AGENT_SPEND_LIMIT,
+        )
+    return value
 
 
 def _untracked_warning(untracked: list[str]) -> str:
@@ -162,6 +187,7 @@ async def _profile_view(session: AsyncSession, row: ProfileRow) -> Profile:
             "city": row.city,
             "default_address": _address_view(address) if address else None,
             "memory_enabled": row.memory_enabled,
+            "agent_spend_limit": row.agent_spend_limit,
         }
     )
 
@@ -268,6 +294,36 @@ async def update_profile(
         await _follow_city(ctx, parsed_city)
     if parsed_budget is not UNSET:
         row.budget = parsed_budget
+    await ctx.session.flush()
+    return await _profile_view(ctx.session, row)
+
+
+async def set_agent_spend_limit(ctx: Ctx, limit: object) -> Profile:
+    """Set the caller's agent spend limit; None removes it.
+
+    Only the signed-in web app may call this (PATCH /api/v1/profile with a session
+    cookie): no tool, token or Genie path reaches it. A lowered limit supersedes the
+    caller's live preview when its total is now above the limit, so a confirmation
+    issued under the old limit can never be placed.
+
+    Takes the caller's mutex row exclusively, as an address change does: a preview in
+    flight (which holds it shared) finishes first and its quote is then superseded here,
+    and a preview that starts later waits and reads the new limit.
+    """
+    parsed = _parse_spend_limit(limit)
+    await _lock_addresses(ctx)
+    row = await _profile_row(ctx)
+    row.agent_spend_limit = parsed
+    if parsed is not None:
+        await ctx.session.execute(
+            update(Quote)
+            .where(
+                Quote.user_id == ctx.user_id,
+                Quote.status == "active",
+                Quote.total > parsed,
+            )
+            .values(status="superseded")
+        )
     await ctx.session.flush()
     return await _profile_view(ctx.session, row)
 

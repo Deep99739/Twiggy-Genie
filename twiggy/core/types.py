@@ -32,6 +32,7 @@ ErrorCode = Literal[
     "quantity_out_of_range",
     "cart_limit_exceeded",
     "over_request_budget",
+    "over_spend_limit",
     "address_not_found",
     "confirmation_invalid",
     "confirmation_expired",
@@ -166,6 +167,7 @@ class Profile(BaseModel):
     city: City | None
     default_address: AddressView | None
     memory_enabled: bool = True
+    agent_spend_limit: int | None
 
 
 @dataclass(frozen=True)
