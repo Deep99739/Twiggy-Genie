@@ -84,7 +84,7 @@ async def test_the_tool_answers_the_same_shape_as_the_route(server: str):
     async with Client(transport, timeout=30) as client:
         tools = {t.name: t for t in await client.list_tools()}
         tool = tools["get_suggestions"]
-        assert len(tools) == 14
+        assert len(tools) == 17
         assert tool.input_schema.get("properties", {}) == {}
         assert tool.annotations is not None
         assert tool.annotations.model_dump(exclude_none=True, by_alias=True) == {

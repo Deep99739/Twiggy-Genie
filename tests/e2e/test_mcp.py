@@ -287,11 +287,11 @@ async def test_server_identifies_as_twiggy(base_url: str, mcp: McpFactory, mint_
 # --- the tool list -------------------------------------------------------------------------
 
 
-async def test_lists_fourteen_typed_tools(mcp: McpFactory, mint_token: MintToken):
+async def test_lists_seventeen_typed_tools(mcp: McpFactory, mint_token: MintToken):
     async with mcp(await mint_token()) as c:
         tools = await c.list_tools()
         names = {t.name for t in tools}
-        assert {"get_suggestions", "reorder"} <= names and len(tools) == 14
+        assert {"get_suggestions", "reorder", "lock_group_order"} <= names and len(tools) == 17
         add = next(t for t in tools if t.name == "add_to_cart")
         assert "dish_id" in add.input_schema["properties"]
         assert add.output_schema is not None and add.output_schema["type"] == "object"

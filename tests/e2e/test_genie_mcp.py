@@ -40,6 +40,9 @@ ALL_TOOLS = {
     "get_profile",
     "get_suggestions",
     "reorder",
+    "start_group_order",
+    "get_group_order",
+    "lock_group_order",
 }
 
 

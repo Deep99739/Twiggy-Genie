@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.conftest import MakeUser
 from tests.support import Clock, find_dish
 from twiggy.config import get_settings
-from twiggy.core import cart, catalog, orders, quotes
+from twiggy.core import cart, catalog, groups, orders, quotes
 from twiggy.core.audit import list_audit
 from twiggy.core.types import Ctx
 from twiggy.db.models import AuditEvent, Order, Quote
@@ -51,6 +51,9 @@ SPEC_ORDER = [
     "get_profile",
     "get_suggestions",
     "reorder",
+    "start_group_order",
+    "get_group_order",
+    "lock_group_order",
 ]
 # (readOnly, destructive, idempotent), from the spec's tool table.
 HINTS = {
@@ -68,6 +71,9 @@ HINTS = {
     "get_profile": (True, False, True),
     "get_suggestions": (True, False, True),
     "reorder": (False, False, True),
+    "start_group_order": (False, False, False),
+    "get_group_order": (True, False, True),
+    "lock_group_order": (False, True, True),
 }
 CORE = {
     "search_restaurants": catalog.search_restaurants,
@@ -82,6 +88,9 @@ CORE = {
     "cancel_order": orders.cancel_order,
     "list_orders": orders.list_orders,
     "reorder": cart.reorder,
+    "start_group_order": groups.start_group,
+    "get_group_order": groups.get_group,
+    "lock_group_order": groups.lock_group,
 }
 NAIVE_NOW = datetime(2026, 12, 21, 10, 0)  # no tzinfo
 
@@ -133,7 +142,7 @@ async def _placed(run: Run) -> dict[str, Any]:
 
 def test_tool_list():
     names = [t.name for t in TOOLS]
-    assert set(REQUIRED) <= set(names) and "get_suggestions" in names and len(names) == 14
+    assert set(REQUIRED) <= set(names) and "get_suggestions" in names and len(names) == 17
     for t in TOOLS:
         assert t.input.model_json_schema()["type"] == "object"
         assert t.output.model_json_schema()["type"] == "object"
@@ -168,7 +177,7 @@ def test_every_tool_has_a_title_a_description_and_its_own_output_model():
         schema = t.output.model_json_schema()
         assert "anyOf" not in schema and "oneOf" not in schema
         assert schema["required"] == ["ok"]
-    assert len(outputs) == 14
+    assert len(outputs) == 17
 
 
 def test_fixed_description_copy():
