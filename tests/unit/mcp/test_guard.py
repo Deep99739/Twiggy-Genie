@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.support import Clock
 from twiggy.api.app import create_app
 from twiggy.config import get_settings
+from twiggy.core.tokens import mint_api_token
 from twiggy.core.users import create_eval_user
 from twiggy.mcp.server import MCP_MAX_BODY_BYTES, RequestCounter
 
@@ -49,31 +50,65 @@ async def _guarded(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncItera
         yield c
 
 
-async def _token(sessionmaker: async_sessionmaker[AsyncSession], clock: Clock) -> str:
+async def _user_tokens(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock, extra: int = 0
+) -> list[str]:
+    """A new user's eval token, plus `extra` personal tokens of the same user."""
     async with sessionmaker() as s:
         user = await create_eval_user(s, {}, clock.now())
+        tokens = [user.token]
+        for i in range(extra):
+            tokens.append(await mint_api_token(s, user.user_id, "personal", f"t{i}", clock.now()))
         await s.commit()
-    return user.token
+    return tokens
 
 
-async def test_each_token_is_rate_limited(
-    low_limit: None, sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
-):
-    token, other = await _token(sessionmaker, clock), await _token(sessionmaker, clock)
-    # The guard counts in real one-minute windows; start well inside one.
+async def _token(sessionmaker: async_sessionmaker[AsyncSession], clock: Clock) -> str:
+    return (await _user_tokens(sessionmaker, clock))[0]
+
+
+async def _fresh_minute() -> None:
+    """The guard counts in real one-minute windows; start well inside one."""
     if time.time() % 60 > 50:
         await asyncio.sleep(60 - time.time() % 60 + 0.5)
-    auth = {**HDR, "authorization": f"Bearer {token}", "origin": "http://localhost:6274"}
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {**HDR, "authorization": f"Bearer {token}", "origin": "http://localhost:6274"}
+
+
+async def test_each_user_is_rate_limited(
+    low_limit: None, sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    (token,), (other,) = (
+        await _user_tokens(sessionmaker, clock),
+        await _user_tokens(sessionmaker, clock),
+    )
+    await _fresh_minute()
     async with _guarded(sessionmaker) as guarded:
-        answers = [await guarded.post("/mcp", headers=auth, json=RPC) for _ in range(LIMIT + 2)]
-        fresh = {**HDR, "authorization": f"Bearer {other}"}
-        other_token = await guarded.post("/mcp", headers=fresh, json=RPC)
+        answers = [
+            await guarded.post("/mcp", headers=_bearer(token), json=RPC) for _ in range(LIMIT + 2)
+        ]
+        other_user = await guarded.post("/mcp", headers=_bearer(other), json=RPC)
     assert [r.status_code for r in answers] == [200] * LIMIT + [429, 429]
     limited = answers[-1]
     assert 1 <= int(limited.headers["retry-after"]) <= 60
     assert limited.json()["error"] == "rate_limited"
     assert "access-control-allow-origin" in limited.headers  # readable by browser clients
-    assert other_token.status_code == 200  # each token has its own count
+    assert other_user.status_code == 200  # another user has their own budget
+
+
+async def test_a_users_tokens_share_one_budget(
+    low_limit: None, sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    """Rotating tokens does not reset the count: the key is the verified user."""
+    tokens = await _user_tokens(sessionmaker, clock, extra=LIMIT)
+    await _fresh_minute()
+    async with _guarded(sessionmaker) as guarded:
+        statuses = [
+            (await guarded.post("/mcp", headers=_bearer(t), json=RPC)).status_code for t in tokens
+        ]
+    assert statuses == [200] * LIMIT + [429]
 
 
 async def test_body_over_the_cap_is_413(

@@ -159,15 +159,20 @@ def limited_server(
         yield url
 
 
-async def test_each_token_is_rate_limited(limited_server: str):
-    """Over the per-token limit: 429 with Retry-After; other tokens are unaffected."""
-    first = (await post_token(limited_server, VEG)).json()["token"]
+async def test_each_user_is_rate_limited(limited_server: str, mint_internal: MintInternal):
+    """Over the per-user limit: 429 with Retry-After, whichever of the user's tokens is
+    used; another user is unaffected."""
+    user = (await post_token(limited_server, VEG)).json()
     second = (await post_token(limited_server, VEG)).json()["token"]
+    now = datetime.now(UTC)
+    # The same user's eval token and two internal tokens (as Genie mints per turn).
+    same_user = [user["token"], mint_internal(user["user_id"], now)]
+    same_user.append(mint_internal(user["user_id"], now + timedelta(seconds=1)))
     if time.time() % 60 > 50:  # the limit counts real one-minute windows
         await asyncio.sleep(60 - time.time() % 60 + 0.5)
     answers = [
-        await _post(limited_server, {"authorization": f"Bearer {first}"})
-        for _ in range(E2E_RATE_LIMIT + 2)
+        await _post(limited_server, {"authorization": f"Bearer {same_user[i % 3]}"})
+        for i in range(E2E_RATE_LIMIT + 2)
     ]
     assert [r.status_code for r in answers] == [200] * E2E_RATE_LIMIT + [429, 429]
     refused = answers[-1]
@@ -175,7 +180,7 @@ async def test_each_token_is_rate_limited(limited_server: str):
     assert refused.json()["error"] == "rate_limited"
     assert "register" not in refused.text.lower()
     # The official client sees the refusal as an error, not as a tool result.
-    transport = StreamableHttpTransport(f"{limited_server}/mcp", auth=first)
+    transport = StreamableHttpTransport(f"{limited_server}/mcp", auth=same_user[2])
     with pytest.raises(Exception):  # noqa: B017 - the client's own error type for an HTTP 429
         async with Client(transport, timeout=30) as client:
             await client.list_tools()

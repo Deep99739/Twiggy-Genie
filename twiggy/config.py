@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_HOPS: int = 0
     ORDER_SIM_SECONDS_PER_MINUTE: float = 3
     COOKIE_SECURE: bool = False
-    MCP_RATE_PER_MINUTE: int = Field(default=600, ge=1)  # requests per token, per process
+    MCP_RATE_PER_MINUTE: int = Field(
+        default=600, ge=1
+    )  # requests per user (all tokens), per process
     GENIE_MODEL: str = "anthropic:claude-sonnet-5-5"
     GENIE_INTENT_MODEL: str = "anthropic:claude-haiku-5-5"
     ALLOW_MOCK_MODELS: bool = False

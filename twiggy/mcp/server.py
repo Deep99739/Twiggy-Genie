@@ -13,9 +13,9 @@ FastMCP and gets 401 with `WWW-Authenticate: Bearer` and a plain explanation. Th
 ours rather than FastMCP's `TokenVerifier` because FastMCP's 401 text tells clients to
 "re-register", which is OAuth advice that does not apply to these tokens.
 
-The guard also limits each token to MCP_RATE_PER_MINUTE requests a minute (429 with
-Retry-After) and each request body to MCP_MAX_BODY_BYTES (413), so a free eval token
-cannot be used to flood the server or make it buffer huge bodies.
+The guard also limits each user to MCP_RATE_PER_MINUTE requests a minute, across all of
+their tokens (429 with Retry-After), and each request body to MCP_MAX_BODY_BYTES (413),
+so a free eval token cannot be used to flood the server or make it buffer huge bodies.
 """
 
 import json
@@ -41,7 +41,7 @@ from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
 from twiggy.config import get_settings
 from twiggy.core.ratelimit import retry_after_seconds, window_start
-from twiggy.core.tokens import hash_token, verify_bearer
+from twiggy.core.tokens import verify_bearer
 from twiggy.db.session import get_sessionmaker
 from twiggy.mcp.envelope import Envelope, dump, fail_internal
 from twiggy.mcp.tools import TOOLS, ToolDef, run_tool
@@ -131,9 +131,11 @@ def _refused(status: int, error: str, description: str, **headers: str) -> JSONR
 class RequestCounter:
     """Requests per key in fixed one-minute windows, counted in this process's memory.
 
-    Memory, not the `rate_limits` table, so the guard adds no database write to every
-    MCP request. The app runs as one process; with several, each allows `limit` itself.
-    Only the current window is kept, so memory is bounded by the keys seen in one minute.
+    Memory, not the `rate_limits` table: the shared table would add an upsert (a write)
+    to every MCP request, which the guard otherwise only reads. The app is deployed as one
+    process; with N processes or instances each allows `limit`, so the effective limit
+    becomes N times it. Only the current window is kept, so memory is bounded by the keys
+    seen in one minute.
     """
 
     def __init__(self, limit: int) -> None:
@@ -191,7 +193,7 @@ def _replay(body: bytes, receive: Receive) -> Receive:
 
 class BearerGuard:
     """ASGI guard in front of the MCP app: every request needs a valid bearer token, stays
-    within its token's per-minute limit, and has a body of at most MCP_MAX_BODY_BYTES.
+    within its user's per-minute limit, and has a body of at most MCP_MAX_BODY_BYTES.
 
     The verified user rides into the MCP app the way FastMCP's own auth would put it
     (`scope["user"]`, an `AuthenticatedUser`), so tools read it with `get_access_token()`.
@@ -212,12 +214,14 @@ class BearerGuard:
         if token is None or user_id is None:
             await _unauthorized(token is not None)(scope, receive, send)
             return
-        retry_after = self._counter.hit(hash_token(token), self._runtime.now())
+        # Keyed on the verified user, not the token: one user can hold many tokens
+        # (several personal ones; Genie signs a fresh internal one per turn).
+        retry_after = self._counter.hit(f"mcp:{user_id}", self._runtime.now())
         if retry_after is not None:
             refusal = _refused(
                 429,
                 "rate_limited",
-                f"More than {self._counter.limit} requests a minute with this token; "
+                f"More than {self._counter.limit} requests a minute for this user; "
                 "retry after Retry-After seconds.",
                 **{"Retry-After": str(retry_after)},
             )
