@@ -1,0 +1,83 @@
+"""The one result shape every MCP tool and REST route returns.
+
+Success is `{ok: true, ...data, messages}`; failure is
+`{ok: false, error: {code, message, severity, details?}, messages: []}`. Each tool's
+output model subclasses `Envelope` and adds its data fields as optional, so the output
+schema stays one flat object rather than a root `anyOf`, which some clients reject.
+
+Pure Pydantic: no transport imports, so the API layer can share it.
+"""
+
+import logging
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from twiggy.core.errors import DomainError
+from twiggy.core.types import ErrorCode, Message, Severity
+
+logger = logging.getLogger(__name__)
+
+INTERNAL_ERROR_MESSAGE = "Something went wrong on our side. Try again."
+INVALID_INPUT_MESSAGE = "Invalid input."
+
+
+class ErrorBody(BaseModel):
+    code: ErrorCode
+    message: str
+    severity: Severity
+    details: dict[str, Any] | None = None
+
+
+class Envelope(BaseModel):
+    ok: bool
+    error: ErrorBody | None = None
+    messages: list[Message] = []
+
+
+def ok[E: Envelope](model: type[E], result: BaseModel) -> E:
+    """Wrap a core result in `model` with `ok=True`, copying every field (messages included).
+
+    A result field the envelope does not declare is a programming error, not a runtime
+    condition, so it raises instead of being dropped silently.
+    """
+    names = list(type(result).model_fields)
+    reserved = {"ok", "error"} & set(names)
+    if reserved:
+        raise TypeError(f"{type(result).__name__} must not define {sorted(reserved)}")
+    undeclared = [n for n in names if n not in model.model_fields]
+    if undeclared:
+        raise TypeError(
+            f"{model.__name__} does not declare {undeclared} from {type(result).__name__}"
+        )
+    return model(ok=True, **{n: getattr(result, n) for n in names})
+
+
+def fail[E: Envelope](model: type[E], err: Exception) -> E:
+    """Turn any exception into a failure envelope without leaking internals."""
+    return model(ok=False, error=_error_body(err), messages=[])
+
+
+def dump(env: Envelope) -> dict[str, Any]:
+    return env.model_dump(mode="json", exclude_none=True)
+
+
+def _error_body(err: Exception) -> ErrorBody:
+    if isinstance(err, DomainError):
+        return ErrorBody(
+            code=err.code, message=err.message, severity=err.severity, details=err.details
+        )
+    if isinstance(err, ValidationError):
+        # Only the path and pydantic's message: input values may be huge or sensitive.
+        errors = [
+            {"field": ".".join(str(part) for part in e["loc"]), "message": e["msg"]}
+            for e in err.errors(include_url=False, include_context=False, include_input=False)
+        ]
+        return ErrorBody(
+            code="invalid_input",
+            message=INVALID_INPUT_MESSAGE,
+            severity="recoverable",
+            details={"errors": errors},
+        )
+    logger.error("unexpected error in tool call", exc_info=err)
+    return ErrorBody(code="internal_error", message=INTERNAL_ERROR_MESSAGE, severity="recoverable")
