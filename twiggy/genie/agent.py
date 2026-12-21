@@ -88,6 +88,7 @@ from twiggy.genie.intent import parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import resolve_model
 from twiggy.genie.prompt import build_system_prompt
+from twiggy.genie.speech import ERROR_SPEECH, spoken_text
 
 logger = logging.getLogger(__name__)
 
@@ -631,8 +632,14 @@ class _Turn:
             await session.commit()
 
 
-async def _drive(turn: _Turn, emit: Callable[[dict[str, Any]], None]) -> None:
-    """Play the turn to the end, whatever happens; `done` is always the last event."""
+async def _drive(
+    turn: _Turn, emit: Callable[[dict[str, Any]], None], *, voice: bool = False
+) -> None:
+    """Play the turn to the end, whatever happens; `done` is always the last event.
+
+    With `voice`, one `speech` event comes just before `done`, derived from the turn's
+    parts; it is not recorded, so it is never stored.
+    """
     try:
         try:
             async with connect_twiggy(turn.user_id, turn.now) as tw:
@@ -647,6 +654,13 @@ async def _drive(turn: _Turn, emit: Callable[[dict[str, Any]], None]) -> None:
         except Exception:
             logger.exception("could not store a Genie turn")
     finally:
+        if voice:
+            try:
+                said = spoken_text(ev.fold_parts(turn.events))
+            except Exception:
+                logger.exception("could not build the spoken reply")
+                said = ERROR_SPEECH
+            emit(ev.speech(said))
         emit(ev.done())
 
 
@@ -658,8 +672,10 @@ async def run_turn(
     model: Model | None = None,
     intent_model: Model | None = None,
     sessionmaker: async_sessionmaker[AsyncSession] | None = None,
+    voice: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Play one turn for `user_id` and yield its events, `done` last.
+    """Play one turn for `user_id` and yield its events, `done` last (`speech` just before
+    it when `voice`).
 
     The turn runs in its own task, so a client that disconnects mid-stream does not cut
     it short: an order being placed is placed, and the turn is stored either way.
@@ -675,7 +691,7 @@ async def run_turn(
         sessionmaker=sessionmaker if sessionmaker is not None else get_sessionmaker(),
     )
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-    task = asyncio.create_task(_drive(turn, queue.put_nowait))
+    task = asyncio.create_task(_drive(turn, queue.put_nowait, voice=voice))
     _running.add(task)
     task.add_done_callback(_running.discard)
     while True:

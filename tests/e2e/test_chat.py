@@ -80,21 +80,35 @@ Orders = Callable[[str], Awaitable[list[dict[str, Any]]]]
 def chat(base_url: str) -> Chat:
     """`await chat(token, text, mock=None)`: one turn, read to the end. Asserts a clean stream:
     200, `done` last and only once, one `usage`, its tool list matching the tool events, and
-    no `error` unless `expect_error`."""
+    no `error` unless `expect_error`. With `voice=True` the body says `"voice": true` and
+    exactly one `speech` comes just before `done`; without it there is no `speech` at all."""
 
     async def _chat(
-        token: str, text: str, mock: dict[str, Any] | None = None, *, expect_error: bool = False
+        token: str,
+        text: str,
+        mock: dict[str, Any] | None = None,
+        *,
+        expect_error: bool = False,
+        voice: bool = False,
     ) -> Turn:
         headers = {"authorization": f"Bearer {token}"}
         if mock is not None:
             headers["x-genie-mock"] = mock_header(mock)
+        body: dict[str, Any] = {"message": text}
+        if voice:
+            body["voice"] = True
         async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
-            r = await http.post("/api/chat", json={"message": text}, headers=headers)
+            r = await http.post("/api/chat", json=body, headers=headers)
         assert r.status_code == 200, r.text
         turn = Turn(r.status_code, r.headers, parse_sse(r.text))
         assert turn.events[-1] == {"type": "done"}
         assert len(turn.of("done")) == 1 and len(turn.of("usage")) == 1
         assert turn.tool_calls == [e["name"] for e in turn.of("tool_start")]
+        if voice:
+            assert len(turn.of("speech")) == 1 and turn.events[-2]["type"] == "speech"
+            assert isinstance(turn.events[-2]["text"], str) and turn.events[-2]["text"]
+        else:
+            assert turn.of("speech") == []
         if not expect_error:
             assert turn.of("error") == []
         return turn
@@ -820,3 +834,98 @@ async def test_my_usual_reorders_and_stops_at_a_preview(
 
     placed = await chat(token, "yes")
     assert len(placed.of("order")) == 1 and len(await orders(token)) == 3
+
+
+# --- voice ------------------------------------------------------------------------------------
+
+
+def speech(t: Turn) -> str:
+    (event,) = t.of("speech")
+    return event["text"]
+
+
+async def test_a_voice_preview_is_read_back_from_server_data(chat: Chat, token: str, rest: Any):
+    mock = {"intent": ORDER, "steps": preview_steps(2)}
+    t = await chat(token, "two mysore masala dosa", mock, voice=True)
+    (card,) = t.of("preview")
+    data = card["preview"]["order_preview"]
+    assert speech(t) == (
+        f"2 × Mysore Masala Dosa from {data['restaurant']['name']}. "
+        f"Total {data['bill']['total']:,} rupees, arriving in about {data['eta_minutes']} "
+        "minutes. Say yes to place the order."
+    )
+    assert t.events[-3:-1] == [t.usage, t.of("speech")[0]]
+    # Speech is derived, never stored: the stored turn has no speech part.
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert all(p["type"] != "speech" for turn in turns for p in turn["parts"])
+
+
+async def test_a_spoken_yes_places_the_order(chat: Chat, token: str, orders: Orders):
+    mock = {"intent": ORDER, "steps": preview_steps()}
+    first = await chat(token, "one mysore masala dosa", mock, voice=True)
+    assert speech(first).endswith("Say yes to place the order.") and await orders(token) == []
+    placed = await chat(token, "yes", voice=True)
+    assert len(placed.of("order")) == 1 and len(await orders(token)) == 1
+    assert placed.tool_calls == ["place_order"] and placed.model_calls == 0
+    name = placed.of("order")[0]["order"]["restaurant"]["name"]
+    assert speech(placed).startswith("Order placed with")
+    assert speech(placed) == f"Order placed with {name}. I'll tell you when it's on the way."
+
+
+async def test_a_voice_confirm_again_asks_for_a_second_yes(chat: Chat, token: str, orders: Orders):
+    mock = {"intent": ORDER, "steps": preview_steps(6)}  # above ₹2,000
+    await chat(token, "six mysore masala dosa", mock, voice=True)
+    first = await chat(token, "yes", voice=True)
+    (again,) = first.of("preview")
+    total = again["preview"]["order_preview"]["bill"]["total"]
+    assert speech(first) == (
+        f"The total is {total:,} rupees, which is above 2,000 rupees. Say yes again to place it."
+    )
+    assert await orders(token) == []
+    second = await chat(token, "yes", voice=True)
+    assert speech(second).startswith("Order placed with") and len(await orders(token)) == 1
+
+
+async def test_a_voice_clarify_speaks_the_question(chat: Chat, token: str):
+    t = await chat(token, "something nice", {"intent": {**ORDER, "has_target": False}}, voice=True)
+    (clarify,) = t.of("clarify")
+    assert speech(t) == clarify["question"]
+
+
+async def test_a_voice_error_speaks_a_generic_sentence(chat: Chat, token: str):
+    t = await chat(
+        token, "dosa please", {"intent": ORDER, "steps": []}, expect_error=True, voice=True
+    )
+    assert t.of("error") and speech(t) == "Sorry, something went wrong. Please try again."
+    assert [e["type"] for e in t.events[-4:]] == ["error", "usage", "speech", "done"]
+
+
+async def test_voice_model_text_is_spoken_when_there_is_no_card(chat: Chat, token: str):
+    mock = {"intent": SMALLTALK, "steps": [{"text": "**Hello!** I can help you order food."}]}
+    t = await chat(token, "hi", mock, voice=True)
+    assert speech(t) == "Hello! I can help you order food."
+
+
+@pytest.mark.parametrize("voice", ["true", 1, 0, None, [], {}])
+async def test_voice_must_be_a_boolean(base_url: str, token: str, voice: Any):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.post(
+            "/api/chat",
+            json={"message": "hi", "voice": voice},
+            headers={"authorization": f"Bearer {token}"},
+        )
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["details"] == {"field": "voice"}
+
+
+async def test_voice_false_is_the_plain_stream(chat: Chat, base_url: str, token: str):
+    mock = {"intent": SMALLTALK, "steps": [{"text": "Hello."}]}
+    async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
+        r = await http.post(
+            "/api/chat",
+            json={"message": "hi", "voice": False},
+            headers={"authorization": f"Bearer {token}", "x-genie-mock": mock_header(mock)},
+        )
+    assert r.status_code == 200
+    events = parse_sse(r.text)
+    assert [e["type"] for e in events] == ["text", "usage", "done"]

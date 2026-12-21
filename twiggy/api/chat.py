@@ -1,11 +1,13 @@
 """/api/chat: talk to Genie. The conversation lives on the server; the browser sends only
 the new message.
 
-`POST /api/chat` takes `{"message": str}` (1 to MAX_CHAT_MESSAGE_CHARS characters) and
-answers `text/event-stream` (see twiggy.genie.stream for the events). Before a turn starts
-the route checks, in order: who is calling (a bearer token, or the session cookie with
-the CSRF rule), the body, the mock header, and the per-user turn limit. A refusal is a
-plain JSON error, never a stream. `GET` lists the caller's turns; `DELETE` clears them.
+`POST /api/chat` takes `{"message": str}` (1 to MAX_CHAT_MESSAGE_CHARS characters), and
+optionally `"voice": bool` (strictly a JSON boolean; true adds one `speech` event before
+`done`), and answers `text/event-stream` (see twiggy.genie.stream for the events).
+Before a turn starts the route checks, in order: who is calling (a bearer token, or the
+session cookie with the CSRF rule), the body, the mock header, and the per-user turn
+limit. A refusal is a plain JSON error, never a stream. `GET` lists the caller's turns;
+`DELETE` clears them.
 
 `POST /api/chat/parts` takes `{"order_id": str}` and records that order on the caller's
 latest turn, for an order placed outside the stream (the chat's Confirm button posts to
@@ -111,10 +113,24 @@ def _message(body: Any) -> str:
     return message
 
 
+def _voice(body: Any) -> bool:
+    """`voice`, if sent, must be a JSON boolean (not "true", 1 or null)."""
+    if not isinstance(body, dict) or "voice" not in body:
+        return False
+    voice = body["voice"]
+    if not isinstance(voice, bool):
+        raise ApiError(
+            422, "invalid_input", '"voice" must be true or false.', details={"field": "voice"}
+        )
+    return voice
+
+
 @router.post("")
 async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSourceResponse:
     # The message is checked before anything reads it (the yes/no classifier included).
-    message = _message(await read_json(request))
+    payload = await read_json(request)
+    message = _message(payload)
+    voice = _voice(payload)
     mocks = read_mock_header(request.headers)
 
     maker = request_sessionmaker(request)
@@ -137,6 +153,7 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
         model=mocks.model if mocks is not None else None,
         intent_model=mocks.intent_model if mocks is not None else None,
         sessionmaker=maker,
+        voice=voice,
     )
 
     async def body() -> AsyncIterator[bytes]:
