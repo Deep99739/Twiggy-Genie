@@ -12,6 +12,10 @@ the whole MCP app, with `verify_bearer`. A request without a valid one never rea
 FastMCP and gets 401 with `WWW-Authenticate: Bearer` and a plain explanation. The guard is
 ours rather than FastMCP's `TokenVerifier` because FastMCP's 401 text tells clients to
 "re-register", which is OAuth advice that does not apply to these tokens.
+
+The guard also limits each token to MCP_RATE_PER_MINUTE requests a minute (429 with
+Retry-After) and each request body to MCP_MAX_BODY_BYTES (413), so a free eval token
+cannot be used to flood the server or make it buffer huge bodies.
 """
 
 import json
@@ -33,9 +37,11 @@ from starlette.authentication import AuthCredentials
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Lifespan, Receive, Scope, Send
+from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
-from twiggy.core.tokens import verify_bearer
+from twiggy.config import get_settings
+from twiggy.core.ratelimit import retry_after_seconds, window_start
+from twiggy.core.tokens import hash_token, verify_bearer
 from twiggy.db.session import get_sessionmaker
 from twiggy.mcp.envelope import Envelope, dump, fail_internal
 from twiggy.mcp.tools import TOOLS, ToolDef, run_tool
@@ -43,6 +49,8 @@ from twiggy.mcp.tools import TOOLS, ToolDef, run_tool
 MCP_PATH = "/mcp"
 SERVER_NAME = "Twiggy"
 TOKEN_HELP = "Missing or invalid bearer token. Get one from POST /api/eval/token."
+# Far above any real JSON-RPC message (the largest tool arguments are a few hundred bytes).
+MCP_MAX_BODY_BYTES = 256 * 1024
 INSTRUCTIONS = (
     "Order food from Twiggy for the signed-in user. Search and menus already apply the "
     "user's saved diet and allergens. Always show preview_order's result to the user and "
@@ -114,29 +122,117 @@ def _unauthorized(token_sent: bool) -> JSONResponse:
     return JSONResponse(body, status_code=401, headers={"WWW-Authenticate": challenge})
 
 
+def _refused(status: int, error: str, description: str, **headers: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": error, "error_description": description}, status_code=status, headers=headers
+    )
+
+
+class RequestCounter:
+    """Requests per key in fixed one-minute windows, counted in this process's memory.
+
+    Memory, not the `rate_limits` table, so the guard adds no database write to every
+    MCP request. The app runs as one process; with several, each allows `limit` itself.
+    Only the current window is kept, so memory is bounded by the keys seen in one minute.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._window: datetime | None = None
+        self._counts: dict[str, int] = {}
+
+    def hit(self, key: str, now: datetime) -> int | None:
+        """Count one request: the Retry-After seconds when over the limit, else None."""
+        start = window_start(now)
+        if start != self._window:
+            self._window, self._counts = start, {}
+        count = self._counts.get(key, 0) + 1
+        self._counts[key] = count
+        return retry_after_seconds(now) if count > self.limit else None
+
+
+def _declared_too_large(headers: Headers, limit: int) -> bool:
+    declared = headers.get("content-length", "").strip().lstrip("0")
+    # Compare lengths first so int() never parses an absurdly long value.
+    return (
+        declared.isascii()
+        and declared.isdigit()
+        and (len(declared) > len(str(limit)) or int(declared) > limit)
+    )
+
+
+async def _read_body(receive: Receive, limit: int) -> bytes | None:
+    """The whole request body, or None as soon as it is larger than `limit` bytes."""
+    body = bytearray()
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":  # the client went away; let the app see it
+            return bytes(body)
+        body += message.get("body", b"")
+        if len(body) > limit:
+            return None
+        if not message.get("more_body", False):
+            return bytes(body)
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    """A `receive` that yields the buffered body once, then defers to the real one."""
+    sent = False
+
+    async def replay() -> Message:
+        nonlocal sent
+        if sent:
+            return await receive()
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return replay
+
+
 class BearerGuard:
-    """ASGI guard in front of the MCP app: every request needs a valid bearer token.
+    """ASGI guard in front of the MCP app: every request needs a valid bearer token, stays
+    within its token's per-minute limit, and has a body of at most MCP_MAX_BODY_BYTES.
 
     The verified user rides into the MCP app the way FastMCP's own auth would put it
     (`scope["user"]`, an `AuthenticatedUser`), so tools read it with `get_access_token()`.
     """
 
-    def __init__(self, app: ASGIApp, runtime: _Runtime) -> None:
+    def __init__(self, app: ASGIApp, runtime: _Runtime, counter: RequestCounter) -> None:
         self.app = app
         self._runtime = runtime
+        self._counter = counter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        token = _bearer_token(Headers(scope=scope))
+        headers = Headers(scope=scope)
+        token = _bearer_token(headers)
         user_id = await self._verify(token) if token is not None else None
         if token is None or user_id is None:
             await _unauthorized(token is not None)(scope, receive, send)
             return
+        retry_after = self._counter.hit(hash_token(token), self._runtime.now())
+        if retry_after is not None:
+            refusal = _refused(
+                429,
+                "rate_limited",
+                f"More than {self._counter.limit} requests a minute with this token; "
+                "retry after Retry-After seconds.",
+                **{"Retry-After": str(retry_after)},
+            )
+            await refusal(scope, receive, send)
+            return
+        body = None
+        if not _declared_too_large(headers, MCP_MAX_BODY_BYTES):
+            body = await _read_body(receive, MCP_MAX_BODY_BYTES)
+        if body is None:
+            description = f"Request body larger than {MCP_MAX_BODY_BYTES // 1024} KB."
+            await _refused(413, "request_too_large", description)(scope, receive, send)
+            return
         access = AccessToken(token=token, client_id=user_id, subject=user_id, scopes=[])
         authed = {**scope, "user": AuthenticatedUser(access), "auth": AuthCredentials([])}
-        await self.app(authed, receive, send)
+        await self.app(authed, _replay(body, receive), send)
 
     async def _verify(self, token: str) -> str | None:
         async with self._runtime.sessionmaker() as session:
@@ -216,13 +312,15 @@ class McpEndpoint:
 
 def build_mcp_app(sessionmaker: Sessionmaker | None = None, now: Clock = _utcnow) -> McpEndpoint:
     """Stateless Streamable HTTP with JSON answers at exactly MCP_PATH, behind the bearer
-    guard, behind CORS (outermost, so preflights pass and 401s are readable by browsers)."""
+    guard, behind CORS (outermost, so preflights pass and refusals are readable by
+    browsers). The per-token request counter lives as long as the app."""
     runtime = _Runtime(sessionmaker, now)
     inner = _build(runtime).http_app(
         path=MCP_PATH, stateless_http=True, json_response=True, transport="http"
     )
+    counter = RequestCounter(get_settings().MCP_RATE_PER_MINUTE)
     app = CORSMiddleware(
-        BearerGuard(inner, runtime),
+        BearerGuard(inner, runtime, counter),
         allow_origins=["*"],
         allow_methods=CORS_METHODS,
         allow_headers=CORS_ALLOW_HEADERS,

@@ -1,6 +1,9 @@
 """/mcp end to end: a real server, real Postgres and the official MCP client. No mocks."""
 
+import asyncio
 import json
+import time
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from typing import Any
@@ -8,7 +11,10 @@ from typing import Any
 import httpx
 import jsonschema
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from mcp_types import CallToolResult, TextContent
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.e2e.conftest import (
     McpFactory,
@@ -17,8 +23,12 @@ from tests.e2e.conftest import (
     MintUser,
     call,
     call_result,
+    post_token,
+    remote,
+    run_server,
     wait_until,
 )
+from twiggy.mcp.server import MCP_MAX_BODY_BYTES
 from twiggy.mcp.tools import TOOLS, TOOLS_BY_NAME
 
 RPC = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -131,6 +141,66 @@ async def test_cors_headers_on_answers_and_on_401(base_url: str, mint_token: Min
     denied = await _post(base_url, origin)
     assert denied.status_code == 401
     assert denied.headers["access-control-allow-origin"] == "*"
+
+
+# --- limits -------------------------------------------------------------------------------
+
+E2E_RATE_LIMIT = 5
+
+
+@pytest.fixture(scope="module")
+def limited_server(
+    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """A second local server whose /mcp allows only E2E_RATE_LIMIT requests per token."""
+    if remote():
+        pytest.skip("BASE_URL is set: the remote server's rate limit is not configurable")
+    with run_server(tmp_path_factory, MCP_RATE_PER_MINUTE=str(E2E_RATE_LIMIT)) as url:
+        yield url
+
+
+async def test_each_token_is_rate_limited(limited_server: str):
+    """Over the per-token limit: 429 with Retry-After; other tokens are unaffected."""
+    first = (await post_token(limited_server, VEG)).json()["token"]
+    second = (await post_token(limited_server, VEG)).json()["token"]
+    if time.time() % 60 > 50:  # the limit counts real one-minute windows
+        await asyncio.sleep(60 - time.time() % 60 + 0.5)
+    answers = [
+        await _post(limited_server, {"authorization": f"Bearer {first}"})
+        for _ in range(E2E_RATE_LIMIT + 2)
+    ]
+    assert [r.status_code for r in answers] == [200] * E2E_RATE_LIMIT + [429, 429]
+    refused = answers[-1]
+    assert 1 <= int(refused.headers["retry-after"]) <= 60
+    assert refused.json()["error"] == "rate_limited"
+    assert "register" not in refused.text.lower()
+    # The official client sees the refusal as an error, not as a tool result.
+    transport = StreamableHttpTransport(f"{limited_server}/mcp", auth=first)
+    with pytest.raises(Exception):  # noqa: B017 - the client's own error type for an HTTP 429
+        async with Client(transport, timeout=30) as client:
+            await client.list_tools()
+    other = await _post(limited_server, {"authorization": f"Bearer {second}"})
+    assert other.status_code == 200
+
+
+async def test_request_bodies_are_capped(base_url: str, mint_token: MintToken):
+    """A body over MCP_MAX_BODY_BYTES is refused with 413, declared or streamed."""
+    bearer = {**HDR, "authorization": f"Bearer {await mint_token()}"}
+    pad = "x" * MCP_MAX_BODY_BYTES
+    big = json.dumps({**RPC, "params": {"pad": pad}}).encode()
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for start in range(0, len(big), 64 * 1024):
+            yield big[start : start + 64 * 1024]
+
+    async with httpx.AsyncClient(timeout=30) as http:
+        declared = await http.post(f"{base_url}/mcp", headers=bearer, content=big)
+        streamed = await http.post(f"{base_url}/mcp", headers=bearer, content=chunks())
+        normal = await http.post(f"{base_url}/mcp", headers=bearer, json=RPC)
+    for r in (declared, streamed):
+        assert r.status_code == 413, r.text
+        assert r.json()["error"] == "request_too_large"
+    assert normal.status_code == 200
 
 
 async def test_internal_tokens(

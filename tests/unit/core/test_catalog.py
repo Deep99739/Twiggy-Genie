@@ -8,11 +8,13 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from tests.conftest import MakeUser
+from tests.support import catalog_patch
 from tests.unit.core.test_query_diet_corpus import CORPUS
-from twiggy.core.catalog import get_menu, search_restaurants, word_matches
+from twiggy.core.catalog import clear_catalog_cache, get_menu, search_restaurants, word_matches
 from twiggy.core.errors import DomainError
 from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.types import Ctx
+from twiggy.db.seed import seed_catalog
 
 
 def _ids(out: Any) -> list[str]:
@@ -285,11 +287,43 @@ async def test_search_never_returns_descriptions(veg: Ctx):
     assert not re.search(r"description|every other restaurant|favourites in", blob, re.I)
 
 
-async def test_search_loads_the_catalogue_in_two_queries(veg: Ctx, db: AsyncSession):
+def _catalogue_reads(seen: list[str]) -> tuple[int, int]:
+    """(restaurant reads, dish reads) among the statements seen."""
+    restaurants = [s for s in seen if re.search(r"\bFROM restaurants\b", s)]
+    dishes = [s for s in seen if re.search(r"\bFROM dishes\b", s)]
+    return len(restaurants), len(dishes)
+
+
+async def test_search_reads_dishes_once_per_process(veg: Ctx, db: AsyncSession):
+    clear_catalog_cache()
     with _statements(db) as seen:
-        await search_restaurants(veg, query="paneer biryani", limit=20)
-    catalogue = [s for s in seen if re.search(r"\b(restaurants|dishes)\b", s)]
-    assert len(catalogue) == 2  # restaurants once, dishes once
+        first = await search_restaurants(veg, query="paneer biryani", limit=20)
+    assert _catalogue_reads(seen) == (1, 1)  # restaurants once, dishes once
+    with _statements(db) as seen:
+        again = await search_restaurants(veg, query="paneer biryani", limit=20)
+        await search_restaurants(veg, limit=20)
+    assert _catalogue_reads(seen) == (2, 0)  # restaurants every time, dishes cached
+    assert again == first
+
+
+async def test_cached_search_still_sees_a_restaurant_close(veg: Ctx, db: AsyncSession):
+    """Only dishes are cached: is_open (catalog_patch) is read fresh on every search."""
+    await search_restaurants(veg, limit=20, include_closed=True)  # warm the cache
+    async with catalog_patch(db, "R001", is_open=False):
+        closed = await search_restaurants(veg, limit=20, include_closed=True)
+        hidden = await search_restaurants(veg, limit=20)
+    assert next(h for h in closed.restaurants if h.id == "R001").is_open is False
+    assert "R001" not in {h.id for h in hidden.restaurants}
+    reopened = await search_restaurants(veg, limit=20)
+    assert "R001" in {h.id for h in reopened.restaurants}
+
+
+async def test_seeding_clears_the_dish_cache(veg: Ctx, db: AsyncSession):
+    await search_restaurants(veg, query="dosa")
+    await seed_catalog(db)
+    with _statements(db) as seen:
+        await search_restaurants(veg, query="dosa")
+    assert _catalogue_reads(seen) == (1, 1)
 
 
 # --- search: full-sentence queries -----------------------------------------------------

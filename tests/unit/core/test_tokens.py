@@ -48,6 +48,21 @@ async def test_verify_updates_last_used(db: AsyncSession, clock: Clock):
     assert row.last_used_at == later
 
 
+async def test_last_used_is_written_at_most_once_a_minute(db: AsyncSession, clock: Clock):
+    """Each bearer request verifies the token; only a stale last_used_at is rewritten."""
+    u = await create_eval_user(db, {}, clock.now())
+    first = clock.now() + timedelta(hours=1)
+    assert await verify_bearer(db, u.token, first) == u.user_id
+    row = (await db.scalars(select(ApiToken).where(ApiToken.user_id == u.user_id))).one()
+    assert row.last_used_at == first
+    for seconds in (1, 30, 59):
+        assert await verify_bearer(db, u.token, first + timedelta(seconds=seconds))
+        assert not db.dirty and row.last_used_at == first
+    later = first + timedelta(seconds=60)
+    assert await verify_bearer(db, u.token, later) == u.user_id
+    assert row.last_used_at == later
+
+
 async def test_revoked_token_rejected(db: AsyncSession, clock: Clock):
     u = await create_eval_user(db, {}, clock.now())
     await db.execute(

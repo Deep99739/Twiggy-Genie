@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_INTERNAL_SECRET_CHARS = 32
@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_HOPS: int = 0
     ORDER_SIM_SECONDS_PER_MINUTE: float = 3
     COOKIE_SECURE: bool = False
+    MCP_RATE_PER_MINUTE: int = Field(default=600, ge=1)  # requests per token, per process
     GENIE_MODEL: str = "anthropic:claude-sonnet-5-5"
     GENIE_INTENT_MODEL: str = "anthropic:claude-haiku-5-5"
     ALLOW_MOCK_MODELS: bool = False

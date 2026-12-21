@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,39 @@ McpFactory = Callable[[str], AbstractAsyncContextManager[Client[StreamableHttpTr
 def remote() -> bool:
     """True when the tests target an already-running server at BASE_URL."""
     return bool(os.environ.get("BASE_URL"))
+
+
+MINT_ATTEMPTS = 5
+
+
+async def post_token(base_url: str, profile: dict[str, Any]) -> httpx.Response:
+    """POST /api/eval/token, waiting out its per-IP rate limit (a deployment keeps count)."""
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.post("/api/eval/token", json=profile)
+        for _ in range(MINT_ATTEMPTS):
+            if r.status_code != 429:
+                break
+            await asyncio.sleep(int(r.headers.get("retry-after", "5")))
+            r = await http.post("/api/eval/token", json=profile)
+    return r
+
+
+async def sign_up(http: httpx.AsyncClient, body: dict[str, Any]) -> httpx.Response:
+    """POST /api/auth/signup, waiting out its per-IP rate limit like `post_token`."""
+    r = await http.post("/api/auth/signup", json=body)
+    for _ in range(MINT_ATTEMPTS):
+        if r.status_code != 429:
+            break
+        await asyncio.sleep(int(r.headers.get("retry-after", "5")))
+        r = await http.post("/api/auth/signup", json=body)
+    return r
+
+
+# Tests that need the local server's database, or a rate-limit count that starts at zero
+# (the local database is wiped after every test; a deployment keeps counting).
+local_only = pytest.mark.skipif(
+    remote(), reason="BASE_URL is set: needs the local database or fresh rate-limit counts"
+)
 
 
 def _free_port() -> int:
@@ -90,17 +123,12 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=15)
 
 
-@pytest.fixture(scope="session")
-def live_server(
-    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
-) -> Iterator[str]:
-    """The app in its own uvicorn process on the test database. Yields its base URL.
+@contextmanager
+def run_server(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator[str]:
+    """Start the app in its own uvicorn process; yield its base URL; stop it after.
 
-    Depends on `sessionmaker` so the test database is migrated and seeded first, and so
-    the per-test truncation in tests/conftest.py cleans up what each e2e test created.
+    `env` adds to (or overrides) the server environment from `_server_env`.
     """
-    if remote():
-        pytest.skip("BASE_URL is set: testing the server there, not a local one")
     port = _free_port()
     url = f"http://{HOST}:{port}"
     log = tmp_path_factory.mktemp("live-server") / "uvicorn.log"
@@ -119,13 +147,32 @@ def live_server(
     ]
     with log.open("wb") as out:
         proc = subprocess.Popen(
-            command, cwd=ROOT, env=_server_env(), stdout=out, stderr=subprocess.STDOUT
+            command,
+            cwd=ROOT,
+            env={**_server_env(), **env},
+            stdout=out,
+            stderr=subprocess.STDOUT,
         )
         try:
             _wait_for_health(url, proc, log)
             yield url
         finally:
             _stop(proc)
+
+
+@pytest.fixture(scope="session")
+def live_server(
+    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """The app in its own uvicorn process on the test database. Yields its base URL.
+
+    Depends on `sessionmaker` so the test database is migrated and seeded first, and so
+    the per-test truncation in tests/conftest.py cleans up what each e2e test created.
+    """
+    if remote():
+        pytest.skip("BASE_URL is set: testing the server there, not a local one")
+    with run_server(tmp_path_factory) as url:
+        yield url
 
 
 @pytest.fixture
@@ -141,8 +188,7 @@ def mint_user(base_url: str) -> MintUser:
     """`await mint_user(diet="veg", ...)`: POST /api/eval/token, the whole JSON answer."""
 
     async def _mint(**profile: Any) -> dict[str, Any]:
-        async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
-            r = await http.post("/api/eval/token", json=profile)
+        r = await post_token(base_url, profile)
         assert r.status_code == 200, r.text
         return r.json()
 

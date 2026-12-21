@@ -20,6 +20,7 @@ from twiggy.core.constants import EVAL_TOKEN_TTL_DAYS
 from twiggy.db.models import ApiToken, User
 
 API_TOKEN_PREFIX = "twg_"
+LAST_USED_RESOLUTION = timedelta(seconds=60)
 INTERNAL_TOKEN_PREFIX = "twi_"
 
 # token_urlsafe(32) is always 43 base64url characters.
@@ -93,8 +94,11 @@ async def _verify_api_token(session: AsyncSession, token: str, now: datetime) ->
         return None
     if row.expires_at is not None and now >= row.expires_at:
         return None
-    row.last_used_at = now
-    await session.flush()
+    # Every bearer request lands here; rewriting the row each time would make every MCP
+    # call a write. A minute's resolution is plenty for "last used".
+    if row.last_used_at is None or now - row.last_used_at >= LAST_USED_RESOLUTION:
+        row.last_used_at = now
+        await session.flush()
     return row.user_id
 
 

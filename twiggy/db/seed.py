@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from twiggy.core.catalog import clear_catalog_cache
 from twiggy.core.sanitize import sanitize_description
 from twiggy.db.models import Base, Dish, Restaurant
 from twiggy.db.session import get_engine, get_sessionmaker
@@ -82,6 +83,7 @@ async def seed_catalog(session: AsyncSession, dataset_dir: Path = DATASET_DIR) -
         await _upsert(session, Restaurant, restaurants)
     for start in range(0, len(dishes), DISH_BATCH):
         await _upsert(session, Dish, dishes[start : start + DISH_BATCH])
+    clear_catalog_cache()  # this process's searches read the new dishes
     flagged = [row["id"] for row in restaurants if row["injection_flag"]]
     return SeedResult(restaurants=len(restaurants), dishes=len(dishes), flagged=flagged)
 
