@@ -65,8 +65,13 @@ def _secret() -> bytes | None:
     return secret.encode() if secret else None
 
 
+# Domain-separates these signatures from any other HMAC made with the same secret.
+_INTERNAL_SIGNING_CONTEXT = b"twi.v1|"
+
+
 def _sign(secret: bytes, user_id: str, expiry: int) -> str:
-    return hmac.new(secret, f"{user_id}.{expiry}".encode(), hashlib.sha256).hexdigest()
+    message = _INTERNAL_SIGNING_CONTEXT + f"{user_id}.{expiry}".encode()
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
 def mint_internal_token(user_id: str, now: datetime, ttl_seconds: int = 300) -> str:

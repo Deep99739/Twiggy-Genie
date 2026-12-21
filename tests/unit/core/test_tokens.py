@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 from datetime import timedelta
 
 import pytest
@@ -149,3 +150,18 @@ async def test_rate_limit(db: AsyncSession, clock: Clock):
     rows = (await db.scalars(select(RateLimit).where(RateLimit.key == "k"))).all()
     assert sorted(r.count for r in rows) == [1, 5]
     assert {r.window_start.second for r in rows} == {0}
+
+
+async def test_internal_token_signature_is_domain_separated(
+    db: AsyncSession, clock: Clock, internal_secret: str
+):
+    """An HMAC of the bare message under the same secret (e.g. from another use) is refused."""
+    user_id = "usr_" + "a" * 24
+    expiry = int(clock.now().timestamp()) + 300
+    bare = hmac.new(internal_secret.encode(), f"{user_id}.{expiry}".encode(), hashlib.sha256)
+    forged = f"twi_{user_id}.{expiry}.{bare.hexdigest()}"
+    assert await verify_bearer(db, forged, clock.now()) is None
+    assert forged != mint_internal_token(user_id, clock.now())
+    assert await verify_bearer(db, mint_internal_token(user_id, clock.now()), clock.now()) == (
+        user_id
+    )
