@@ -191,6 +191,50 @@ test("a fast double click above ₹2,000 never skips the second confirmation", a
   await expect(orderCard(page)).toHaveCount(0);
 });
 
+/** An above-₹2,000 preview confirmed once: the second-step button, just shown. */
+async function secondStep(page: Page, tag: string) {
+  await chatUser(page, tag);
+  await showPreview(page, 6);
+  await page.getByRole("button", { name: "Confirm order" }).click();
+  const place = page.getByRole("button", { name: /^Place order for ₹/ });
+  await place.waitFor();
+  return place;
+}
+
+test("a press that starts before the second step is ready never places the order", async ({ page }) => {
+  const place = await secondStep(page, "above-press");
+  const box = await place.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(800);
+  await expect(place).toBeEnabled();
+  await page.mouse.up();
+  await page.waitForTimeout(1500);
+  expect(await orderCount(page)).toBe(0);
+  await expect(orderCard(page)).toHaveCount(0);
+});
+
+test("keyboard Enter on the second step places the order", async ({ page }) => {
+  const place = await secondStep(page, "above-enter");
+  await expect(place).toBeEnabled();
+  await place.focus();
+  await page.keyboard.press("Enter");
+  await expect(orderCard(page)).toBeVisible();
+  expect(await orderCount(page)).toBe(1);
+});
+
+test("an assistive-technology click on the second step places the order", async ({ page }) => {
+  // Screen readers and voice control can send a bare click (detail 0) with no pointer or
+  // key events before it.
+  const place = await secondStep(page, "above-at");
+  await expect(place).toBeEnabled();
+  await place.dispatchEvent("click");
+  await expect(orderCard(page)).toBeVisible();
+  expect(await orderCount(page)).toBe(1);
+});
+
 test("a text claim of an order with no order shows a warning", async ({ page }) => {
   await chatUser(page, "claim");
   await script(page, { intent: SMALLTALK, steps: [{ text: "Your order is placed!" }] });

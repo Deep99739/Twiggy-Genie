@@ -146,8 +146,13 @@ export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlace
     onKeyDown: (e: { key: string }) => {
       if (e.key === "Enter" || e.key === " ") arm();
     },
-    onClick: () => {
-      if (!ackArmed.current) return; // a click that did not start on this button
+    onClick: (e: { detail: number }) => {
+      // Acts on a click that began on this button after the delay, or on a bare
+      // activation (detail 0: a screen reader's default action, voice control) after
+      // the delay. A real mouse click has detail >= 1, so the second click of a double
+      // click on Confirm is never taken, whenever it lands.
+      const ready = performance.now() - ackShownAt.current >= ACK_DELAY_MS;
+      if (!ackArmed.current && !(e.detail === 0 && ready)) return;
       ackArmed.current = false;
       void place();
     },
