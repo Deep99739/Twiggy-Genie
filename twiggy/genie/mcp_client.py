@@ -1,0 +1,84 @@
+"""Genie's connection to Twiggy: the app's own /mcp, over Streamable HTTP, as one user.
+
+`connect_twiggy` loops back to `{APP_URL}/mcp` like any other MCP client. Every HTTP
+request carries a fresh `twi_` internal token for the user (signed with
+INTERNAL_TOKEN_SECRET, valid for minutes), so a long turn never outlives its token and the
+server's BearerGuard checks the user on each call.
+
+The model gets `toolset`, which filters `place_order` and `cancel_order` out on the client
+side: the model is never offered them and cannot call them, whatever the prompt says.
+Placing an order is the server's job once the user has confirmed, through `call`, which
+reaches any tool and returns its envelope as is (failures included).
+"""
+
+from collections.abc import AsyncIterator, Callable, Generator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import httpx2
+from pydantic_ai import RunContext
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets import AbstractToolset
+
+from twiggy.config import get_settings
+from twiggy.core.tokens import mint_internal_token
+
+MODEL_HIDDEN_TOOLS = frozenset({"place_order", "cancel_order"})
+MCP_PATH = "/mcp"
+
+
+class InternalTokenAuth(httpx2.Auth):
+    """Signs each request with a new internal token for `user_id`, minted at `now()`."""
+
+    def __init__(self, user_id: str, now: Callable[[], datetime]) -> None:
+        self._user_id = user_id
+        self._now = now
+
+    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response]:
+        token = mint_internal_token(self._user_id, self._now())
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
+
+
+def model_may_see(_ctx: RunContext[Any], tool: ToolDefinition) -> bool:
+    return tool.name not in MODEL_HIDDEN_TOOLS
+
+
+@dataclass(frozen=True)
+class TwiggyConnection:
+    """An open MCP session for one user: the model's toolset and the server-side caller."""
+
+    toolset: AbstractToolset[Any]
+    tool_names: list[str]  # what the model can see
+    _mcp: MCPToolset[Any] = field(repr=False)
+
+    async def call(self, name: str, /, **args: Any) -> dict[str, Any]:
+        """Call any Twiggy tool and return its envelope (`ok` false on failure)."""
+        result = await self._mcp.client.call_tool_mcp(name, args)
+        if result.structured_content is None:
+            raise RuntimeError(f"Twiggy tool {name!r} returned no structured content")
+        return dict(result.structured_content)
+
+
+@asynccontextmanager
+async def connect_twiggy(
+    user_id: str, now: Callable[[], datetime]
+) -> AsyncIterator[TwiggyConnection]:
+    """`async with connect_twiggy(user_id, clock) as tw:` an MCP session as `user_id`.
+
+    Raises at once if INTERNAL_TOKEN_SECRET is not set, and when the server refuses the
+    user (one that does not exist, say).
+    """
+    mint_internal_token(user_id, now())  # fail before connecting if there is no secret
+    url = get_settings().APP_URL.rstrip("/") + MCP_PATH
+    mcp: MCPToolset[Any] = MCPToolset(url, id="twiggy", auth=InternalTokenAuth(user_id, now))
+    async with mcp:
+        names = [tool.name for tool in await mcp.list_tools()]
+        yield TwiggyConnection(
+            toolset=mcp.filtered(model_may_see),
+            tool_names=[name for name in names if name not in MODEL_HIDDEN_TOOLS],
+            _mcp=mcp,
+        )

@@ -4,7 +4,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
+import httpx2
 import pytest
 import pytest_asyncio
 from alembic import command
@@ -70,6 +73,30 @@ def _upgrade_head(url: str) -> None:
     config.attributes["database_url"] = url
     config.attributes["skip_logging"] = True
     command.upgrade(config, "head")
+
+
+# Model providers the suite must never reach: every model test uses fake keys and a fake
+# transport. A request to one of these from this process fails the test instead.
+PROVIDER_HOSTS = frozenset({"api.groq.com", "generativelanguage.googleapis.com"})
+
+
+class ProviderCallRefused(RuntimeError):
+    pass
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_model_provider_calls() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        for transport_cls in (httpx.AsyncHTTPTransport, httpx2.AsyncHTTPTransport):
+            original = transport_cls.handle_async_request
+
+            async def guarded(self: Any, request: Any, _original: Any = original) -> Any:
+                if request.url.host in PROVIDER_HOSTS:
+                    raise ProviderCallRefused(f"tests must not call {request.url.host}")
+                return await _original(self, request)
+
+            patch.setattr(transport_cls, "handle_async_request", guarded)
+        yield
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")

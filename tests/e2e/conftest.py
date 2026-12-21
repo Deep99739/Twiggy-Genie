@@ -2,8 +2,9 @@
 
 `live_server` starts the production app (`uvicorn --factory twiggy.api.app:create_app`)
 in its own process, on a free port, with its own environment: DATABASE_URL is the seeded
-test database, orders move at one simulated minute per second, and INTERNAL_TOKEN_SECRET
-is a fixed test value. Nothing about it depends on this process's settings, so test order,
+test database, orders move at one simulated minute per second, INTERNAL_TOKEN_SECRET
+is a fixed test value, and APP_URL is the server's own base URL (Genie loops back to
+`{APP_URL}/mcp`). Nothing about it depends on this process's settings, so test order,
 monkeypatching and parallel runs cannot change how it behaves.
 
 Set BASE_URL to point the same tests at a server that is already running (a deployment,
@@ -18,12 +19,14 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from mcp_types import CallToolResult
@@ -149,7 +152,7 @@ def run_server(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator
         proc = subprocess.Popen(
             command,
             cwd=ROOT,
-            env={**_server_env(), **env},
+            env={**_server_env(), "APP_URL": url, **env},
             stdout=out,
             stderr=subprocess.STDOUT,
         )
@@ -203,6 +206,58 @@ def mint_token(mint_user: MintUser) -> MintToken:
         return (await mint_user(**profile))["token"]
 
     return _mint
+
+
+@dataclass(frozen=True)
+class EvalUser:
+    """A user minted through POST /api/eval/token."""
+
+    user_id: str
+    token: str
+    profile: dict[str, Any]
+
+
+MakeEvalUser = Callable[..., Awaitable[EvalUser]]
+
+
+@pytest.fixture
+def make_eval_user(mint_user: MintUser) -> MakeEvalUser:
+    """`await make_eval_user(diet="veg", ...)`: a fresh user from POST /api/eval/token."""
+
+    async def _make(**profile: Any) -> EvalUser:
+        body = await mint_user(**profile)
+        return EvalUser(user_id=body["user_id"], token=body["token"], profile=body["profile"])
+
+    return _make
+
+
+@pytest_asyncio.fixture
+async def eval_user(make_eval_user: MakeEvalUser) -> EvalUser:
+    """A veg, peanut-allergic Bengaluru user from POST /api/eval/token: `user_id`, `token`."""
+    return await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru")
+
+
+@pytest.fixture
+def genie_loopback(live_server: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Point this process's Genie client at the live server, as the server points its own.
+
+    APP_URL is the live server and INTERNAL_TOKEN_SECRET its test secret, so the `twi_`
+    tokens `connect_twiggy` mints here are ones that server accepts. Local server only.
+    """
+    monkeypatch.setenv("APP_URL", live_server)
+    monkeypatch.setenv("INTERNAL_TOKEN_SECRET", TEST_INTERNAL_SECRET)
+    get_settings.cache_clear()
+    yield live_server
+    get_settings.cache_clear()  # monkeypatch restores the variables after this
+
+
+@pytest.fixture
+def allow_mock_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """ALLOW_MOCK_MODELS=1 in this process for one test (never set in production)."""
+    monkeypatch.setenv("ALLOW_MOCK_MODELS", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture

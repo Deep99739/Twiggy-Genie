@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_INTERNAL_SECRET_CHARS = 32
@@ -24,10 +24,15 @@ class Settings(BaseSettings):
     MCP_RATE_PER_MINUTE: int = Field(
         default=600, ge=1
     )  # requests per user (all tokens), per process
-    GENIE_MODEL: str = "anthropic:claude-sonnet-5-5"
-    GENIE_INTENT_MODEL: str = "anthropic:claude-haiku-5-5"
+    # `provider:model`, provider `groq` or `google` (see twiggy.genie.models).
+    GENIE_MODEL: str = "groq:openai/gpt-oss-120b"
+    GENIE_INTENT_MODEL: str = "groq:openai/gpt-oss-20b"
     ALLOW_MOCK_MODELS: bool = False
-    EVAL_JUDGE_MODEL: str = "anthropic:claude-haiku-5-5"
+    EVAL_JUDGE_MODEL: str = "groq:openai/gpt-oss-120b"
+    # Comma-separated key pools, one key per request in turn. SecretStr keeps them out of
+    # reprs, logs and validation errors.
+    GROQ_API_KEYS: SecretStr | None = None
+    GEMINI_API_KEYS: SecretStr | None = None
 
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod

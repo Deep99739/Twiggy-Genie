@@ -1,6 +1,8 @@
 """Settings: the production profile refuses to start without its safety settings."""
 
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +10,7 @@ from pydantic import ValidationError
 
 from twiggy.api.app import create_app
 from twiggy.config import MIN_INTERNAL_SECRET_CHARS, Settings, get_settings
+from twiggy.genie.models import parse_spec
 
 SECRET = "s" * MIN_INTERNAL_SECRET_CHARS
 PRODUCTION: dict[str, Any] = {
@@ -86,3 +89,22 @@ def test_create_app_fails_fast_when_misconfigured(production_env: None):
     with pytest.raises(ValidationError) as e:
         create_app()
     assert "INTERNAL_TOKEN_SECRET" in str(e.value)
+
+
+ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
+
+
+def test_env_example_documents_every_setting():
+    text = ENV_EXAMPLE.read_text()
+    assigned = set(re.findall(r"^(?:# )?([A-Z][A-Z0-9_]*)=", text, flags=re.MULTILINE))
+    assert set(Settings.model_fields) <= assigned
+
+
+def test_env_example_has_no_anthropic_settings_and_parses_as_groq_or_google():
+    text = ENV_EXAMPLE.read_text()
+    assert "anthropic" not in text.lower()
+    values = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", text, flags=re.MULTILINE))
+    for name in ("GENIE_MODEL", "GENIE_INTENT_MODEL", "EVAL_JUDGE_MODEL"):
+        assert parse_spec(values[name])[0] in ("groq", "google")
+    # The placeholder secret must not pass production's length check if copied as is.
+    assert len(values["INTERNAL_TOKEN_SECRET"]) < MIN_INTERNAL_SECRET_CHARS
