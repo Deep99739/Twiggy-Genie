@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     # The built web app (`npm run build` in web/). Unset: the repo's web/dist. A missing
     # directory is fine: the API and /mcp run without the web app.
     WEB_DIST_DIR: str | None = None
+    # Suggestions look up the current weather at Open-Meteo (no key). false: no lookup,
+    # suggestions go by the time of day alone.
+    WEATHER_ENABLED: bool = True
     MCP_RATE_PER_MINUTE: int = Field(
         default=600, ge=1
     )  # requests per user (all tokens), per process
