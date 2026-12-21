@@ -26,6 +26,7 @@ from twiggy.api.deps import (
     SessionDep,
     SessionUserDep,
     UserDep,
+    auth_method,
     read_json,
     request_sessionmaker,
 )
@@ -254,9 +255,10 @@ SESSION_ONLY_PROFILE_FIELDS = ("agent_spend_limit",)
 
 
 def _is_bearer(request: Request) -> bool:
-    """Whether an authenticated request came with a token rather than the session cookie:
-    an Authorization header, when present, is what authenticated it (deps._authenticate)."""
-    return "authorization" in request.headers
+    """Whether an authenticated request came with a token rather than the session cookie,
+    as `deps._authenticate` recorded it. Anything but a recorded session counts as a token,
+    so a route that somehow ran without authenticating gets the stricter treatment."""
+    return auth_method(request) != "session"
 
 
 @router.patch("/profile")

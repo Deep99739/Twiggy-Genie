@@ -101,6 +101,7 @@ _ACTIONS: dict[str, tuple[str, str]] = {
     "list_orders": ("listing your orders", "listing your orders"),
     "get_profile": ("reading your profile", "reading your profile"),
     "get_suggestions": ("suggesting dishes", "suggesting dishes"),
+    "reorder": ("reordering a past order", "reordering a past order"),
 }
 
 _REASONS: dict[str, str] = {

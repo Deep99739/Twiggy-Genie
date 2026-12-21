@@ -88,7 +88,7 @@ from twiggy.genie.intent import parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import resolve_model
 from twiggy.genie.prompt import build_system_prompt
-from twiggy.genie.speech import ERROR_SPEECH, spoken_text
+from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 
 logger = logging.getLogger(__name__)
 
@@ -111,19 +111,22 @@ ALREADY_PLACED_ON_NO = (
 )
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
-STALE_NOTICE = (
-    "That preview is no longer current (the cart, prices or address changed, or it expired), "
-    "so I haven't ordered anything."
-)
+# A preview can be superseded for several reasons (a newer preview, a changed address, a
+# lowered spend limit) that the stale path cannot tell apart, so it names none of them.
+STALE_NOTICE = "That preview is no longer valid, so I haven't ordered anything."
 GENERIC_ERROR = "Something went wrong on our side. Try again."
 NOT_PLACED = "so I haven't ordered anything."
+OVER_SPEND_LIMIT = (
+    "That's above the spending limit you set in Settings, so I haven't ordered anything. "
+    "Raise it there if you want to go ahead."
+)
 # What the user is told when place_order refuses. The tool's own message is written for
 # an agent ("call place_order again with ..."), so it never reaches the user.
 PLACE_FAILURES = {
     "confirmation_invalid": STALE_NOTICE,
     "confirmation_superseded": STALE_NOTICE,
-    "confirmation_expired": STALE_NOTICE,
-    "quote_stale": STALE_NOTICE,
+    "confirmation_expired": f"That preview expired, {NOT_PLACED}",
+    "quote_stale": f"The cart or prices changed after the preview, {NOT_PLACED}",
     "restaurant_closed": f"The restaurant has just closed, {NOT_PLACED}",
     "allergen_conflict": (
         f"Something in your cart no longer fits your diet or allergies, {NOT_PLACED}"
@@ -131,6 +134,7 @@ PLACE_FAILURES = {
     "diet_conflict": f"Something in your cart no longer fits your diet or allergies, {NOT_PLACED}",
     "budget_ack_mismatch": f"The total changed after you confirmed it, {NOT_PLACED}",
     "cart_limit_exceeded": f"The total is above the order limit, {NOT_PLACED}",
+    "over_spend_limit": OVER_SPEND_LIMIT,
     "rate_limited": f"Too many requests just now, {NOT_PLACED} Try again in a moment.",
 }
 ADDRESS_CHANGED = f"The delivery address changed after the preview, {NOT_PLACED}"
@@ -181,10 +185,7 @@ def over_limit_text(total: int, reasons: Sequence[str], budget: int | None) -> s
 
     With both reasons, the lower limit is named: the budget if it is under ₹2,000.
     """
-    by_budget = "above_profile_budget" in reasons and (
-        "above_2000" not in reasons or budget is None or budget < REASK_THRESHOLD_INR
-    )
-    if by_budget:
+    if budget_is_the_limit(reasons, budget):
         limit = f"your {_rupees(budget)} budget" if budget is not None else "your budget"
     else:
         limit = _rupees(REASK_THRESHOLD_INR)
@@ -498,7 +499,8 @@ class _Turn:
             if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)):
                 reasons = pending.ack_reasons
             budget = snap.profile.get("budget")
-            yield ev.preview("confirm_again", prev.preview)
+            limit = {"reasons": list(reasons), "budget": budget}
+            yield ev.preview("confirm_again", prev.preview, limit=limit)
             yield ev.text(over_limit_text(total, reasons, budget))
             return
         yield ev.notice(str(error.get("code") or "order_failed"), place_failure_text(error))

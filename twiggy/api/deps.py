@@ -4,7 +4,7 @@ signed-in user, and the small HTTP helpers the routes share."""
 import json
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
@@ -185,6 +185,15 @@ def check_csrf(request: Request) -> None:
 # --- who is calling -----------------------------------------------------------------------------
 
 
+AuthMethod = Literal["session", "bearer"]
+
+
+def auth_method(request: Request) -> AuthMethod | None:
+    """How `_authenticate` let this request in (`request.state.auth_method`), or None if
+    it has not run. Routes read this rather than look at the headers again."""
+    return getattr(request.state, "auth_method", None)
+
+
 def _unauthorized(message: str) -> ApiError:
     return ApiError(401, "unauthorized", message, headers={"WWW-Authenticate": "Bearer"})
 
@@ -213,6 +222,7 @@ async def _authenticate(request: Request, now: datetime, *, allow_bearer: bool) 
                     await session.commit()  # last_used_at
         if user_id is None:
             raise _unauthorized("Invalid or revoked bearer token.")
+        request.state.auth_method = "bearer"
         return user_id
 
     cookie = request.cookies.get(SESSION_COOKIE)
@@ -221,6 +231,7 @@ async def _authenticate(request: Request, now: datetime, *, allow_bearer: bool) 
             user_id = await session_user(session, cookie, now)
         if user_id is not None:
             check_csrf(request)
+            request.state.auth_method = "session"
             return user_id
     raise _unauthorized("Log in, or send Authorization: Bearer <token>.")
 

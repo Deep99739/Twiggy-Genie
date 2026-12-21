@@ -12,7 +12,7 @@ from pydantic_ai.models.function import FunctionModel
 from twiggy.api.chat import read_mock_header
 from twiggy.api.deps import ApiError
 from twiggy.config import get_settings
-from twiggy.genie.agent import for_model, over_limit_text, place_failure_text
+from twiggy.genie.agent import STALE_NOTICE, for_model, over_limit_text, place_failure_text
 from twiggy.genie.stream import fold_parts, sse
 
 
@@ -181,6 +181,7 @@ PLACE_ORDER_CODES = [
     "diet_conflict",
     "budget_ack_mismatch",
     "cart_limit_exceeded",
+    "over_spend_limit",
     "rate_limited",
     "internal_error",
     "something_new",
@@ -207,3 +208,20 @@ def test_failure_copy_names_the_cause():
     )
     assert "closed" in place_failure_text({"code": "restaurant_closed"})
     assert place_failure_text({"code": "something_new"}) == place_failure_text({})
+
+
+def test_over_spend_limit_has_its_own_copy_pointing_to_settings():
+    text = place_failure_text(
+        {"code": "over_spend_limit", "details": {"total": 900, "agent_spend_limit": 500}}
+    )
+    assert text != place_failure_text({})
+    assert "spending limit" in text and "Settings" in text and "haven't ordered" in text
+
+
+@pytest.mark.parametrize("code", ["confirmation_superseded", "confirmation_invalid"])
+def test_a_superseded_preview_names_no_cause(code: str):
+    # A lowered spend limit supersedes a preview, and so do a newer preview and an address
+    # change: the copy cannot tell which, so it must not claim the cart or prices changed.
+    for text in (STALE_NOTICE, place_failure_text({"code": code})):
+        assert not any(word in text.lower() for word in ("cart", "price", "address")), text
+        assert "no longer valid" in text

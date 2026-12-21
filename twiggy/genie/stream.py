@@ -11,8 +11,10 @@ blank line, and carries a `type`:
                                                    the chips from here, not the question.
                                                    No chips: the server's own question
                                                    ("What would you like to change?").
-    preview     stage, preview                     a priced cart to confirm; stage "confirm"
-                                                   or "confirm_again" (above ₹2,000 or budget)
+    preview     stage, preview[, limit]            a priced cart to confirm; stage "confirm"
+                                                   or "confirm_again" (above ₹2,000 or budget),
+                                                   which adds `limit`: {reasons, budget}, the
+                                                   server's reasons at placement
     order       order                              the order the server just placed
     notice      code, content                      something the user should know
     usage       model, input_tokens, output_tokens, cached_input_tokens, model_calls,
@@ -81,8 +83,13 @@ def clarify(question: str, chips: list[str]) -> dict[str, Any]:
     return {"type": "clarify", "question": question, "chips": chips}
 
 
-def preview(stage: str, data: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "preview", "stage": stage, "preview": data}
+def preview(
+    stage: str, data: dict[str, Any], *, limit: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    event: dict[str, Any] = {"type": "preview", "stage": stage, "preview": data}
+    if limit is not None:
+        event["limit"] = limit
+    return event
 
 
 def order(data: dict[str, Any]) -> dict[str, Any]:
