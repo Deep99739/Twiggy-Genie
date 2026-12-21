@@ -1,14 +1,17 @@
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { PageHeading } from "../components/app-layout";
+import { CartPanel } from "../components/cart-panel";
 import { TurnView } from "../components/chat/message";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
 import { ApiError } from "../lib/api";
 import type { Order } from "../lib/genie-types";
 import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
+import { useLive } from "../lib/use-live";
 
 export function ChatPage() {
   const chat = useGenieChat();
+  const live = useLive();
   const [draft, setDraft] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -67,62 +70,67 @@ export function ChatPage() {
   const lastIndex = chat.turns.length - 1;
 
   return (
-    <div className="flex max-w-[48rem] flex-col">
-      <PageHeading title="Chat with Genie" lede="Tell Genie what you feel like eating. Nothing is ordered until you confirm.">
-        <Button variant="secondary" onClick={onReset} busy={resetting} disabled={blocked || chat.turns.length === 0}>
-          New chat
-        </Button>
-      </PageHeading>
-      <FormError>{resetError}</FormError>
-      {chat.loadError && (
-        <div className="mb-4 flex flex-col items-start gap-2">
-          <FormError>{chat.loadError}</FormError>
-          <Button variant="secondary" onClick={chat.reload}>
-            Try again
+    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+      <div className="flex max-w-[48rem] min-w-0 flex-1 flex-col">
+        <PageHeading title="Chat with Genie" lede="Tell Genie what you feel like eating. Nothing is ordered until you confirm.">
+          <Button variant="secondary" onClick={onReset} busy={resetting} disabled={blocked || chat.turns.length === 0}>
+            New chat
           </Button>
-        </div>
-      )}
-      {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
-      {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
-        <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
-      )}
+        </PageHeading>
+        <FormError>{resetError}</FormError>
+        {chat.loadError && (
+          <div className="mb-4 flex flex-col items-start gap-2">
+            <FormError>{chat.loadError}</FormError>
+            <Button variant="secondary" onClick={chat.reload}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
+        {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
+          <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+        )}
 
-      <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
-        {chat.turns.map((turn, i) => (
-          <TurnView
-            key={turn.key}
-            turn={turn}
-            latest={i === lastIndex}
-            live={streaming && i === lastIndex}
-            streaming={streaming}
-            activePreview={preview}
-            onSend={submit}
-            onPlaced={onPlaced}
+        <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
+          {chat.turns.map((turn, i) => (
+            <TurnView
+              key={turn.key}
+              turn={turn}
+              latest={i === lastIndex}
+              live={streaming && i === lastIndex}
+              streaming={streaming}
+              activePreview={preview}
+              onSend={submit}
+              onPlaced={onPlaced}
+            />
+          ))}
+        </ol>
+        <div ref={end} />
+
+        <form onSubmit={onSubmit} className="sticky bottom-0 flex items-end gap-2 border-t border-line bg-canvas py-3">
+          <label htmlFor="genie-message" className="sr-only">
+            Message Genie
+          </label>
+          <textarea
+            id="genie-message"
+            ref={input}
+            rows={2}
+            value={draft}
+            maxLength={MAX_MESSAGE_CHARS}
+            disabled={blocked}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
+            className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
           />
-        ))}
-      </ol>
-      <div ref={end} />
-
-      <form onSubmit={onSubmit} className="sticky bottom-0 flex items-end gap-2 border-t border-line bg-canvas py-3">
-        <label htmlFor="genie-message" className="sr-only">
-          Message Genie
-        </label>
-        <textarea
-          id="genie-message"
-          ref={input}
-          rows={2}
-          value={draft}
-          maxLength={MAX_MESSAGE_CHARS}
-          disabled={blocked}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
-          className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
-        />
-        <Button type="submit" busy={streaming} disabled={blocked || !draft.trim()}>
-          Send
-        </Button>
-      </form>
+          <Button type="submit" busy={streaming} disabled={blocked || !draft.trim()}>
+            Send
+          </Button>
+        </form>
+      </div>
+      <div className="lg:sticky lg:top-6 lg:w-80 lg:shrink-0">
+        <CartPanel cart={live.cart} orders={live.orders} connected={live.connected} onCart={live.offerCart} />
+      </div>
     </div>
   );
 }

@@ -1,0 +1,127 @@
+// The caller's cart and recent orders, live, from GET /api/events (twiggy/api/events.py).
+//
+// The server sends `cart` with the whole CartView and `order` with an OrderView whenever
+// one changes, and ends the stream every few minutes. This reconnects after any end or
+// failure, with a growing wait after failures. Everything it holds is server data; a
+// cart from a REST answer (the panel's own edits) is taken only if it is newer.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { reportUnauthorized } from "./api";
+import type { Bill, Order } from "./genie-types";
+import { readSseMessages } from "./sse";
+import type { CartLine } from "./types";
+
+export interface CartView {
+  cart_id: string | null;
+  version: number;
+  restaurant: { id: string; name: string; is_open: boolean } | null;
+  lines: CartLine[];
+  bill: Bill;
+  eta_minutes: number | null;
+  item_count: number;
+}
+
+export interface Live {
+  cart: CartView | null;
+  /** Orders placed in the last six hours, newest first. */
+  orders: Order[];
+  connected: boolean;
+  /** Show a cart the server just returned (a REST edit), if it is newer than the one shown. */
+  offerCart(cart: CartView): void;
+}
+
+const RECONNECT_MS = 500;
+const MAX_BACKOFF_MS = 10_000;
+
+/** The newer of two carts: the stream and a REST answer can arrive in either order. */
+export function newerCart(current: CartView | null, offered: CartView): CartView | null {
+  if (current === null || current.cart_id !== offered.cart_id) return current;
+  return offered.version > current.version ? offered : current;
+}
+
+/** Orders with one more update applied, newest first. */
+export function withOrder(orders: Order[], order: Order): Order[] {
+  const rest = orders.filter((o) => o.order_id !== order.order_id);
+  return [...rest, order].sort((a, b) => b.placed_at.localeCompare(a.placed_at));
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+}
+
+export function useLive(): Live {
+  const [cart, setCart] = useState<CartView | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [connected, setConnected] = useState(false);
+  const cartRef = useRef<CartView | null>(null);
+
+  const showCart = useCallback((next: CartView | null) => {
+    cartRef.current = next;
+    setCart(next);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function run(): Promise<void> {
+      let failures = 0;
+      while (!signal.aborted) {
+        let wait = RECONNECT_MS;
+        try {
+          const response = await fetch("/api/events", {
+            headers: { Accept: "text/event-stream" },
+            credentials: "same-origin",
+            signal,
+          });
+          if (response.status === 401) {
+            reportUnauthorized();
+            return;
+          }
+          if (!response.ok) {
+            const retry = Number(response.headers.get("retry-after"));
+            failures += 1;
+            wait = Number.isFinite(retry) && retry > 0 ? retry * 1000 : backoff(failures);
+          } else {
+            failures = 0;
+            setConnected(true);
+            for await (const message of readSseMessages(response)) {
+              const data: unknown = JSON.parse(message.data);
+              if (message.event === "cart") showCart(data as CartView);
+              else if (message.event === "order") setOrders((all) => withOrder(all, data as Order));
+            }
+          }
+        } catch {
+          if (signal.aborted) return;
+          failures += 1;
+          wait = backoff(failures);
+        }
+        setConnected(false);
+        await sleep(wait, signal);
+      }
+    }
+
+    void run();
+    return () => controller.abort();
+  }, [showCart]);
+
+  const offerCart = useCallback(
+    (offered: CartView) => {
+      const next = newerCart(cartRef.current, offered);
+      if (next !== cartRef.current) showCart(next);
+    },
+    [showCart],
+  );
+
+  return { cart, orders, connected, offerCart };
+}
+
+function backoff(failures: number): number {
+  return Math.min(1000 * 2 ** (failures - 1), MAX_BACKOFF_MS);
+}
