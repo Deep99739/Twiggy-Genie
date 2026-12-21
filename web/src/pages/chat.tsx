@@ -5,6 +5,7 @@ import { TurnView } from "../components/chat/message";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
 import { ApiError } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import type { Order } from "../lib/genie-types";
 import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
 import { useLive } from "../lib/use-live";
@@ -20,7 +21,8 @@ export function ChatPage() {
   const end = useRef<HTMLDivElement>(null);
   const { send, append, streaming } = chat;
   const blocked = streaming || chat.loading;
-  const status = useStatusLines(chat.turns, chat.loading, live.orders);
+  const { user } = useAuth();
+  const status = useStatusLines(user?.user_id ?? "", chat.turns, chat.loading, live.orders);
   const liveOrders = useMemo(() => new Map(live.orders.map((o) => [o.order_id, o])), [live.orders]);
 
   useEffect(() => {

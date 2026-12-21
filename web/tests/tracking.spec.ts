@@ -223,3 +223,24 @@ test("status lines are not repeated after a reload", async ({ page }) => {
   await page.waitForTimeout(3000);
   await expect(statusLines(page)).toHaveText(ALL_LINES);
 });
+
+test("status lines never carry over to the next user on the same tab", async ({ page }) => {
+  await chatUser(page, "user-a");
+  await placeOrder(page);
+  await expect(statusLines(page).first()).toHaveText(ACCEPTED, { timeout: DELIVERED_WITHIN });
+  const restaurant = ((await statusLines(page).first().textContent()) ?? "").replace(/ accepted your order$/, "");
+  expect(restaurant).not.toBe("");
+
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  // Logout forgets A's record in this tab.
+  const left = await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("twiggy.status-lines")));
+  expect(left).toEqual([]);
+
+  // B signs up in the same tab: same sessionStorage, new account.
+  await chatUser(page, "user-b");
+  await page.waitForTimeout(3000);
+  await expect(statusLines(page)).toHaveCount(0);
+  await expect(page.getByText(restaurant)).toHaveCount(0);
+  await expect(page.getByText(DELIVERED)).toHaveCount(0);
+});

@@ -1,5 +1,6 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, setUnauthorizedHandler } from "./api";
+import { clearLog, sessionStore } from "./status-lines";
 import type { Me } from "./types";
 
 export interface Auth {
@@ -16,6 +17,14 @@ const AuthContext = createContext<Auth | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const userId = useRef<string | null>(null);
+  userId.current = user?.user_id ?? null;
+
+  /** Signed out: forget this account's per-tab display state too. */
+  const signedOut = useCallback(() => {
+    if (userId.current) clearLog(sessionStore(), userId.current);
+    setUser(null);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -33,15 +42,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api("/api/auth/logout", { method: "POST", body: {} });
     } finally {
-      setUser(null);
+      signedOut();
     }
-  }, []);
+  }, [signedOut]);
 
   useEffect(() => {
     void refresh();
-    setUnauthorizedHandler(() => setUser(null));
+    setUnauthorizedHandler(signedOut);
     return () => setUnauthorizedHandler(null);
-  }, [refresh]);
+  }, [refresh, signedOut]);
 
   const value = useMemo(() => ({ user, loading, refresh, logout }), [user, loading, refresh, logout]);
   return <AuthContext value={value}>{children}</AuthContext>;

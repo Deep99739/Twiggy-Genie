@@ -4,7 +4,9 @@
 // They are display only and never written to the stored conversation. Which (order,
 // status) pairs were already shown is kept in sessionStorage, so a reconnect (the stream
 // sends every recent order again) or a reload never shows a line twice. That record only
-// decides what to display; nothing that matters for safety reads it.
+// decides what to display; nothing that matters for safety reads it. It is kept per user
+// (`twiggy.status-lines:<user_id>`) and cleared at logout, and only lines for orders in the
+// chat being shown are ever rendered.
 
 import type { Order } from "./genie-types";
 import type { OrderStatus } from "./types";
@@ -108,26 +110,91 @@ export function hideAll(log: StatusLog): StatusLog {
   return { ...log, lines: log.lines.map((l) => ({ ...l, hidden: true })) };
 }
 
+/** Orders remembered per user; older ones are dropped (they have long left the live window). */
+export const MAX_ORDERS = 50;
+
+/** The log holding only the most recently recorded orders. */
+export function capLog(log: StatusLog): StatusLog {
+  const ids = Object.keys(log.seen);
+  if (ids.length <= MAX_ORDERS) return log;
+  const keep = new Set(ids.slice(-MAX_ORDERS));
+  const seen: Record<string, OrderStatus[]> = {};
+  for (const id of keep) seen[id] = log.seen[id] ?? [];
+  return { seen, lines: log.lines.filter((l) => keep.has(l.order_id)) };
+}
+
+/** The lines to show: not cleared by New chat, and for an order in this chat. */
+export function visibleLines(log: StatusLog, chatOrders: ReadonlySet<string>): StatusLineEntry[] {
+  return log.lines.filter((l) => !l.hidden && chatOrders.has(l.order_id));
+}
+
 const KEY = "twiggy.status-lines";
+const keyFor = (userId: string) => `${KEY}:${userId}`;
 
-type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
+type KeyValueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export function loadLog(storage: KeyValueStorage | null): StatusLog {
+function isStatus(value: unknown): value is OrderStatus {
+  return typeof value === "string" && Object.hasOwn(ORDER_OF, value);
+}
+
+function validLine(value: unknown): StatusLineEntry | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { order_id, status, text, after, hidden } = value as Record<string, unknown>;
+  if (typeof order_id !== "string" || !isStatus(status) || typeof text !== "string") return null;
+  if (typeof after !== "number" || !Number.isFinite(after)) return null;
+  return hidden === true ? { order_id, status, text, after, hidden } : { order_id, status, text, after };
+}
+
+/** Whatever was stored, as a well-formed log: bad entries are dropped, never thrown on. */
+function parseLog(raw: string): StatusLog {
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return EMPTY_LOG;
+  const { seen: rawSeen, lines: rawLines } = parsed as Record<string, unknown>;
+  const seen: Record<string, OrderStatus[]> = {};
+  if (typeof rawSeen === "object" && rawSeen !== null && !Array.isArray(rawSeen)) {
+    for (const [id, statuses] of Object.entries(rawSeen)) {
+      if (!Array.isArray(statuses)) continue;
+      const valid = statuses.filter(isStatus);
+      if (valid.length > 0) seen[id] = valid;
+    }
+  }
+  const lines = Array.isArray(rawLines)
+    ? rawLines.map(validLine).filter((l): l is StatusLineEntry => l !== null)
+    : [];
+  return { seen, lines };
+}
+
+export function loadLog(storage: Pick<KeyValueStorage, "getItem"> | null, userId: string): StatusLog {
   try {
-    const raw = storage?.getItem(KEY);
-    if (!raw) return EMPTY_LOG;
-    const parsed = JSON.parse(raw) as StatusLog;
-    if (typeof parsed !== "object" || parsed === null || !Array.isArray(parsed.lines)) return EMPTY_LOG;
-    return { seen: parsed.seen ?? {}, lines: parsed.lines };
+    const raw = storage?.getItem(keyFor(userId));
+    return raw ? parseLog(raw) : EMPTY_LOG;
   } catch {
     return EMPTY_LOG;
   }
 }
 
-export function saveLog(storage: KeyValueStorage | null, log: StatusLog): void {
+export function saveLog(storage: Pick<KeyValueStorage, "setItem"> | null, userId: string, log: StatusLog): void {
   try {
-    storage?.setItem(KEY, JSON.stringify(log));
+    storage?.setItem(keyFor(userId), JSON.stringify(capLog(log)));
   } catch {
     // Storage full or blocked: lines may show again after a reload, nothing worse.
+  }
+}
+
+/** Forget a user's record (logout, or the session ended). */
+export function clearLog(storage: Pick<KeyValueStorage, "removeItem"> | null, userId: string): void {
+  try {
+    storage?.removeItem(keyFor(userId));
+  } catch {
+    // Blocked storage holds nothing to clear.
+  }
+}
+
+/** The tab's sessionStorage, or null where there is none (tests, blocked storage). */
+export function sessionStore(): Storage | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
   }
 }

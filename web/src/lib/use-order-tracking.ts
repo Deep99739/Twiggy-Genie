@@ -1,7 +1,7 @@
 // Live order tracking for the chat: the latest OrderView of each order (from useLive),
 // the status lines it produces, and the cancel flow. All of it is server data.
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import type { Order, Turn } from "./genie-types";
 import {
@@ -13,6 +13,8 @@ import {
   markPlaced,
   recordOrder,
   saveLog,
+  sessionStore,
+  visibleLines,
 } from "./status-lines";
 
 /** The latest OrderView of each recent order, from the live stream. */
@@ -20,14 +22,6 @@ export const LiveOrders = createContext<ReadonlyMap<string, Order>>(new Map());
 
 export function useLiveOrder(placed: Order): Order {
   return laterOrder(placed, useContext(LiveOrders).get(placed.order_id));
-}
-
-function storage(): Storage | null {
-  try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage;
-  } catch {
-    return null;
-  }
 }
 
 function orderIds(turns: Turn[]): Set<string> {
@@ -42,35 +36,41 @@ export interface StatusLines {
   clear(): void;
 }
 
-/** Status lines for the orders in this chat, each shown once per status. */
-export function useStatusLines(turns: Turn[], loading: boolean, orders: Order[]): StatusLines {
-  const [log, setLog] = useState<StatusLog>(() => loadLog(storage()));
+/** Status lines for the orders in this chat, each shown once per status, for this user only. */
+export function useStatusLines(userId: string, turns: Turn[], loading: boolean, orders: Order[]): StatusLines {
+  const [state, setState] = useState<{ userId: string; log: StatusLog }>(() => ({
+    userId,
+    log: loadLog(sessionStore(), userId),
+  }));
   const historyIds = useRef<Set<string> | null>(null);
+  // Another account in this tab: start from that account's own record.
+  const log = state.userId === userId ? state.log : loadLog(sessionStore(), userId);
+  const ids = useMemo(() => orderIds(turns), [turns]);
 
   useEffect(() => {
-    if (loading) return;
-    const ids = orderIds(turns);
+    if (loading || !userId) return;
     if (historyIds.current === null) historyIds.current = ids;
     const fromHistory = historyIds.current;
-    setLog((current) => {
-      let next = current;
+    setState((current) => {
+      let next = current.userId === userId ? current.log : loadLog(sessionStore(), userId);
+      const before = next;
       // An order placed on this page: its steps after Placed all get lines.
       for (const id of ids) if (!fromHistory.has(id)) next = markPlaced(next, id);
       for (const order of orders) if (ids.has(order.order_id)) next = recordOrder(next, order, turns.length);
-      if (next !== current) saveLog(storage(), next);
-      return next;
+      if (next !== before) saveLog(sessionStore(), userId, next);
+      return next === current.log && current.userId === userId ? current : { userId, log: next };
     });
-  }, [turns, loading, orders]);
+  }, [userId, ids, turns.length, loading, orders]);
 
   const clear = useCallback(() => {
-    setLog((current) => {
-      const next = hideAll(current);
-      saveLog(storage(), next);
-      return next;
+    setState((current) => {
+      const next = hideAll(current.log);
+      saveLog(sessionStore(), current.userId, next);
+      return { userId: current.userId, log: next };
     });
   }, []);
 
-  return { lines: log.lines.filter((l) => !l.hidden), clear };
+  return { lines: userId ? visibleLines(log, ids) : [], clear };
 }
 
 export interface CancelFlow {
