@@ -1,0 +1,67 @@
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.support import Clock, catalog_patch, find_dish
+from twiggy.core.types import Ctx
+from twiggy.db.models import Profile, Restaurant, User
+
+
+async def test_find_dish_applies_every_filter(db: AsyncSession):
+    dish = await find_dish(db, city="Bengaluru", allergen="peanut", veg_type="veg", open=True)
+    restaurant = await db.get(Restaurant, dish.restaurant_id)
+    assert restaurant is not None
+    assert restaurant.city == "Bengaluru" and restaurant.is_open
+    assert "peanut" in dish.allergens and dish.veg_type == "veg"
+
+
+async def test_find_dish_returns_lowest_id(db: AsyncSession):
+    assert (await find_dish(db, restaurant_id="R001")).id == "D0001"
+
+
+async def test_find_dish_closed_restaurant(db: AsyncSession):
+    dish = await find_dish(db, open=False)
+    restaurant = await db.get(Restaurant, dish.restaurant_id)
+    assert restaurant is not None and not restaurant.is_open
+
+
+async def test_find_dish_compatible_with_profile(db: AsyncSession, clock: Clock):
+    db.add(User(id="u_veg", email="veg@x.in"))
+    await db.flush()
+    db.add(Profile(user_id="u_veg", diet="veg", allergens=["dairy"]))
+    await db.flush()
+    veg = Ctx(session=db, user_id="u_veg", now=clock.now)
+    dish = await find_dish(db, restaurant_id="R002", compatible_with=veg)
+    assert dish.restaurant_id == "R002"
+    assert dish.veg_type == "veg" and "dairy" not in dish.allergens
+
+
+async def test_find_dish_fails_clearly_when_nothing_matches(db: AsyncSession):
+    with pytest.raises(AssertionError, match="no dish matches"):
+        await find_dish(db, restaurant_id="R_NOPE")
+
+
+async def _is_open(sessionmaker: async_sessionmaker[AsyncSession], rid: str) -> bool | None:
+    async with sessionmaker() as other:
+        return await other.scalar(select(Restaurant.is_open).where(Restaurant.id == rid))
+
+
+async def test_catalog_patch_commits_and_restores(
+    db: AsyncSession, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    async with catalog_patch(db, "R001", is_open=False, name="Shut"):
+        assert await _is_open(sessionmaker, "R001") is False
+    assert await _is_open(sessionmaker, "R001") is True
+    async with sessionmaker() as other:
+        assert await other.scalar(select(Restaurant.name).where(Restaurant.id == "R001")) == (
+            "Chaat Hub 1"
+        )
+
+
+async def test_catalog_patch_restores_after_an_error(
+    db: AsyncSession, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    with pytest.raises(RuntimeError):
+        async with catalog_patch(db, "R001", is_open=False):
+            raise RuntimeError("boom")
+    assert await _is_open(sessionmaker, "R001") is True

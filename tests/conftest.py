@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -10,8 +10,10 @@ from alembic.config import Config
 from sqlalchemy import Connection, MetaData, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from tests.support import Clock
 from twiggy.config import get_settings
 from twiggy.db.models import Base
+from twiggy.db.seed import seed_catalog
 from twiggy.db.session import make_sessionmaker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,7 +44,11 @@ async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         await conn.run_sync(_drop_everything)
     # env.py drives its own event loop, so run Alembic off this one.
     await asyncio.to_thread(_upgrade_head, url)
-    yield make_sessionmaker(engine)
+    maker = make_sessionmaker(engine)
+    async with maker() as session:
+        await seed_catalog(session)
+        await session.commit()
+    yield maker
     await engine.dispose()
 
 
@@ -68,19 +74,6 @@ async def _truncate_after_db_tests(request: pytest.FixtureRequest) -> AsyncItera
 async def db(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
     async with sessionmaker() as session:
         yield session
-
-
-class Clock:
-    """Controllable clock for tests: starts at a fixed instant, moves only when told."""
-
-    def __init__(self, start: datetime) -> None:
-        self._now = start
-
-    def now(self) -> datetime:
-        return self._now
-
-    def advance(self, seconds: int) -> None:
-        self._now += timedelta(seconds=seconds)
 
 
 @pytest.fixture

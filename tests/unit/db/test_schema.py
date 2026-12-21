@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.conftest import Clock
+from tests.support import Clock
 from twiggy.db.models import (
     Address,
     ApiToken,
