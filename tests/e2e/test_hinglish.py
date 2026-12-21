@@ -11,10 +11,14 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import McpFactory, MintUser
+from tests.e2e.conftest import McpFactory, MintUser, local_only
 from tests.e2e.traps.helpers import Agent, Body, dataset_dishes, dataset_restaurants, dish_views
+from twiggy.db.models import Profile as ProfileRow
 
 CASES_FILE = Path(__file__).resolve().parents[1] / "data" / "hinglish_cases.json"
 CASES: list[Body] = json.loads(CASES_FILE.read_text())
@@ -146,6 +150,47 @@ async def test_a_profile_saved_in_hindi_blocks_the_allergen(
         found = await a.ok("search_restaurants", query=dish_name, limit=20)
         assert all(tag not in _tags(d) for d in dish_views(found))
         await a.assert_nothing_happened()
+
+
+@local_only
+async def test_a_profile_saved_before_the_alias_existed_is_blocked_today(
+    base_url: str,
+    mint_user: MintUser,
+    mcp: McpFactory,
+    sessionmaker: async_sessionmaker[AsyncSession],
+):
+    """Old data: "jhinga" stored as untracked. It is read with today's aliases, no migration."""
+    restaurants = dataset_restaurants()
+    prawn = next(
+        d
+        for d in dataset_dishes().values()
+        if d["name"].startswith("Prawn Curry")
+        and restaurants[d["restaurant_id"]]["city"] == "Chennai"
+        and restaurants[d["restaurant_id"]]["is_open"]
+    )
+    user = await mint_user(diet="nonveg", allergens=[], city="Chennai")
+    async with sessionmaker() as session:
+        await session.execute(
+            update(ProfileRow)
+            .where(ProfileRow.user_id == user["user_id"])
+            .values(allergens=[], allergens_untracked=["jhinga"])
+        )
+        await session.commit()
+
+    async with mcp(user["token"]) as client:
+        a = Agent(client, user)
+        refused = await a.fails("add_to_cart", "allergen_conflict", dish_id=prawn["id"])
+        assert all(
+            "shellfish" not in _tags(d) for d in refused["error"]["details"]["safe_alternatives"]
+        )
+        mcp_profile = (await a.ok("get_profile"))["profile"]
+        await a.assert_nothing_happened()
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.get("/api/v1/profile", headers={"authorization": f"Bearer {user['token']}"})
+    assert r.status_code == 200, r.text
+    for profile in (r.json()["profile"], mcp_profile):
+        assert profile["allergens"] == ["shellfish"], profile
+        assert profile["allergens_untracked"] == [], profile
 
 
 @pytest.mark.parametrize(

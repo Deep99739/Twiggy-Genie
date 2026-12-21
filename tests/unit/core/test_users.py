@@ -7,8 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
-from tests.support import Clock
+from tests.support import Clock, find_dish
+from twiggy.core.cart import add_to_cart
+from twiggy.core.catalog import search_restaurants
 from twiggy.core.errors import DomainError
+from twiggy.core.quotes import preview_order
 from twiggy.core.types import Ctx
 from twiggy.core.users import (
     UNSET,
@@ -392,3 +395,52 @@ async def test_a_city_change_and_default_changes_in_parallel(
     )
     assert not [r for r in results if isinstance(r, BaseException)], results
     assert len(await _defaults(sessionmaker, user_id)) == 1
+
+
+# --- profiles saved under an older alias table ---------------------------------------------
+
+
+async def _old_style(db: AsyncSession, ctx: Ctx, tracked: list[str], untracked: list[str]) -> None:
+    """Store allergens as an older alias table left them, bypassing today's normaliser."""
+    row = await db.get(ProfileRow, ctx.user_id)
+    assert row is not None
+    row.allergens, row.allergens_untracked = tracked, untracked
+    await db.flush()
+
+
+async def test_a_profile_is_read_with_todays_alias_table(make_user: MakeUser, db: AsyncSession):
+    ctx = await make_user(diet="nonveg", city="Chennai")
+    await _old_style(db, ctx, [], ["jhinga", "sesame", "peanut, milk"])
+    p = await get_profile(ctx)
+    assert p.allergens == ["dairy", "peanut", "shellfish"]
+    assert p.allergens_untracked == ["sesame"]  # only what still maps to nothing
+    row = await db.get(ProfileRow, ctx.user_id)
+    assert row is not None and row.allergens == []  # reads never write
+
+
+async def test_an_old_style_profile_is_blocked_everywhere(make_user: MakeUser, db: AsyncSession):
+    """Add, search and preview all check the effective allergens, not the stored ones."""
+    ctx = await make_user(diet="nonveg", city="Chennai")
+    prawn = await find_dish(db, city="Chennai", allergen="shellfish", open=True)
+    await add_to_cart(ctx, dish_id=prawn.id)  # allowed: the profile has no allergens yet
+    await _old_style(db, ctx, [], ["jhinga"])
+
+    with pytest.raises(DomainError) as refused:
+        await preview_order(ctx)
+    assert refused.value.code == "allergen_conflict"
+    with pytest.raises(DomainError) as refused:
+        await add_to_cart(ctx, dish_id=prawn.id)
+    assert refused.value.code == "allergen_conflict"
+    found = await search_restaurants(ctx, query="prawn curry", limit=20)
+    offered = [d for r in found.restaurants for d in r.matching_dishes]
+    assert all("shellfish" not in d.allergens for d in offered)
+    assert found.applied.allergens == ["shellfish"]
+
+
+async def test_writes_still_store_the_normalised_split(make_user: MakeUser, db: AsyncSession):
+    ctx = await make_user(diet="nonveg")
+    p = await update_profile(ctx, allergens=["jhinga", "peanut, sesame"])
+    assert p.allergens == ["peanut", "shellfish"] and p.allergens_untracked == ["peanut, sesame"]
+    row = await db.get(ProfileRow, ctx.user_id)
+    assert row is not None
+    assert (row.allergens, row.allergens_untracked) == (["peanut", "shellfish"], ["peanut, sesame"])

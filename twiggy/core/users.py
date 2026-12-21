@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from twiggy.core.constants import CITY_CENTROIDS
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import normalize_city
-from twiggy.core.policy import normalize_allergens, normalize_diet
+from twiggy.core.policy import effective_allergens, normalize_allergens, normalize_diet
 from twiggy.core.tokens import mint_api_token, new_id
 from twiggy.core.types import AddressView, Allergen, City, Ctx, Diet, Profile
 from twiggy.db.models import Address, Quote, User
@@ -145,12 +145,19 @@ async def _default_address(session: AsyncSession, user_id: str) -> Address | Non
 
 
 async def _profile_view(session: AsyncSession, row: ProfileRow) -> Profile:
+    """The profile every caller sees and every dish check uses.
+
+    Allergens are the effective ones (`policy.effective_allergens`): the stored tags and
+    untracked names read again with today's alias table, so older rows are checked as
+    strictly as new ones. Reads never write the row back.
+    """
     address = await _default_address(session, row.user_id)
+    allergens, untracked = effective_allergens(row.allergens, row.allergens_untracked)
     return Profile.model_validate(
         {
             "diet": row.diet,
-            "allergens": row.allergens,
-            "allergens_untracked": row.allergens_untracked,
+            "allergens": allergens,
+            "allergens_untracked": untracked,
             "budget": row.budget,
             "city": row.city,
             "default_address": _address_view(address) if address else None,
