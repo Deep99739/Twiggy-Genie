@@ -179,3 +179,39 @@ def test_domain_error_defaults_and_message():
     assert err.severity == "requires_buyer_review"
     assert err.details == {"total": 2500}
     assert err.persist is True
+
+
+@pytest.mark.parametrize("diet", ["Veg", "vegan", "", None, "NONVEG", "non-veg", "keto"])
+@pytest.mark.parametrize("veg_type", ["veg", "nonveg"])
+def test_check_dish_fails_closed_on_unrecognised_diet(diet: str | None, veg_type: str):
+    compatible, reasons = check_dish(
+        veg_type=veg_type, jain_friendly=True, allergens=[], diet=diet, profile_allergens=[]
+    )
+    assert not compatible
+    assert [r.code for r in reasons] == ["diet_conflict"]
+    assert reasons[0].detail == "Diet is not set or not recognised."
+
+
+@pytest.mark.parametrize(
+    "profile,dish,named",
+    [
+        (["peanuts"], ["peanut"], "peanut"),
+        (["nuts"], ["tree_nut"], "tree nut"),
+        (["nuts"], ["peanut"], "peanut"),
+        (["tree nut"], ["tree_nut"], "tree nut"),
+        (["peanut"], ["Groundnut"], "peanut"),
+        (["paneer"], ["milk"], "dairy"),
+        (["Sesame "], ["sesame"], "sesame"),  # untracked names still match each other
+    ],
+)
+def test_check_dish_canonicalises_allergen_aliases(profile: list[str], dish: list[str], named: str):
+    compatible, reasons = check_dish(
+        veg_type="veg", jain_friendly=False, allergens=dish, diet="veg", profile_allergens=profile
+    )
+    assert not compatible
+    assert [r.code for r in reasons] == ["allergen_conflict"]
+    assert reasons[0].detail == f"Contains {named}, which you are allergic to."
+
+
+def test_tree_nut_with_a_space_is_tracked():
+    assert normalize_allergens(["Tree Nut"]) == (["tree_nut"], [])

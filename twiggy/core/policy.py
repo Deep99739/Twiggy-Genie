@@ -1,7 +1,8 @@
 """Diet and allergen rules: normalising what users type, and deciding whether a dish fits.
 
-`check_dish` fails closed: a dish whose veg type it does not recognise is blocked for
-every diet except `nonveg`.
+`check_dish` fails closed: only the exact diet `nonveg` accepts any dish. A diet it does
+not recognise (including none at all) blocks every dish, and a veg type it does not
+recognise is blocked for every diet except `nonveg`.
 """
 
 from collections.abc import Iterable, Sequence
@@ -41,13 +42,13 @@ _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
     "seafood": ["shellfish"],
 }
 
-# Veg types each diet accepts. `nonveg` is absent: it accepts any veg type.
-_ALLOWED_VEG_TYPES: dict[Diet, frozenset[str]] = {
+# Veg types each restricted diet accepts. `nonveg` is handled separately: it accepts any.
+_ALLOWED_VEG_TYPES: dict[str, frozenset[str]] = {
     "veg": frozenset({"veg"}),
     "jain": frozenset({"veg"}),
     "eggetarian": frozenset({"veg", "egg"}),
 }
-_DIET_LABELS: dict[Diet, str] = {
+_DIET_LABELS: dict[str, str] = {
     "veg": "vegetarian",
     "jain": "Jain",
     "eggetarian": "eggetarian",
@@ -67,6 +68,23 @@ def normalize_diet(value: str) -> tuple[Diet, list[Allergen]] | None:
     return (diet, []) if diet else None
 
 
+def _allergen_tags(key: str) -> list[Allergen] | None:
+    """Tracked tags for a cleaned allergen name, or None if it maps to nothing."""
+    return (
+        _ALLERGENS.get(key) or _ALLERGENS.get(key.replace(" ", "_")) or _ALLERGEN_ALIASES.get(key)
+    )
+
+
+def _canonical_allergens(values: Iterable[str]) -> set[str]:
+    """Tracked tags for every name, keeping untracked names as their cleaned string."""
+    out: set[str] = set()
+    for value in values:
+        key = _clean(value)
+        if key:
+            out.update(_allergen_tags(key) or [key])
+    return out
+
+
 def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str]]:
     """Split allergen names into tracked tags (sorted, unique) and untracked names.
 
@@ -79,7 +97,7 @@ def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str
         key = _clean(value)
         if not key:
             continue
-        tags = _ALLERGENS.get(key) or _ALLERGEN_ALIASES.get(key)
+        tags = _allergen_tags(key)
         if tags:
             tracked.update(tags)
         elif key not in untracked:
@@ -91,10 +109,12 @@ def _join(items: Sequence[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def _diet_reason(veg_type: str, jain_friendly: bool, diet: Diet) -> BlockedReason | None:
-    allowed = _ALLOWED_VEG_TYPES.get(diet)
-    if allowed is None:
+def _diet_reason(veg_type: str, jain_friendly: bool, diet: str | None) -> BlockedReason | None:
+    if diet == "nonveg":
         return None
+    allowed = _ALLOWED_VEG_TYPES.get(diet) if diet is not None else None
+    if diet is None or allowed is None:
+        return BlockedReason(code="diet_conflict", detail="Diet is not set or not recognised.")
     label = _DIET_LABELS[diet]
     if veg_type not in allowed:
         if veg_type == "egg":
@@ -114,11 +134,13 @@ def check_dish(
     veg_type: str,
     jain_friendly: bool,
     allergens: Sequence[str],
-    diet: Diet,
+    diet: Diet | str | None,
     profile_allergens: Sequence[str],
 ) -> tuple[bool, list[BlockedReason]]:
     """Decide whether a dish fits a diet and allergen profile.
 
+    `diet` should be a canonical `Diet`; anything else is blocked rather than trusted.
+    Both allergen lists go through the same alias table before comparison.
     Returns `(compatible, reasons)`: a diet reason first if any, then a single
     `allergen_conflict` reason naming every shared tag.
     """
@@ -127,8 +149,7 @@ def check_dish(
     if diet_reason:
         reasons.append(diet_reason)
 
-    avoid = {_clean(tag) for tag in profile_allergens}
-    conflicts = sorted(({_clean(tag) for tag in allergens} & avoid) - {""})
+    conflicts = sorted(_canonical_allergens(allergens) & _canonical_allergens(profile_allergens))
     if conflicts:
         names = _join([tag.replace("_", " ") for tag in conflicts])
         reasons.append(
