@@ -166,6 +166,18 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     # as the required rows "ice cream, nut free" and "garlic butter gluten free" need
     ("cheese, egg free", {"egg"}, False, False, ["cheese"], []),
     ("cheese egg free", {"egg"}, False, False, ["cheese"], []),
+    # --- a negated list joins on the run joiners ("n", "plus") and on "nor" too -------------
+    # Each once left "nuts" as a search word with only egg excluded (a fail-open).
+    ("no egg n nuts", {"egg", *NUTS}, False, False, [], []),
+    ("no egg plus nuts", {"egg", *NUTS}, False, False, [], []),
+    ("without egg plus nuts", {"egg", *NUTS}, False, False, [], []),
+    ("allergic to egg n nuts", {"egg", *NUTS}, False, False, [], []),
+    ("no egg nor nuts", {"egg", *NUTS}, False, False, [], []),
+    ("neither egg nor nuts", {"egg", *NUTS}, False, False, [], []),
+    ("allergic to egg plus soy n dairy", {"egg", "soy", "dairy"}, False, False, [], []),
+    ("no egg n", {"egg"}, False, False, [], []),
+    # fails closed: a word joined to a negated list is negated, never searched for
+    ("no egg plus naan", {"egg"}, False, False, [], ["no naan"]),
 ]
 
 

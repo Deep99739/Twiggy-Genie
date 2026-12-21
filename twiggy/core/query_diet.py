@@ -9,10 +9,11 @@ and read left to right by a small state machine:
   allergen run followed by a marker ("nut egg free", "dairy, gluten & egg free",
   "eggless") is excluded, and everything else that is not filler, a joiner or a marker
   is a food word. Joiners and markers are never food words.
-- NEGATED: just read "no", "without", "not" or "allergic to". The next word (fillers
-  skipped) is the first item.
+- NEGATED: just read "no", "without", "not", "neither" or "allergic to". The next word
+  (fillers skipped) is the first item.
 - ITEM: just read an item of a negated list. The list continues only across a joiner
-  ("," "&" "/" "and" "or"); anything else ends it without being consumed.
+  ("," "&" "/" "+" "and" "or" "n" "plus" "nor"); anything else ends it without being
+  consumed. A word joined to the list is part of it, so "no egg plus naan" negates naan.
 - JOINED: just read a joiner inside a negated list. The next word is another item.
 
 An item is an allergen (excluded) or a food word, which cannot be filtered: it is
@@ -52,7 +53,9 @@ _RUN_JOINERS = _JOINERS | {"n", "plus"}
 # Joiners that make a list; a comma alone may just separate a dish from a marked allergen.
 _LIST_JOINERS = _RUN_JOINERS - {","}
 _COMMA_LIST_ITEMS = 3  # "cheese, butter, egg free" is a list; "cheese, egg free" may not be
-_NEGATIONS = frozenset({"no", "without", "not", "allergic"})
+# Inside a negated list: "no egg n nuts", "no egg nor nuts" exclude both.
+_NEGATED_JOINERS = _RUN_JOINERS | {"nor"}
+_NEGATIONS = frozenset({"no", "without", "not", "allergic", "neither"})
 _MARKERS = frozenset({"free", "less"})
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 # "paneer less spicy" asks for milder food, not for no dairy.
@@ -199,7 +202,7 @@ def parse_query_diet(query: str | None) -> QueryDiet:
     while i < len(tokens):
         t = tokens[i]
         if state is not _State.FOOD:
-            if t in _JOINERS:
+            if t in _NEGATED_JOINERS:
                 # A negation straight before a joiner negates nothing; the joiner is stray.
                 state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
                 i += 1
