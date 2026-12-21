@@ -22,8 +22,8 @@ from sqlalchemy import select
 from twiggy.core.constants import FAR_DISTANCE_KM
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
-from twiggy.core.policy import check_dish
-from twiggy.core.types import CartRestaurantRef, Ctx, DishView, LatLng, Message, Profile
+from twiggy.core.policy import check_dish, normalize_allergens
+from twiggy.core.types import Allergen, CartRestaurantRef, Ctx, DishView, LatLng, Message, Profile
 from twiggy.core.users import get_profile, resolve_address
 from twiggy.db.models import Address, Dish, Restaurant
 
@@ -139,6 +139,92 @@ def query_words(query: str | None) -> list[str]:
     return [w for w in _split(query or "") if w not in FILLER_WORDS]
 
 
+@dataclass(frozen=True)
+class QueryDiet:
+    """Dietary narrowing read from the query text; it never relaxes the saved profile."""
+
+    veg_only: bool = False
+    jain_only: bool = False
+    exclude: tuple[Allergen, ...] = ()
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        if self.veg_only:
+            parts.append("vegetarian only")
+        if self.jain_only:
+            parts.append("Jain-friendly only")
+        if self.exclude:
+            parts.append(f"excluding {', '.join(a.replace('_', ' ') for a in self.exclude)}")
+        return "; ".join(parts)
+
+
+_VEG_WORDS = frozenset({"veg", "vegetarian"})
+_NEGATIONS = frozenset({"no", "without"})
+
+
+def _allergen_at(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
+    """Tracked allergen tags named at tokens[i] (one or two words), with the length used."""
+    for length in (2, 1):
+        if i + length > len(tokens):
+            continue
+        term = " ".join(tokens[i : i + length])
+        for candidate in (term, f"{term}s"):
+            tracked, _ = normalize_allergens([candidate])
+            if tracked:
+                return tracked, length
+    return None
+
+
+def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
+    """Read diet words out of a query; return them and the query's remaining tokens.
+
+    "veg"/"vegetarian" (optionally "only") set veg-only, "jain" keeps Jain-friendly
+    dishes, "vegan" is veg-only without dairy or egg, and an allergen after "no",
+    "without" or "allergic to", before "free", or as "<allergen>less" is excluded.
+    Unknown allergens ("sugar free") are left in the tokens.
+    """
+    tokens = _split(query or "")
+    veg = jain = False
+    exclude: set[Allergen] = set()
+    rest: list[str] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
+        if t == "non" and after == "veg":  # "non veg" is not a narrowing request
+            i += 2
+            continue
+        if t in _VEG_WORDS:
+            veg = True
+            i += 2 if after == "only" else 1
+            continue
+        if t == "jain":
+            jain, i = True, i + 1
+            continue
+        if t == "vegan":
+            veg = True
+            exclude.update(("dairy", "egg"))
+            i += 1
+            continue
+        lead = 1 if t in _NEGATIONS else 2 if (t, after) == ("allergic", "to") else 0
+        if lead and (found := _allergen_at(tokens, i + lead)):
+            exclude.update(found[0])
+            i += lead + found[1]
+            continue
+        found = _allergen_at(tokens, i)
+        if found and i + found[1] < len(tokens) and tokens[i + found[1]] == "free":
+            exclude.update(found[0])
+            i += found[1] + 1
+            continue
+        if len(t) > 4 and t.endswith("less") and (less := _allergen_at([t[:-4]], 0)):
+            exclude.update(less[0])
+            i += 1
+            continue
+        rest.append(t)
+        i += 1
+    return QueryDiet(veg, jain, tuple(sorted(exclude))), rest
+
+
 # --- validation ---------------------------------------------------------------------------
 
 
@@ -169,10 +255,12 @@ class _DishFilters:
     min_spice: int | None = None
     max_spice: int | None = None
     max_eta: int | None = None
+    jain_only: bool = False
 
     def passes(self, view: DishView) -> bool:
         return (
             (not self.veg_only or view.veg_type == "veg")
+            and (not self.jain_only or view.jain_friendly)
             and (self.max_price is None or view.price <= self.max_price)
             and (self.min_spice is None or view.spice_level >= self.min_spice)
             and (self.max_spice is None or view.spice_level <= self.max_spice)
@@ -278,19 +366,20 @@ def _strong_name_match(restaurant: Restaurant, words: list[str]) -> bool:
 
 
 def _candidates(
-    pool: Sequence[Restaurant], dishes: dict[str, list[Dish]], words: list[str]
+    pool: Sequence[Restaurant],
+    dishes: dict[str, list[Dish]],
+    food_words: list[str],
+    name_words: list[str],
 ) -> list[_Candidate]:
-    if not words:
+    """Food match first, then a strong name match; no name words means no query."""
+    if not name_words:
         return [_Candidate(r, dishes.get(r.id, [])) for r in pool]
-    # Numbers are quantities as far as food goes ("10 paneer biryanis"); they only
-    # identify restaurants by name.
-    food_words = [w for w in words if not w.isdigit()]
     if food_words:
         food = [_Candidate(r, _food_match(r, dishes.get(r.id, []), food_words)) for r in pool]
         food = [c for c in food if c.matching]
         if food:
             return food
-    return [_Candidate(r, dishes.get(r.id, [])) for r in pool if _strong_name_match(r, words)]
+    return [_Candidate(r, dishes.get(r.id, [])) for r in pool if _strong_name_match(r, name_words)]
 
 
 def _vocabulary(restaurants: Iterable[Restaurant], dishes: Iterable[Dish]) -> set[str]:
@@ -319,6 +408,7 @@ def _filters_message(filters: _DishFilters) -> Message:
         "min_spice_level": filters.min_spice,
         "max_spice_level": filters.max_spice,
         "max_eta_minutes": filters.max_eta,
+        "jain_only": filters.jain_only or None,
     }
     active = [f"{name}={value}" for name, value in given.items() if value is not None]
     return Message(
@@ -342,7 +432,7 @@ def _blocked_message(views: Sequence[DishView], profile: Profile) -> Message:
     return Message(
         code="all_matches_blocked",
         severity="requires_buyer_input",
-        content=f"Every match was removed by your profile: {' or '.join(causes)}.",
+        content=f"Every match conflicts with your diet or allergens: {' or '.join(causes)}.",
     )
 
 
@@ -390,9 +480,22 @@ async def search_restaurants(
 
     caller = await _caller(ctx)
     profile = caller.profile
-    words = query_words(query)
+    query_diet, tokens = parse_query_diet(query)
+    # Every remaining word: used for name matches and suggestions.
+    words = [w for w in tokens if w not in FILLER_WORDS]
     cuisine_words = _split(cuisine or "")
-    filters = _DishFilters(veg_only, max_price, min_spice_level, max_spice_level, max_eta_minutes)
+    filters = _DishFilters(
+        veg_only or query_diet.veg_only,
+        max_price,
+        min_spice_level,
+        max_spice_level,
+        max_eta_minutes,
+        jain_only=query_diet.jain_only,
+    )
+    # Query exclusions are checked like profile allergens, so blocked dishes say why.
+    search_profile = profile.model_copy(
+        update={"allergens": sorted({*profile.allergens, *query_diet.exclude})}
+    )
 
     # Two catalogue queries. Every city's dishes are needed only for a query (to build
     # the vocabulary) or a cuisine (for the fallback).
@@ -407,19 +510,30 @@ async def search_restaurants(
         dishes.setdefault(dish.restaurant_id, []).append(dish)
 
     messages = _untracked_message(profile)
-    if words:
-        # Full sentences are common ("order 10 paneer biryanis for the office"): words
-        # that match nothing anywhere in the catalogue are dropped, and said so.
-        words, unknown = _known_words(words, _vocabulary(restaurants, all_dishes))
-        if unknown:
-            messages.append(
-                Message(
-                    code="ignored_words",
-                    severity="info",
-                    content=f"Ignored words that match nothing on the menu: {', '.join(unknown)}.",
-                )
+    if query_diet.describe():
+        messages.append(
+            Message(
+                code="query_filters_applied",
+                severity="info",
+                content=f"Applied from your search: {query_diet.describe()}.",
             )
-    may_fall_back = bool(words or cuisine_words)
+        )
+    # Full sentences are common ("order 10 paneer biryanis for the office"). Words that
+    # match nothing in the catalogue are skipped for the food match, and numbers never
+    # count as food. With no known word left, the query counts as none; otherwise every
+    # word still counts for a name match, so "Pizza Palace 7" never becomes "7".
+    known, unknown = _known_words(words, _vocabulary(restaurants, all_dishes))
+    if unknown:
+        messages.append(
+            Message(
+                code="ignored_words",
+                severity="info",
+                content=f"Ignored words that match nothing on the menu: {', '.join(unknown)}.",
+            )
+        )
+    food_words = [w for w in known if not w.isdigit()]
+    name_words = words if known else []
+    may_fall_back = bool(name_words or cuisine_words)
 
     def in_pool(r: Restaurant) -> bool:
         return (
@@ -430,9 +544,11 @@ async def search_restaurants(
 
     city_restaurants = [r for r in restaurants if r.city == caller.city]
     scope: Literal["city", "other_cities"] = "city"
-    candidates = _candidates([r for r in city_restaurants if in_pool(r)], dishes, words)
+    city_pool = [r for r in city_restaurants if in_pool(r)]
+    candidates = _candidates(city_pool, dishes, food_words, name_words)
     if not candidates and may_fall_back:
-        candidates = _candidates([r for r in restaurants if in_pool(r)], dishes, words)
+        all_pool = [r for r in restaurants if in_pool(r)]
+        candidates = _candidates(all_pool, dishes, food_words, name_words)
         if candidates:
             scope = "other_cities"
 
@@ -442,7 +558,7 @@ async def search_restaurants(
     for candidate in candidates:
         r = candidate.restaurant
         km, travel = _distance(caller, r)
-        views = [to_dish_view(d, profile, travel) for d in candidate.matching]
+        views = [to_dish_view(d, search_profile, travel) for d in candidate.matching]
         all_views.extend(views)
         compatible = [v for v in views if v.compatible]
         compatible_seen = compatible_seen or bool(compatible)
@@ -480,13 +596,17 @@ async def search_restaurants(
                 ),
             )
         )
-        similar = _similar_in_city(city_restaurants, dishes, words, caller, filters, include_closed)
+        similar = _similar_in_city(
+            city_restaurants, dishes, food_words, caller, search_profile, filters, include_closed
+        )
     if candidates and not compatible_seen:
-        messages.append(_blocked_message(all_views, profile))
+        messages.append(_blocked_message(all_views, search_profile))
     elif candidates and not hits:
         messages.append(_filters_message(filters))
 
-    did_you_mean = _suggestions(city_restaurants, words) if not candidates and words else None
+    did_you_mean = (
+        _suggestions(city_restaurants, name_words) if not candidates and name_words else None
+    )
     return SearchResult(
         restaurants=hits[:limit],
         total_matches=len(hits),
@@ -505,6 +625,7 @@ def _similar_in_city(
     dishes: dict[str, list[Dish]],
     words: list[str],
     caller: _Caller,
+    profile: Profile,
     filters: _DishFilters,
     include_closed: bool,
 ) -> list[DishView]:
@@ -518,7 +639,7 @@ def _similar_in_city(
         travel = _distance(caller, r)[1]
         for dish in dishes.get(r.id, []):
             if any(word_matches(w, dish.name) for w in words):
-                view = to_dish_view(dish, caller.profile, travel)
+                view = to_dish_view(dish, profile, travel)
                 if view.compatible and filters.passes(view):
                     views.append(view)
     return _by_rating(views)[:MAX_SIMILAR]
