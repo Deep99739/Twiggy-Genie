@@ -231,7 +231,7 @@ async def test_no_mcp_tool_takes_a_spend_limit(
 ):
     async with mcp(await mint_token(**VEG)) as client:
         tools = await client.list_tools()
-    assert len(tools) == 14  # reorder included
+    assert len(tools) == 17  # reorder and the three group-order tools included
     for tool in tools:
         assert "agent_spend_limit" not in tool.input_schema.get("properties", {}), tool.name
 
