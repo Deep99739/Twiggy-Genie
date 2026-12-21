@@ -1,0 +1,181 @@
+import pytest
+
+from twiggy.core.errors import DomainError
+from twiggy.core.policy import check_dish, normalize_allergens, normalize_diet
+from twiggy.core.types import Diet
+
+
+def test_normalize():
+    assert normalize_diet("Non-Veg") == ("nonveg", [])
+    assert normalize_diet("vegan") == ("veg", ["dairy", "egg"])
+    assert normalize_diet("keto") is None
+    assert normalize_allergens(["Peanuts", "nuts", "sesame"]) == (
+        ["peanut", "tree_nut"],
+        ["sesame"],
+    )
+
+
+@pytest.mark.parametrize(
+    "value,diet",
+    [
+        ("veg", "veg"),
+        (" Vegetarian ", "veg"),
+        ("JAIN", "jain"),
+        ("eggetarian", "eggetarian"),
+        ("egg", "eggetarian"),
+        ("Eggitarian", "eggetarian"),
+        ("nonveg", "nonveg"),
+        ("non_veg", "nonveg"),
+        ("non veg", "nonveg"),
+        ("NON-VEG", "nonveg"),
+    ],
+)
+def test_normalize_diet_aliases(value: str, diet: Diet):
+    assert normalize_diet(value) == (diet, [])
+
+
+@pytest.mark.parametrize("value", ["", "  ", "pescatarian", "vegetarians"])
+def test_normalize_diet_rejects_unknown(value: str):
+    assert normalize_diet(value) is None
+
+
+def test_nuts_means_both_tree_nuts_and_peanuts():
+    assert normalize_allergens(["nuts"]) == (["peanut", "tree_nut"], [])
+
+
+@pytest.mark.parametrize(
+    "value,tag",
+    [
+        ("groundnut", "peanut"),
+        ("tree nuts", "tree_nut"),
+        ("treenut", "tree_nut"),
+        ("Cashew", "tree_nut"),
+        ("almond", "tree_nut"),
+        ("milk", "dairy"),
+        ("lactose", "dairy"),
+        ("paneer", "dairy"),
+        ("wheat", "gluten"),
+        ("eggs", "egg"),
+        ("soya", "soy"),
+        ("prawn", "shellfish"),
+        ("prawns", "shellfish"),
+        ("shrimp", "shellfish"),
+        ("crab", "shellfish"),
+        ("Seafood", "shellfish"),
+        (" GLUTEN ", "gluten"),
+    ],
+)
+def test_allergen_aliases(value: str, tag: str):
+    assert normalize_allergens([value]) == ([tag], [])
+
+
+def test_allergens_sorted_unique_and_untracked_deduplicated():
+    tracked, untracked = normalize_allergens(
+        ["soy", "Mustard", "", "  ", "dairy", "milk", "mustard ", "Celery", "SOY"]
+    )
+    assert tracked == ["dairy", "soy"]
+    assert untracked == ["mustard", "celery"]
+
+
+@pytest.mark.parametrize(
+    "veg_type,jain,tags,diet,prof,ok,code",
+    [
+        ("egg", False, ["egg"], "veg", [], False, "diet_conflict"),
+        ("egg", False, ["egg"], "eggetarian", [], True, None),
+        ("egg", False, ["egg"], "eggetarian", ["egg"], False, "allergen_conflict"),
+        ("veg", False, [], "jain", [], False, "diet_conflict"),
+        ("veg", True, [], "jain", [], True, None),
+        ("nonveg", False, ["shellfish"], "nonveg", ["shellfish"], False, "allergen_conflict"),
+        ("nonveg", False, [], "veg", [], False, "diet_conflict"),
+        ("mystery", False, [], "veg", [], False, "diet_conflict"),  # fail closed
+        ("mystery", False, [], "nonveg", [], True, None),
+    ],
+)
+def test_check_dish(veg_type, jain, tags, diet, prof, ok, code):
+    compatible, reasons = check_dish(
+        veg_type=veg_type, jain_friendly=jain, allergens=tags, diet=diet, profile_allergens=prof
+    )
+    assert compatible is ok and (reasons[0].code if reasons else None) == code
+
+
+@pytest.mark.parametrize(
+    "veg_type,jain,diet,ok",
+    [
+        # Jain needs both the flag and a vegetarian dish: a mislabelled flag must not leak meat.
+        ("nonveg", True, "jain", False),
+        ("egg", True, "jain", False),
+        ("mystery", True, "jain", False),
+        ("nonveg", False, "eggetarian", False),
+        ("mystery", False, "eggetarian", False),
+        ("veg", False, "veg", True),
+        ("veg", False, "eggetarian", True),
+        ("veg", False, "nonveg", True),
+        ("egg", False, "nonveg", True),
+    ],
+)
+def test_check_dish_diet_matrix(veg_type: str, jain: bool, diet: Diet, ok: bool):
+    compatible, reasons = check_dish(
+        veg_type=veg_type, jain_friendly=jain, allergens=[], diet=diet, profile_allergens=[]
+    )
+    assert compatible is ok
+    assert [r.code for r in reasons] == ([] if ok else ["diet_conflict"])
+
+
+def test_check_dish_compares_allergens_case_insensitively():
+    compatible, reasons = check_dish(
+        veg_type="veg",
+        jain_friendly=False,
+        allergens=["Peanut", "GLUTEN"],
+        diet="veg",
+        profile_allergens=["peanut", " gluten"],
+    )
+    assert not compatible
+    assert [r.code for r in reasons] == ["allergen_conflict"]
+    assert "peanut" in reasons[0].detail and "gluten" in reasons[0].detail
+
+
+def test_check_dish_lists_diet_reason_before_one_allergen_reason():
+    compatible, reasons = check_dish(
+        veg_type="egg",
+        jain_friendly=False,
+        allergens=["egg", "dairy"],
+        diet="veg",
+        profile_allergens=["dairy", "egg"],
+    )
+    assert not compatible
+    assert [r.code for r in reasons] == ["diet_conflict", "allergen_conflict"]
+    assert reasons[0].detail == "Contains egg, which is not vegetarian."
+    assert "dairy" in reasons[1].detail and "egg" in reasons[1].detail
+
+
+def test_check_dish_allergen_detail_is_a_sentence():
+    _, reasons = check_dish(
+        veg_type="veg",
+        jain_friendly=False,
+        allergens=["peanut"],
+        diet="veg",
+        profile_allergens=["peanut"],
+    )
+    assert reasons[0].detail == "Contains peanut, which you are allergic to."
+
+
+def test_domain_error_defaults_and_message():
+    err = DomainError("not_found", "No such dish.")
+    assert str(err) == "No such dish."
+    assert (err.code, err.message, err.severity, err.details, err.persist) == (
+        "not_found",
+        "No such dish.",
+        "recoverable",
+        None,
+        False,
+    )
+    err = DomainError(
+        "budget_ack_required",
+        "Confirm the total.",
+        severity="requires_buyer_review",
+        details={"total": 2500},
+        persist=True,
+    )
+    assert err.severity == "requires_buyer_review"
+    assert err.details == {"total": 2500}
+    assert err.persist is True
