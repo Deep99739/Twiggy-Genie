@@ -381,10 +381,28 @@ async def test_other_errors_do_not_cool_keys(pool: KeyPool):
     assert pool.available_slots() == [0, 1, 2]
 
 
-@pytest.mark.parametrize("status", [401, 403])
-async def test_a_rejected_key_is_retired_and_the_request_moves_on(
-    pool: KeyPool, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture, status: int
+def test_a_cooldown_is_scoped_to_one_model_and_a_retirement_to_the_whole_key(
+    pool: KeyPool, fake_clock: FakeClock
 ):
+    pool.cool(0, 10, scope="model-a")
+    assert pool.available_slots("model-a") == [1, 2]
+    assert pool.available_slots("model-b") == [0, 1, 2]
+    assert pool.next_slot(scope="model-a") == 1
+    assert pool.next_slot(skip={1, 2}, scope="model-a") is None
+    assert pool.next_slot(skip={1, 2}, scope="model-b") == 0
+    assert pool.seconds_until_free(0, scope="model-a") == pytest.approx(10)
+    assert pool.seconds_until_free(0, scope="model-b") == 0
+    pool.retire(1, AUTH_COOLDOWN_SECONDS)
+    assert pool.available_slots("model-a") == [2]
+    assert pool.available_slots("model-b") == [0, 2]
+    fake_clock.advance(10)
+    assert pool.available_slots("model-a") == [0, 2]
+
+
+async def test_a_rejected_key_is_retired_and_the_request_moves_on(
+    pool: KeyPool, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    status = 401  # Groq's answer to a bad key
     caplog.set_level(logging.DEBUG)
     bodies: list[bytes] = []
 
@@ -419,6 +437,141 @@ async def test_a_rejected_key_is_retired_and_the_request_moves_on(
     assert f"#1 of {len(FAKE_KEYS)}" in caplog.text and str(status) in caplog.text
     for key in FAKE_KEYS:
         assert key not in caplog.text
+
+
+def _two_models_on_one_pool(
+    google_pool: KeyPool, answer: Callable[[httpx2.Request], httpx2.Response]
+) -> tuple[Model, Model]:
+    transport = httpx2.MockTransport(answer)
+    primary = build_model("google:gemini-3-flash-preview", pool=google_pool, transport=transport)
+    fallback = build_model("google:gemini-3.1-flash-lite", pool=google_pool, transport=transport)
+    return primary, fallback
+
+
+async def test_a_429_on_every_key_for_the_primary_still_lets_a_same_provider_fallback_through(
+    fake_clock: FakeClock,
+):
+    # Gemini's quotas are per key and per model: a key that is out of quota on one model
+    # still serves another, so the fallback must reach Google, not a synthetic 429.
+    google_pool = KeyPool(["AIza_fake_1", "AIza_fake_2"], provider="google", clock=fake_clock)
+    sent: list[tuple[str, str]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        model = "lite" if "gemini-3.1-flash-lite" in str(request.url) else "flash"
+        sent.append((model, request.headers["x-goog-api-key"]))
+        if model == "flash":
+            return httpx2.Response(
+                429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}
+            )
+        return httpx2.Response(200, json=gemini_reply("from lite"))
+
+    primary, fallback = _two_models_on_one_pool(google_pool, answer)
+    with served_models() as served:
+        result = await Agent(with_fallback(primary, fallback)).run("hi")
+    assert result.output == "from lite"
+    assert [m for m, _ in sent].count("flash") == 2  # each key tried on the primary
+    assert ("lite", "AIza_fake_1") in sent or ("lite", "AIza_fake_2") in sent
+    assert served == ["gemini-3.5-flash-lite"]
+    # The cooldown is the primary's alone.
+    assert google_pool.available_slots("gemini-3-flash-preview") == []
+    assert google_pool.available_slots("gemini-3.1-flash-lite") == [0, 1]
+    # The next turn: the primary is skipped without a request, the fallback still served.
+    sent.clear()
+    result = await Agent(with_fallback(primary, fallback)).run("hi again")
+    assert result.output == "from lite" and [m for m, _ in sent] == ["lite"]
+
+
+def _gemini_403(message: str, reason: str | None = None) -> httpx2.Response:
+    details = (
+        [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}] if reason else []
+    )
+    return httpx2.Response(
+        403,
+        json={
+            "error": {
+                "code": 403,
+                "message": message,
+                "status": "PERMISSION_DENIED",
+                "details": details,
+            }
+        },
+    )
+
+
+async def test_a_gemini_403_about_the_model_cools_only_that_model(fake_clock: FakeClock):
+    google_pool = KeyPool(["AIza_fake_1"], provider="google", clock=fake_clock)
+    sent: list[str] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        model = "lite" if "gemini-3.1-flash-lite" in str(request.url) else "flash"
+        sent.append(model)
+        if model == "flash":
+            return _gemini_403("The caller does not have permission to use this model.")
+        return httpx2.Response(200, json=gemini_reply("from lite"))
+
+    primary, fallback = _two_models_on_one_pool(google_pool, answer)
+    result = await Agent(with_fallback(primary, fallback)).run("hi")
+    assert result.output == "from lite"
+    assert sent == ["flash", "lite"]  # the one key still served the other model
+    assert google_pool.seconds_until_free(0, scope="gemini-3-flash-preview") == pytest.approx(
+        DEFAULT_COOLDOWN_SECONDS
+    )
+    assert google_pool.available_slots("gemini-3.1-flash-lite") == [0]
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ("Permission denied: Consumer 'api_key:x' has been suspended.", "CONSUMER_SUSPENDED"),
+        ("Requests from this API key are blocked.", "API_KEY_SERVICE_BLOCKED"),
+        ("Generative Language API has not been used in project 123 or it is disabled.", None),
+    ],
+)
+async def test_a_gemini_403_naming_the_key_or_project_retires_the_key_everywhere(
+    fake_clock: FakeClock, message: str, reason: str | None
+):
+    google_pool = KeyPool(["AIza_fake_1", "AIza_fake_2"], provider="google", clock=fake_clock)
+    sent: list[str] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        key = request.headers["x-goog-api-key"]
+        sent.append(key)
+        if key == "AIza_fake_1":
+            return _gemini_403(message, reason)
+        return httpx2.Response(200, json=gemini_reply("ok"))
+
+    primary, _ = _two_models_on_one_pool(google_pool, answer)
+    assert (await Agent(primary).run("hi")).output == "ok"
+    assert sent == ["AIza_fake_1", "AIza_fake_2"]
+    for scope in ("gemini-3-flash-preview", "gemini-3.1-flash-lite"):
+        assert google_pool.available_slots(scope) == [1]
+    assert google_pool.seconds_until_free(0) == pytest.approx(AUTH_COOLDOWN_SECONDS)
+
+
+async def test_a_groq_403_cools_the_key_for_that_model_only(pool: KeyPool):
+    sent: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        key = request.headers["authorization"].removeprefix("Bearer ")
+        sent.append((body["model"], key))
+        if body["model"] == "openai/gpt-oss-120b" and key == FAKE_KEYS[0]:
+            return httpx.Response(403, json={"error": {"message": "model not permitted"}})
+        return httpx.Response(200, json=groq_completion("ok"))
+
+    transport = httpx.MockTransport(answer)
+    big = build_model("groq:openai/gpt-oss-120b", pool=pool, transport=transport)
+    small = build_model("groq:openai/gpt-oss-20b", pool=pool, transport=transport)
+    assert (await Agent(big).run("hi")).output == "ok"
+    assert sent == [("openai/gpt-oss-120b", FAKE_KEYS[0]), ("openai/gpt-oss-120b", FAKE_KEYS[1])]
+    assert pool.seconds_until_free(0, scope="openai/gpt-oss-120b") == pytest.approx(
+        DEFAULT_COOLDOWN_SECONDS
+    )
+    assert 0 in pool.available_slots("openai/gpt-oss-20b")
+    sent.clear()
+    for _ in range(3):
+        await Agent(small).run("hi")
+    assert FAKE_KEYS[0] in [key for _, key in sent]
 
 
 async def test_gemini_reports_a_bad_key_as_a_400_and_it_is_retired(fake_clock: FakeClock):

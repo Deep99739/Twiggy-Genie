@@ -6,13 +6,16 @@ model per spec and keeps it, so a process holds one HTTP client per spec.
 
 Each provider has a pool of API keys (GROQ_API_KEYS, GEMINI_API_KEYS, comma-separated).
 The pool sits in the model's HTTP transport: every outgoing request is stamped with the
-next key in turn, and a 429 from the provider puts that key on cooldown (the provider's
-Retry-After, or Gemini's RetryInfo, else 60 s) and sends the same request again with the
-next free key, once per key. A key the provider rejects (401, 403, or Gemini's 400 with
-reason API_KEY_INVALID, which is how it reports an expired key) is retired for an hour,
-and the request likewise moves on to the next key. When every key is cooling down the
-transport answers 429 itself, with a message saying so, `Retry-After` set to the shortest
-wait and `x-should-retry: false` so the SDK does not loop on it. The provider SDK only ever
+next key in turn, and a 429 from the provider puts that key on cooldown for that model
+only (the provider's Retry-After, or Gemini's RetryInfo, else 60 s): Gemini's quotas are
+per key and per model, so a fallback to another Gemini model still reaches Google. The
+same request is then sent again with the next free key, once per key. A key the provider
+rejects itself (Gemini's 400 API_KEY_INVALID, which is how it reports an expired key, or
+a 401/403 naming the key or its project; Groq's 401) is retired for an hour for every
+model; any other 401/403 cools the key for that model only. When every key is cooling
+down for the model the transport answers 429 itself, with a message saying so,
+`Retry-After` set to the shortest wait and `x-should-retry: false` so the SDK does not
+loop on it. The provider SDK only ever
 holds a placeholder key, and the pool logs keys by position, so a key cannot reach a log
 line, an exception or a repr.
 
@@ -103,13 +106,16 @@ FIRST_EVENT_TIMEOUT_SECONDS = 45.0
 
 
 class KeyPool:
-    """One provider's API keys, handed out round-robin, skipping keys on cooldown.
+    """One provider's API keys, handed out round-robin, skipping keys that sit out.
 
-    Keys are addressed by slot (their position) everywhere but the moment a request is
-    stamped, and the repr shows only the count.
+    A key sits out in one of two ways. A rate limit cools it for one *scope*, the model
+    the request was for (Gemini's quotas are per key and per model, so a key out of quota
+    on one model still serves another). A rejection of the key itself (expired, revoked,
+    suspended) retires it for every model. Keys are addressed by slot (their position)
+    everywhere but the moment a request is stamped, and the repr shows only the count.
     """
 
-    __slots__ = ("_clock", "_cursor", "_keys", "_until", "provider")
+    __slots__ = ("_clock", "_cursor", "_keys", "_retired", "_scoped", "provider")
 
     def __init__(
         self,
@@ -123,7 +129,8 @@ class KeyPool:
             raise ValueError(f"no keys for {provider}")
         self.provider = provider
         self._keys = cleaned
-        self._until = [0.0] * len(cleaned)  # clock time each key is free again
+        self._retired = [0.0] * len(cleaned)  # clock time each key is back, for every model
+        self._scoped: dict[tuple[int, str | None], float] = {}  # (slot, model) -> free again
         self._cursor = 0
         self._clock = clock
 
@@ -141,31 +148,40 @@ class KeyPool:
 
     __str__ = __repr__
 
-    def available_slots(self) -> list[int]:
-        now = self._clock()
-        return [slot for slot, until in enumerate(self._until) if until <= now]
+    def _free_at(self, slot: int, scope: str | None) -> float:
+        return max(self._retired[slot], self._scoped.get((slot, scope), 0.0))
 
-    def next_slot(self, skip: Collection[int] = ()) -> int | None:
-        """The next free key's slot after the last one handed out, or None if none is."""
+    def available_slots(self, scope: str | None = None) -> list[int]:
+        now = self._clock()
+        return [slot for slot in range(len(self._keys)) if self._free_at(slot, scope) <= now]
+
+    def next_slot(self, skip: Collection[int] = (), scope: str | None = None) -> int | None:
+        """The next key free for `scope` after the last one handed out, or None."""
         now = self._clock()
         count = len(self._keys)
         for step in range(count):
             slot = (self._cursor + step) % count
-            if slot in skip or self._until[slot] > now:
+            if slot in skip or self._free_at(slot, scope) > now:
                 continue
             self._cursor = (slot + 1) % count
             return slot
         return None
 
-    def cool(self, slot: int, seconds: float) -> None:
-        self._until[slot] = max(self._until[slot], self._clock() + seconds)
+    def cool(self, slot: int, seconds: float, scope: str | None = None) -> None:
+        """Rest `slot` for `scope` (a model) only: a rate limit, or a refusal of the model."""
+        key = (slot, scope)
+        self._scoped[key] = max(self._scoped.get(key, 0.0), self._clock() + seconds)
 
-    def seconds_until_free(self, slot: int | None = None) -> float:
-        """How long until `slot` (or, without one, the first key) is free; 0 if it is now."""
+    def retire(self, slot: int, seconds: float) -> None:
+        """Rest `slot` for every model: the provider rejected the key itself."""
+        self._retired[slot] = max(self._retired[slot], self._clock() + seconds)
+
+    def seconds_until_free(self, slot: int | None = None, scope: str | None = None) -> float:
+        """How long until `slot` (or, without one, the first key) is free for `scope`; 0 if
+        it is now."""
         now = self._clock()
-        if slot is not None:
-            return max(0.0, self._until[slot] - now)
-        return max(0.0, min(self._until) - now)
+        slots = [slot] if slot is not None else range(len(self._keys))
+        return max(0.0, min(self._free_at(s, scope) for s in slots) - now)
 
     def _key(self, slot: int) -> str:
         return self._keys[slot]
@@ -201,18 +217,63 @@ def _seconds_from_gemini_body(body: bytes) -> float | None:
     return None
 
 
+def _gemini_error(body: bytes) -> tuple[str, set[str]]:
+    """A Gemini error body's message (lowercased) and its `ErrorInfo` reasons."""
+    try:
+        error = json.loads(body)["error"]
+        message = str(error.get("message") or "").lower()
+        reasons = {
+            str(detail.get("reason"))
+            for detail in error.get("details") or []
+            if str(detail.get("@type", "")).endswith("google.rpc.ErrorInfo")
+        }
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "", set()
+    return message, reasons
+
+
 def _gemini_rejects_the_key(body: bytes) -> bool:
     """Whether a Gemini 400 says the key itself is bad: `ErrorInfo.reason` API_KEY_INVALID
     (Gemini answers an invalid or expired key with 400, not 401)."""
-    try:
-        details = json.loads(body)["error"]["details"]
-        return any(
-            str(detail.get("@type", "")).endswith("google.rpc.ErrorInfo")
-            and detail.get("reason") == "API_KEY_INVALID"
-            for detail in details
-        )
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False
+    return "API_KEY_INVALID" in _gemini_error(body)[1]
+
+
+# ErrorInfo reasons that are about the key or its project, not the model asked for.
+_GEMINI_KEY_REASONS = frozenset(
+    {
+        "API_KEY_INVALID",
+        "API_KEY_SERVICE_BLOCKED",
+        "API_KEY_HTTP_REFERRER_BLOCKED",
+        "API_KEY_IP_ADDRESS_BLOCKED",
+        "API_KEY_ANDROID_APP_BLOCKED",
+        "API_KEY_IOS_APP_BLOCKED",
+        "CONSUMER_SUSPENDED",
+        "CONSUMER_INVALID",
+        "SERVICE_DISABLED",
+        "BILLING_DISABLED",
+    }
+)
+_GEMINI_KEY_WORDS = ("api key", "api_key", "consumer", "project")
+
+
+def _gemini_names_the_key(body: bytes) -> bool:
+    """Whether a Gemini 401/403 is about the key or its project (PERMISSION_DENIED on the
+    API key, a suspended consumer, the API disabled in the project), not about one model."""
+    message, reasons = _gemini_error(body)
+    return bool(reasons & _GEMINI_KEY_REASONS) or any(w in message for w in _GEMINI_KEY_WORDS)
+
+
+def _rejects_the_key(provider: str, status: int, body: bytes) -> bool:
+    """Whether a 400/401/403 is about the key itself, so it is retired for every model.
+
+    Gemini: a 400 API_KEY_INVALID, or a 401/403 whose body names the key or the project.
+    Groq: a 401. Any other 401/403 is about the model asked for, and cools only that.
+    """
+    if status == 400:
+        return True  # only API_KEY_INVALID 400s get this far
+    if provider == "google":
+        return _gemini_names_the_key(body)
+    return status == 401
 
 
 def cooldown_seconds(retry_after: str | None, body: bytes) -> float:
@@ -232,19 +293,23 @@ async def _send_pooled(
     *,
     header: str,
     prefix: str,
+    scope: str | None,
     request_cls: Any,
     response_cls: Any,
 ) -> Any:
-    """Send `request` with the pool's next key, moving on to the next key after each 429
-    and each rejected key.
+    """Send `request` with the pool's next key free for `scope` (the model), moving on to
+    the next key after each 429 and each refusal.
 
-    Works the same for `httpx` and `httpx2` objects, which share this API. Each attempt is
-    a copy of the request, so the caller's request (and the SDK error built from it) keeps
-    the placeholder key.
+    A 429 cools the key for `scope` only. A refusal of the key itself (`_rejects_the_key`)
+    retires it for every model; any other 401/403 cools it for `scope` only. Works the same
+    for `httpx` and `httpx2` objects, which share this API. Each attempt is a copy of the
+    request, so the caller's request (and the SDK error built from it) keeps the
+    placeholder key.
     """
     await request.aread()
     tried: set[int] = set()
-    while (slot := pool.next_slot(skip=tried)) is not None:
+    for_model = f" for {scope}" if scope else ""
+    while (slot := pool.next_slot(skip=tried, scope=scope)) is not None:
         tried.add(slot)
         headers = request.headers.copy()
         headers[header] = prefix + pool._key(slot)  # pyright: ignore[reportPrivateUsage]
@@ -257,15 +322,25 @@ async def _send_pooled(
         )
         response = await wrapped.handle_async_request(attempt)
         status = response.status_code
-        if status == 400:
-            body = await response.aread()  # the response keeps it for the SDK to read again
-            if not _gemini_rejects_the_key(body):
-                return response
-        elif status not in (401, 403, 429):
+        if status not in (400, 401, 403, 429):
             return response
-        if status != 429:
-            await response.aclose()
-            pool.cool(slot, AUTH_COOLDOWN_SECONDS)
+        body = await response.aread()  # the response keeps it for the SDK to read again
+        if status == 400 and not _gemini_rejects_the_key(body):
+            return response
+        await response.aclose()
+        if status == 429:
+            seconds = cooldown_seconds(response.headers.get("retry-after"), body)
+            pool.cool(slot, seconds, scope)
+            logger.warning(
+                "%s API key #%d of %d is rate-limited%s; cooling it for %.0f s",
+                pool.provider,
+                slot + 1,
+                len(pool),
+                for_model,
+                seconds,
+            )
+        elif _rejects_the_key(pool.provider, status, body):
+            pool.retire(slot, AUTH_COOLDOWN_SECONDS)
             logger.warning(
                 "%s API key #%d of %d was rejected (HTTP %d); retiring it for %.0f min",
                 pool.provider,
@@ -274,22 +349,22 @@ async def _send_pooled(
                 status,
                 AUTH_COOLDOWN_SECONDS / 60,
             )
-            continue
-        body = await response.aread()
-        await response.aclose()
-        seconds = cooldown_seconds(response.headers.get("retry-after"), body)
-        pool.cool(slot, seconds)
-        logger.warning(
-            "%s API key #%d of %d is rate-limited; cooling it for %.0f s",
-            pool.provider,
-            slot + 1,
-            len(pool),
-            seconds,
-        )
-    wait = max(1, math.ceil(pool.seconds_until_free()))
+        else:
+            pool.cool(slot, DEFAULT_COOLDOWN_SECONDS, scope)
+            logger.warning(
+                "%s API key #%d of %d was refused%s (HTTP %d); cooling it for that model "
+                "for %.0f s",
+                pool.provider,
+                slot + 1,
+                len(pool),
+                for_model,
+                status,
+                DEFAULT_COOLDOWN_SECONDS,
+            )
+    wait = max(1, math.ceil(pool.seconds_until_free(scope=scope)))
     message = (
-        f"All {len(pool)} {pool.provider} API keys are cooling down after rate limits or "
-        f"rejections; the first is free again in {wait} s."
+        f"All {len(pool)} {pool.provider} API keys are cooling down{for_model} after rate "
+        f"limits or rejections; the first is free again in {wait} s."
     )
     logger.warning(message)
     return response_cls(
@@ -308,7 +383,10 @@ async def _send_pooled(
 
 
 class PooledTransport(httpx.AsyncBaseTransport):
-    """An `httpx` transport that stamps each request with a key from `pool` (Groq's SDK)."""
+    """An `httpx` transport that stamps each request with a key from `pool` (Groq's SDK).
+
+    `scope` is the model the transport's requests are for: rate limits cool a key for it
+    alone (see `KeyPool`)."""
 
     def __init__(
         self,
@@ -316,11 +394,13 @@ class PooledTransport(httpx.AsyncBaseTransport):
         *,
         header: str,
         prefix: str = "",
+        scope: str | None = None,
         wrapped: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.pool = pool
         self._header = header
         self._prefix = prefix
+        self._scope = scope
         self._wrapped = wrapped if wrapped is not None else httpx.AsyncHTTPTransport()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -330,6 +410,7 @@ class PooledTransport(httpx.AsyncBaseTransport):
             request,
             header=self._header,
             prefix=self._prefix,
+            scope=self._scope,
             request_cls=httpx.Request,
             response_cls=httpx.Response,
         )
@@ -347,11 +428,13 @@ class PooledTransport2(httpx2.AsyncBaseTransport):
         *,
         header: str,
         prefix: str = "",
+        scope: str | None = None,
         wrapped: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self.pool = pool
         self._header = header
         self._prefix = prefix
+        self._scope = scope
         self._wrapped = wrapped if wrapped is not None else httpx2.AsyncHTTPTransport()
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
@@ -361,6 +444,7 @@ class PooledTransport2(httpx2.AsyncBaseTransport):
             request,
             header=self._header,
             prefix=self._prefix,
+            scope=self._scope,
             request_cls=httpx2.Request,
             response_cls=httpx2.Response,
         )
@@ -399,7 +483,7 @@ def build_model(
         assert transport is None or isinstance(transport, httpx.AsyncBaseTransport)
         client = httpx.AsyncClient(
             transport=PooledTransport(
-                pool, header="authorization", prefix="Bearer ", wrapped=transport
+                pool, header="authorization", prefix="Bearer ", scope=name, wrapped=transport
             ),
             timeout=httpx.Timeout(HTTP_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
         )
@@ -408,7 +492,7 @@ def build_model(
     assert transport is None or isinstance(transport, httpx2.AsyncBaseTransport)
     client2 = create_async_httpx2_client(
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
-        transport=PooledTransport2(pool, header="x-goog-api-key", wrapped=transport),
+        transport=PooledTransport2(pool, header="x-goog-api-key", scope=name, wrapped=transport),
     )
     return GoogleModel(
         name,
