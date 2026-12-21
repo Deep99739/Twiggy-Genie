@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from twiggy.api.deps import client_ip
 from twiggy.config import get_settings
 from twiggy.core.constants import EVAL_TOKEN_RATE_PER_MINUTE
 from twiggy.core.tokens import verify_bearer
-from twiggy.db.models import Address, ApiToken, User
+from twiggy.db.models import Address, ApiToken, RateLimit, User
 from twiggy.db.models import Profile as ProfileRow
 
 URL = "/api/eval/token"
@@ -243,3 +244,65 @@ async def test_token_only_in_200_response(client: AsyncClient, caplog: pytest.Lo
     r = await client.post(URL, json={"diet": "veg"})
     token = r.json()["token"]
     assert token not in caplog.text
+
+
+async def test_huge_numeric_budget_is_422(client: AsyncClient):
+    r = await client.post(URL, json={"budget": "9" * 5000})
+    assert r.status_code == 422
+    assert r.json()["error"]["details"]["field"] == "budget"
+    r = await client.post(URL, json={"budget": 10_000_001})
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[" * 10_000,  # 10,000 levels deep (unterminated), under the size cap
+        '{"diet": ' + "[" * 10_000,
+    ],
+)
+async def test_deeply_nested_json_is_400(client: AsyncClient, content: str):
+    r = await client.post(URL, content=content, headers={"content-type": "application/json"})
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "invalid_input"
+
+
+async def test_nested_but_parseable_field_is_422(client: AsyncClient):
+    content = '{"allergens": ' + "[" * 4_000 + "]" * 4_000 + "}"
+    r = await client.post(URL, content=content, headers={"content-type": "application/json"})
+    assert r.status_code == 422
+
+
+async def _chunks(total: int, size: int = 1024) -> AsyncIterator[bytes]:
+    for _ in range(total // size):
+        yield b" " * size
+
+
+@pytest.mark.parametrize("deep", [False, True])
+async def test_oversized_body_is_413(
+    client: AsyncClient, sessionmaker: async_sessionmaker[AsyncSession], deep: bool
+):
+    # 20 KB: plain padding, or a closed 10,000-deep array.
+    content = (
+        "[" * 10_000 + "]" * 10_000 if deep else '{"diet": "veg", "pad": "' + "x" * 20_000 + '"}'
+    )
+    r = await client.post(URL, content=content, headers={"content-type": "application/json"})
+    assert r.status_code == 413
+    assert r.json() == {"error": {"code": "invalid_input", "message": "Request body too large."}}
+    async with sessionmaker() as s:
+        assert await s.scalar(select(func.count()).select_from(User)) == 0
+        # The rejected request still counted towards the rate limit.
+        assert await s.scalar(select(RateLimit.count)) == 1
+
+
+async def test_oversized_chunked_body_is_413(client: AsyncClient):
+    # No content-length: the cap is enforced while reading.
+    r = await client.post(URL, content=_chunks(20 * 1024))
+    assert r.status_code == 413
+
+
+async def test_body_at_cap_is_accepted(client: AsyncClient):
+    body = '{"diet": "veg"}'
+    content = body + " " * (16 * 1024 - len(body))
+    r = await client.post(URL, content=content, headers={"content-type": "application/json"})
+    assert r.status_code == 200

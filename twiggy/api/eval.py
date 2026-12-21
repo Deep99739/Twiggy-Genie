@@ -15,6 +15,30 @@ from twiggy.core.users import create_eval_user
 
 router = APIRouter()
 
+MAX_BODY_BYTES = 16 * 1024
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+async def _read_body(request: Request) -> bytes:
+    """Read the body, giving up as soon as it exceeds MAX_BODY_BYTES."""
+    declared = request.headers.get("content-length", "").lstrip("0")
+    # Check the length of the text first so int() never parses an absurdly long value.
+    if (
+        declared.isascii()
+        and declared.isdigit()
+        and (len(declared) > len(str(MAX_BODY_BYTES)) or int(declared) > MAX_BODY_BYTES)
+    ):
+        raise _BodyTooLarge
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            raise _BodyTooLarge
+    return bytes(body)
+
 
 def _error(
     status: int, code: str, message: str, headers: dict[str, str] | None = None, **extra: Any
@@ -40,10 +64,13 @@ async def eval_token(
             headers={"Retry-After": str(retry_after)},
         )
 
-    body = await request.body()
+    try:
+        body = await _read_body(request)
+    except _BodyTooLarge:
+        return _error(413, "invalid_input", "Request body too large.")
     try:
         raw = json.loads(body) if body.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: absurdly deep nesting
         raw = None
     if not isinstance(raw, dict):
         return _error(400, "invalid_input", "The request body must be a JSON object.")

@@ -149,7 +149,8 @@ async def test_untracked_allergens_stored_and_warned(db: AsyncSession, clock: Cl
 
 
 @pytest.mark.parametrize(
-    ("budget", "expected"), [(0, 0), (1500, 1500), (" 750 ", 750), (300.0, 300)]
+    ("budget", "expected"),
+    [(0, 0), (1500, 1500), (" 750 ", 750), (300.0, 300), (10_000_000, 10_000_000)],
 )
 async def test_budget_accepted(db: AsyncSession, clock: Clock, budget: object, expected: int):
     u = await create_eval_user(db, {"budget": budget}, clock.now())
@@ -169,6 +170,11 @@ async def test_budget_accepted(db: AsyncSession, clock: Clock, budget: object, e
         {"budget": "12.5"},
         {"budget": [500]},
         {"budget": 10**12},
+        {"budget": 10_000_001},
+        {"budget": "10000001"},
+        {"budget": "9" * 5000},
+        {"budget": float("inf")},
+        {"budget": float("nan")},
         {"allergens": [1, 2]},
         {"allergens": {"peanut": True}},
         {"diet": 3},

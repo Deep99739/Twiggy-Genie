@@ -35,8 +35,8 @@ DEFAULT_DIET: Diet = "nonveg"
 DEFAULT_CITY: City = "Bengaluru"
 ALLOWED_DIETS: list[str] = [*get_args(Diet), "vegan"]
 ALLOWED_CITIES: list[str] = list(CITY_CENTROIDS)
-MAX_BUDGET = 2**31 - 1  # the column is a 32-bit integer
-_DIGITS = re.compile(r"[0-9]+")
+MAX_BUDGET = 10_000_000  # rupees; far above any real order, well inside the int column
+_DIGITS = re.compile(r"[0-9]{1,10}")  # bounded so int() never sees a huge string
 
 
 @dataclass(frozen=True)
