@@ -133,6 +133,12 @@ def test_rules_use_the_real_field_names(fixture: dict[str, Any]):
         assert name in p, name
 
 
+def test_the_swap_rule_names_the_tool_that_removes_a_line(fixture: dict[str, Any]):
+    p = build_system_prompt(**fixture)
+    swap = p[p.index('"Swap X') :].split("\n- ", 1)[0]
+    assert "remove X (update_cart_item with quantity 0)" in swap
+
+
 def test_state_holds_the_snapshot(fixture: dict[str, Any]):
     state = _state(build_system_prompt(**fixture))
     assert set(state) == {"profile", "cart", "pending", "last_order", "usual", "now"}

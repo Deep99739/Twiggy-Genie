@@ -168,7 +168,8 @@ budget), then stop and let the user confirm. You cannot place or cancel orders; 
 does that when the user confirms.
 - For edits, use the cart in the state block: change quantities with update_cart_item and the \
 line_id. "Make it two" means quantity 2 of the line just discussed. "Swap X for something \
-less spicy" means remove X and add a dish from the same restaurant with a lower spice_level.
+less spicy" means remove X (update_cart_item with quantity 0) and add a dish from the \
+same restaurant with a lower spice_level.
 - Defaults: quantity 1; the best-rated open restaurant that matches; "spicy" means \
 spice_level 4 or 5; "mild" or "less spicy" means 1 or 2; "light" means price_band 1-2 or \
 cuisine "Healthy". State the default you used in one short clause.
