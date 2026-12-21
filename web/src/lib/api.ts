@@ -21,6 +21,8 @@ export class ApiError extends Error {
 export interface ApiInit {
   method?: string;
   body?: unknown;
+  /** A group guest's request: it has no session, so a 401 never ends one. */
+  guest?: boolean;
 }
 
 const OFFLINE = "Can't reach Twiggy. Check your connection and try again.";
@@ -101,7 +103,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   if (!response.ok || envelopeFailed) {
     const status = response.ok ? 409 : response.status;
     const fields = errorFields(parsed);
-    if (status === 401 && !path.startsWith("/api/auth/")) onUnauthorized?.();
+    if (status === 401 && !init.guest && !path.startsWith("/api/auth/")) onUnauthorized?.();
     throw new ApiError(
       status,
       fields.code ?? "http_error",

@@ -67,6 +67,16 @@ export interface CartLine {
   veg_type: string;
   spice_level: number;
   allergens: string[];
+  /** Server-set: a line a locked group order put there. Who it is for is in untrusted_content. */
+  for_group_member?: boolean;
+  /** A guest's own words (their name): data, shown only as plain text. */
+  untrusted_content?: GuestLineContent | null;
+}
+
+export interface GuestLineContent {
+  added_for?: string | null;
+  allergens_untracked?: string[];
+  note?: string;
 }
 
 export interface OrderSummary {

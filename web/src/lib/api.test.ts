@@ -122,4 +122,14 @@ describe("api", () => {
     await api("/api/auth/login", { method: "POST", body: {} }).catch(() => undefined);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
+
+  it("leaves the session alone on a guest request's 401 (a group guest has no session)", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    stubFetch(reply(401, { ok: false, error: { code: "unauthorized", message: "Join first." }, messages: [] }));
+    const error = await failure(api("/api/groups/ABC/menu", { guest: true }));
+    expect(error.status).toBe(401);
+    expect(error.message).toBe("Join first.");
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
 });
