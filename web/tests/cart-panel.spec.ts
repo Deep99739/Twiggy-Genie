@@ -141,3 +141,38 @@ test("the panel recovers after the stream ends", async ({ page }) => {
   await addOverRest(page);
   await expect(panel(page)).toContainText("Mysore Masala Dosa", { timeout: 5000 });
 });
+
+test("editing one line keeps another line's edit pending until it settles", async ({ page }) => {
+  await cartUser(page, "pending");
+  await addOverRest(page, "D0001");
+  await addOverRest(page, "D0006");
+  const lines = (await (await page.request.get("/api/v1/cart")).json()).cart.lines as {
+    line_id: string;
+    name: string;
+  }[];
+  const [a, b] = lines;
+  if (!a || !b) throw new Error("expected two cart lines");
+
+  // Line A's change is slow to answer; line B's is not.
+  let releaseA = () => {};
+  const aHeld = new Promise<void>((done) => {
+    releaseA = done;
+  });
+  await page.route(`**/api/v1/cart/items/${a.line_id}`, async (route) => {
+    await aHeld;
+    await route.continue();
+  });
+
+  const box = panel(page);
+  const increaseA = box.getByRole("button", { name: `Increase ${a.name}` });
+  await expect(box.getByLabel(`Quantity of ${b.name}`)).toHaveText("1");
+  await increaseA.click();
+  await expect(increaseA).toBeDisabled();
+  await box.getByRole("button", { name: `Increase ${b.name}` }).click();
+  await expect(box.getByLabel(`Quantity of ${b.name}`)).toHaveText("2");
+  await expect(increaseA).toBeDisabled(); // B finishing does not free A
+
+  releaseA();
+  await expect(box.getByLabel(`Quantity of ${a.name}`)).toHaveText("2");
+  await expect(increaseA).toBeEnabled();
+});

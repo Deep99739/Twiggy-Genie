@@ -32,6 +32,18 @@ export interface Live {
 
 const RECONNECT_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
+/** A stream shorter than this, or with no events, did not really work. */
+const HEALTHY_STREAM_MS = 2000;
+
+/** The failure count and wait after a stream that opened (200) and then ended.
+ *
+ * The server always sends the cart first and runs for minutes, so a stream that ended
+ * with nothing, or within two seconds, counts as a failure: a server whose check keeps
+ * failing is then retried with a growing wait, not twice a second. */
+export function afterStream(failures: number, stream: { events: number; ms: number }): { failures: number; wait: number } {
+  if (stream.events > 0 && stream.ms >= HEALTHY_STREAM_MS) return { failures: 0, wait: RECONNECT_MS };
+  return { failures: failures + 1, wait: backoff(failures + 1) };
+}
 
 /** The newer of two carts: the stream and a REST answer can arrive in either order. */
 export function newerCart(current: CartView | null, offered: CartView): CartView | null {
@@ -73,7 +85,9 @@ export function useLive(): Live {
     async function run(): Promise<void> {
       let failures = 0;
       while (!signal.aborted) {
-        let wait = RECONNECT_MS;
+        let wait: number;
+        let opened: number | null = null;
+        let events = 0;
         try {
           const response = await fetch("/api/events", {
             headers: { Accept: "text/event-stream" },
@@ -89,18 +103,25 @@ export function useLive(): Live {
             failures += 1;
             wait = Number.isFinite(retry) && retry > 0 ? retry * 1000 : backoff(failures);
           } else {
-            failures = 0;
+            opened = performance.now();
             setConnected(true);
             for await (const message of readSseMessages(response)) {
+              events += 1;
               const data: unknown = JSON.parse(message.data);
               if (message.event === "cart") showCart(data as CartView);
               else if (message.event === "order") setOrders((all) => withOrder(all, data as Order));
             }
+            ({ failures, wait } = afterStream(failures, { events, ms: performance.now() - opened }));
           }
         } catch {
           if (signal.aborted) return;
-          failures += 1;
-          wait = backoff(failures);
+          if (opened === null) {
+            failures += 1;
+            wait = backoff(failures);
+          } else {
+            // Dropped mid-stream: as quick to retry as a stream that ended there.
+            ({ failures, wait } = afterStream(failures, { events, ms: performance.now() - opened }));
+          }
         }
         setConnected(false);
         await sleep(wait, signal);

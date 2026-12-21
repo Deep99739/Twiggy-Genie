@@ -26,11 +26,12 @@ interface CartPanelProps {
 
 /** The live cart: only what the server last said, with buttons that ask it to change. */
 export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
-  const [pending, setPending] = useState<string | null>(null);
+  // Lines with a change in flight; each stays disabled until its own answer arrives.
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
 
   async function setQuantity(line: CartLine, quantity: number) {
-    setPending(line.line_id);
+    setPending((all) => new Set(all).add(line.line_id));
     setError(null);
     try {
       const r = await api<{ cart: CartView }>(`/api/v1/cart/items/${encodeURIComponent(line.line_id)}`, {
@@ -41,7 +42,11 @@ export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Couldn't change the cart. Try again.");
     } finally {
-      setPending(null);
+      setPending((all) => {
+        const rest = new Set(all);
+        rest.delete(line.line_id);
+        return rest;
+      });
     }
   }
 
@@ -57,7 +62,7 @@ export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
           {cart.restaurant && <h3 className="font-semibold">{cart.restaurant.name}</h3>}
           <ul className="flex flex-col gap-2">
             {cart.lines.map((line) => {
-              const busy = pending === line.line_id;
+              const busy = pending.has(line.line_id);
               return (
                 <li key={line.line_id} className="flex flex-col gap-1">
                   <div className="flex justify-between gap-2">
