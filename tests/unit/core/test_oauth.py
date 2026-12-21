@@ -334,6 +334,25 @@ async def test_deleting_clients_never_removes_a_live_binding(db: AsyncSession, c
     assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
 
 
+async def test_deleting_clients_never_cascades_away_a_sign_in_that_just_started(
+    db: AsyncSession, clock: Clock
+):
+    """The race: a client chosen for pruning gets a consent request, or a code, before the
+    delete runs. The delete re-checks, so neither is cascaded away with the client."""
+    user = await create_eval_user(db, {}, clock.now())
+    asking = await _client(db, clock)
+    coded = await _client(db, clock)
+    idle = await _client(db, clock)
+    started = await _start(db, clock, asking)
+    await _code(db, clock, coded, user.user_id)
+    await oauth._delete_clients(db, [asking.id, coded.id, idle.id], clock.now())  # pyright: ignore[reportPrivateUsage]
+    assert set(await db.scalars(select(OAuthClient.id))) == {asking.id, coded.id}
+    assert (await db.scalars(select(OAuthCode))).one().client_id == coded.id
+    # The pending consent survived too: it can still be answered.
+    redirect = await oauth.approve(db, started.handle, started.browser, user.user_id, clock.now())
+    assert redirect is not None and "code=" in redirect
+
+
 async def test_a_client_mid_sign_in_is_never_evicted_or_pruned(db: AsyncSession, clock: Clock):
     user = await create_eval_user(db, {}, clock.now())
     client = await _client(db, clock, max_clients=1)

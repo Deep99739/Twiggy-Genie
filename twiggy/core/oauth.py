@@ -263,7 +263,8 @@ async def _delete_clients(session: AsyncSession, ids: list[str], now: datetime) 
 
     The clients were chosen by an earlier query; if one got a live token since, its
     binding stays, the foreign key (no cascade, on purpose) refuses the client's delete,
-    and that client is skipped.
+    and that client is skipped. The delete also re-checks `_removable`, so a client that
+    got a consent request or a code since is skipped too, rather than cascading them away.
     """
     dead_tokens = select(ApiToken.id).where(~_live(now))
     for client_id in ids:
@@ -275,7 +276,9 @@ async def _delete_clients(session: AsyncSession, ids: list[str], now: datetime) 
                         OAuthToken.api_token_id.in_(dead_tokens),
                     )
                 )
-                await session.execute(delete(OAuthClient).where(OAuthClient.id == client_id))
+                await session.execute(
+                    delete(OAuthClient).where(OAuthClient.id == client_id, _removable(now))
+                )
         except IntegrityError:
             continue  # it holds a live token now; it keeps its place
 
