@@ -107,6 +107,14 @@ async def get_menu(
     return await _menu(request, user_id, clock, {**_query(request), "restaurant_id": restaurant_id})
 
 
+_suggestions = rest_tool("get_suggestions")
+
+
+@router.get("/suggestions")
+async def get_suggestions(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _suggestions(request, user_id, clock, {})
+
+
 # --- cart ---------------------------------------------------------------------------------------
 
 _view_cart = rest_tool("view_cart")

@@ -1,4 +1,4 @@
-"""The twelve tools, each defined once: input model, output envelope, hints, policy text, handler.
+"""The thirteen tools, each defined once: input model, output envelope, hints, policy text, handler.
 
 The MCP server (`/mcp`) and the REST API (`/api/v1`) both expose this registry, so the
 descriptions here are the only policy text a client model ever reads.
@@ -42,6 +42,7 @@ from twiggy.core.catalog import (
 from twiggy.core.errors import DomainError
 from twiggy.core.orders import cancel_order, list_orders, place_order, track_order
 from twiggy.core.quotes import AckReason, OrderPreview, preview_order
+from twiggy.core.suggest import SuggestContext, Suggestion, suggest
 from twiggy.core.types import (
     CartRestaurantRef,
     CartView,
@@ -286,6 +287,11 @@ class GetProfileOutput(Envelope):
     profile: Profile | None = None
 
 
+class GetSuggestionsOutput(Envelope):
+    context: SuggestContext | None = None
+    suggestions: list[Suggestion] | None = None
+
+
 class ProfileResult(BaseModel):
     profile: Profile
     messages: list[Message]
@@ -459,6 +465,16 @@ TOOLS: list[ToolDef] = [
         output=GetProfileOutput,
         annotations=_hints(True, False, True),
         run=_get_profile,
+    ),
+    ToolDef(
+        name="get_suggestions",
+        title="Get suggestions",
+        description="Suggest dishes for right now, based on the time of day and the weather "
+        "in the user's city. Already filtered to the user's diet and allergens.",
+        input=NoInput,
+        output=GetSuggestionsOutput,
+        annotations=_hints(True, False, True),
+        run=_call(suggest),
     ),
 ]
 TOOLS_BY_NAME: dict[str, ToolDef] = {t.name: t for t in TOOLS}

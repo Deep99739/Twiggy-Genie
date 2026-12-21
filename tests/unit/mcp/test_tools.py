@@ -4,7 +4,7 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
 from tests.support import Clock, find_dish
+from twiggy.config import get_settings
 from twiggy.core import cart, catalog, orders, quotes
 from twiggy.core.audit import list_audit
 from twiggy.core.types import Ctx
@@ -48,6 +49,7 @@ SPEC_ORDER = [
     "cancel_order",
     "list_orders",
     "get_profile",
+    "get_suggestions",
 ]
 # (readOnly, destructive, idempotent), from the spec's tool table.
 HINTS = {
@@ -63,6 +65,7 @@ HINTS = {
     "cancel_order": (False, True, True),
     "list_orders": (True, False, True),
     "get_profile": (True, False, True),
+    "get_suggestions": (True, False, True),
 }
 CORE = {
     "search_restaurants": catalog.search_restaurants,
@@ -93,6 +96,15 @@ async def run(
     return _run
 
 
+@pytest.fixture
+def weather_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """WEATHER_ENABLED=false for one test: get_suggestions then never reaches the network."""
+    monkeypatch.setenv("WEATHER_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture
 async def peanut_dish(db: AsyncSession) -> str:
     dish = await find_dish(db, city="Bengaluru", allergen="peanut", veg_type="veg", open=True)
@@ -118,7 +130,7 @@ async def _placed(run: Run) -> dict[str, Any]:
 
 def test_tool_list():
     names = [t.name for t in TOOLS]
-    assert set(REQUIRED) <= set(names) and len(names) == 12
+    assert set(REQUIRED) <= set(names) and "get_suggestions" in names and len(names) == 13
     for t in TOOLS:
         assert t.input.model_json_schema()["type"] == "object"
         assert t.output.model_json_schema()["type"] == "object"
@@ -153,7 +165,7 @@ def test_every_tool_has_a_title_a_description_and_its_own_output_model():
         schema = t.output.model_json_schema()
         assert "anyOf" not in schema and "oneOf" not in schema
         assert schema["required"] == ["ok"]
-    assert len(outputs) == 12
+    assert len(outputs) == 13
 
 
 def test_fixed_description_copy():
@@ -366,7 +378,7 @@ def _check_schema(name: str, out: dict[str, Any]) -> None:
     TOOLS_BY_NAME[name].output.model_validate(out)
 
 
-async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str):
+async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, weather_off: None):
     results: dict[str, list[dict[str, Any]]] = {name: [] for name in SPEC_ORDER}
 
     async def call(name: str, raw: Any) -> dict[str, Any]:
@@ -387,6 +399,7 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str):
     await call("cancel_order", {"order_id": "ord_nope"})
     await call("list_orders", {"limit": 0})
     await call("get_profile", 42)
+    await call("get_suggestions", "nope")
     # An internal error has the same shape.
     await call("track_order", {"order_id": "ord_x"})
     await call("list_orders", {})
@@ -407,6 +420,7 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str):
     await call("cancel_order", {"order_id": placed["order"]["order_id"]})
     await call("list_orders", {})
     await call("get_profile", {})
+    await call("get_suggestions", {})
     await call("clear_cart", {})
 
     for name, outs in results.items():
