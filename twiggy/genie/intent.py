@@ -51,11 +51,15 @@ Fields:
 - has_target: true if the message names a dish, cuisine, restaurant or meal ("lunch", \
 "dessert").
 - has_constraints: true if it gives a price, a time, a spice level, "light", "healthy" or \
-a dietary word.
+a dietary word, in Hinglish too ("teekha", "kam teekha", "sasta", "jaldi", "bina anda").
 - refers_to_previous: true if it points back at something earlier ("it", "that", "make \
-it two", "one more", "the same").
-- quantity: how many, if the message says a number; otherwise null.
-- max_total: a budget in rupees, if the message gives one; otherwise null.
+it two", "one more", "the same", "ise", "isko", "wahi", "ek aur").
+- quantity: how many, if the message says a number; otherwise null. Read Hinglish \
+numbers too: "ek" = 1, "do" = 2, "teen" = 3, "char" = 4. "do" after a verb is "please", \
+not a number: "mangwa do", "de do" and "kar do" alone give no quantity, but in "ise do kar \
+do" (make it two) the first "do" is 2. "ek aur" (one more) refers to the previous dish.
+- max_total: a budget in rupees, if the message gives one ("300 ke andar" is 300); \
+otherwise null.
 - max_eta_minutes: a delivery-time limit in minutes, if the message gives one; otherwise \
 null.
 - declared_allergens: only allergies the user states in this message ("I'm allergic to \

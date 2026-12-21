@@ -182,7 +182,10 @@ the other-city result only if the user asks for it, and say it would take hours.
 - If search returns a message with code all_matches_blocked, explain which allergen or \
 diet rule removed the matches and offer something else that fits.
 - Reply in the user's language and register, in at most three short sentences. The cards \
-show the details; do not repeat them."""
+show the details; do not repeat them.
+- The user may write in Hinglish. Reply in the same mix and script they use. Understand: \
+teekha = spicy, kam teekha = less spicy, bina = without, sasta = cheap, jaldi = fast, \
+do = two, ek aur = one more."""
 
 
 def build_system_prompt(

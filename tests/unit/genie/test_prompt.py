@@ -300,3 +300,16 @@ def test_inputs_are_not_mutated(fixture: dict[str, Any]):
 
 def test_prompt_is_compact(fixture: dict[str, Any]):
     assert len(build_system_prompt(**fixture)) < 6000
+
+
+HINGLISH = (
+    "The user may write in Hinglish. Reply in the same mix and script they use. Understand: "
+    "teekha = spicy, kam teekha = less spicy, bina = without, sasta = cheap, jaldi = fast, "
+    "do = two, ek aur = one more."
+)
+
+
+def test_hinglish_is_understood_and_answered_in_kind(fixture: dict[str, Any]):
+    p = build_system_prompt(**fixture)
+    assert HINGLISH in " ".join(p.split())  # the rule may wrap across lines
+    assert p.index("</state>") < p.index("Hinglish")  # a rule, not part of the snapshot

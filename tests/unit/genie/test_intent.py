@@ -167,3 +167,18 @@ async def test_usage_is_added_to_the_callers_counter(allow_mocks: None):
     model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
     await parse_intent(model, "dosa", cart_item_count=0, last_assistant_text="", usage=usage)
     assert usage.requests == 3
+
+
+def test_the_instructions_read_hinglish_numbers():
+    """Search drops "do" and "ek" as fillers; the intent must still read them as numbers."""
+    text = " ".join(INTENT_INSTRUCTIONS.split())
+    assert '"ek" = 1' in text and '"do" = 2' in text
+    assert '"ek aur"' in text  # one more: refers to the previous dish
+    assert '"ise do kar do"' in text  # make it two
+    assert '"mangwa do"' in text  # "do" after a verb is "please", not two
+
+
+def test_the_instructions_read_hinglish_constraints_and_references():
+    text = " ".join(INTENT_INSTRUCTIONS.split())
+    for word in ('"teekha"', '"sasta"', '"jaldi"', '"bina anda"', '"ise"', '"300 ke andar"'):
+        assert word in text, word
