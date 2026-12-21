@@ -1,9 +1,10 @@
 """OAuth endpoints for MCP connectors (see `twiggy.core.oauth` for the rules).
 
 Discovery (RFC 9728, RFC 8414) under /.well-known; registration, authorization and token
-under /oauth, speaking OAuth's own error format; and the consent page's two calls under
-/api/oauth, which need the signed-in user's session cookie (never a bearer token) and,
-for the answer, a JSON body (the CSRF rule). A GET never approves anything.
+under /oauth, speaking OAuth's own error format; and the consent page's calls under
+/api/oauth, which need the signed-in user's session cookie (never a bearer token), the
+consent cookie the authorization endpoint set in the same browser, and, for the answer, a
+JSON body (the CSRF rule). A GET never approves anything.
 """
 
 import base64
@@ -25,17 +26,23 @@ from twiggy.api.deps import (
     read_json,
     require_json,
 )
+from twiggy.config import get_settings
 from twiggy.core import oauth
 from twiggy.core.oauth import (
     AUTHORIZATION_SERVER_PATH,
     AUTHORIZE_PATH,
     AUTHORIZE_RATE_PER_MINUTE,
     CAPABILITIES,
+    CONSENT_COOKIE,
+    CONSENT_COOKIE_PATH,
     MCP_RESOURCE_PATH,
     PROTECTED_RESOURCE_PATH,
     REGISTER_PATH,
-    REGISTER_RATE_PER_MINUTE,
+    REQUEST_TTL,
     TOKEN_PATH,
+    TOKEN_RATE_PER_MINUTE_PER_CLIENT,
+    TOKEN_RATE_PER_MINUTE_PER_IP,
+    ConsentMismatch,
     OAuthError,
     RedirectError,
 )
@@ -88,12 +95,10 @@ async def register(
     token_endpoint_auth_method it asks for, it gets `none` (§3.2.1 lets the server choose)."""
     now = clock()
     require_json(request)
-    limited = await hit_rate_limit(
-        session, f"oauth_register:ip:{ip}", REGISTER_RATE_PER_MINUTE, now
-    )
+    retry_after = await oauth.registration_limited(session, ip, now)
     await session.commit()  # keep the count even if this request then fails
-    if limited:
-        return _rate_limited(retry_after_seconds(now))
+    if retry_after is not None:
+        return _rate_limited(retry_after)
     body = await read_json(request)
     try:
         if not isinstance(body, dict):
@@ -154,7 +159,7 @@ async def authorize(
         return RedirectResponse(err.location(), status_code=302, headers=NO_STORE)
     except OAuthError as err:
         return _error(err)
-    handle = await oauth.start_authorization(
+    started = await oauth.start_authorization(
         session,
         client=ask.client,
         redirect_uri=ask.redirect_uri,
@@ -163,7 +168,26 @@ async def authorize(
         resource=ask.resource,
         now=now,
     )
-    return RedirectResponse(oauth.consent_url(handle), status_code=302, headers=NO_STORE)
+    response = RedirectResponse(
+        oauth.consent_url(started.handle), status_code=302, headers=NO_STORE
+    )
+    # Only this browser may answer the request (a newer sign-in here replaces it).
+    response.set_cookie(
+        CONSENT_COOKIE,
+        started.browser,
+        max_age=int(REQUEST_TTL.total_seconds()),
+        **_consent_cookie_options(),
+    )
+    return response
+
+
+def _consent_cookie_options() -> dict[str, Any]:
+    return {
+        "path": CONSENT_COOKIE_PATH,
+        "secure": get_settings().COOKIE_SECURE,
+        "httponly": True,
+        "samesite": "lax",
+    }
 
 
 # --- the consent page's calls (session cookie only) ---------------------------------------------
@@ -173,12 +197,34 @@ def _gone() -> ApiError:
     return ApiError(404, "not_found", "This sign-in request has expired or was already answered.")
 
 
+def _mismatch() -> ApiError:
+    return ApiError(
+        403,
+        "consent_mismatch",
+        "This sign-in request was started in another browser, so it cannot be answered "
+        "here. Start connecting again from the app you are connecting.",
+    )
+
+
+def _answered(redirect: str) -> JSONResponse:
+    """The answer, clearing the consent cookie: it is good for one answer only."""
+    response = JSONResponse({"redirect_to": redirect}, headers=NO_STORE)
+    response.delete_cookie(CONSENT_COOKIE, **_consent_cookie_options())
+    return response
+
+
 @router.get("/api/oauth/requests/{handle}")
 async def consent_request(
-    handle: str, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
+    handle: str, request: Request, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
 ) -> JSONResponse:
-    """What the consent page shows. Reading it changes nothing."""
-    pending = await oauth.pending_request(session, handle, clock())
+    """What the consent page shows. Reading it changes nothing. 403 `consent_mismatch`
+    when this browser did not start the request (the page should say so, not ask)."""
+    try:
+        pending = await oauth.pending_request(
+            session, handle, request.cookies.get(CONSENT_COOKIE), clock()
+        )
+    except ConsentMismatch:
+        raise _mismatch() from None
     if pending is None:
         raise _gone()
     body = {
@@ -194,24 +240,32 @@ async def consent_request(
 
 @router.post("/api/oauth/requests/{handle}/approve")
 async def approve(
-    handle: str, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
+    handle: str, request: Request, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
 ) -> JSONResponse:
-    """The user's explicit yes (a JSON POST with their session cookie): the browser goes
-    to `redirect_to`, which carries the code and the client's state."""
-    redirect = await oauth.approve(session, handle, user_id, clock())
+    """The user's explicit yes (a JSON POST with their session cookie, from the browser
+    that started the request): the browser goes to `redirect_to`, which carries the code
+    and the client's state."""
+    browser = request.cookies.get(CONSENT_COOKIE)
+    try:
+        redirect = await oauth.approve(session, handle, browser, user_id, clock())
+    except ConsentMismatch:
+        raise _mismatch() from None
     if redirect is None:
         raise _gone()
-    return JSONResponse({"redirect_to": redirect}, headers=NO_STORE)
+    return _answered(redirect)
 
 
 @router.post("/api/oauth/requests/{handle}/deny")
 async def deny(
-    handle: str, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
+    handle: str, request: Request, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
 ) -> JSONResponse:
-    redirect = await oauth.deny(session, handle, clock())
+    try:
+        redirect = await oauth.deny(session, handle, request.cookies.get(CONSENT_COOKIE), clock())
+    except ConsentMismatch:
+        raise _mismatch() from None
     if redirect is None:
         raise _gone()
-    return JSONResponse({"redirect_to": redirect}, headers=NO_STORE)
+    return _answered(redirect)
 
 
 # --- token --------------------------------------------------------------------------------------
@@ -242,8 +296,18 @@ async def _form(request: Request) -> dict[str, str]:
 
 
 @router.post(TOKEN_PATH)
-async def token(request: Request, session: SessionDep, clock: ClockDep) -> JSONResponse:
-    """Authorization code + PKCE for an access token (RFC 6749 §4.1.3)."""
+async def token(
+    request: Request, session: SessionDep, clock: ClockDep, ip: ClientIpDep
+) -> JSONResponse:
+    """Authorization code + PKCE for an access token (RFC 6749 §4.1.3). Limited per IP,
+    then per client."""
+    now = clock()
+    limited = await hit_rate_limit(
+        session, f"oauth_token:ip:{ip}", TOKEN_RATE_PER_MINUTE_PER_IP, now
+    )
+    await session.commit()
+    if limited:
+        return _rate_limited(retry_after_seconds(now))
     try:
         form = await _form(request)
         if form.get("grant_type") != "authorization_code":
@@ -254,6 +318,12 @@ async def token(request: Request, session: SessionDep, clock: ClockDep) -> JSONR
         client = await oauth.get_client(session, form.get("client_id") or _basic_client_id(request))
         if client is None:
             raise OAuthError("invalid_client", "Unknown client_id.", 401)
+        limited = await hit_rate_limit(
+            session, f"oauth_token:client:{client.id}", TOKEN_RATE_PER_MINUTE_PER_CLIENT, now
+        )
+        await session.commit()
+        if limited:
+            return _rate_limited(retry_after_seconds(now))
         code, verifier = form.get("code"), form.get("code_verifier")
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
@@ -264,7 +334,7 @@ async def token(request: Request, session: SessionDep, clock: ClockDep) -> JSONR
             redirect_uri=form.get("redirect_uri"),
             code_verifier=verifier,
             resource=form.get("resource"),
-            now=clock(),
+            now=now,
         )
     except OAuthError as err:
         # Returned, not raised, so the session commits: a spent code stays spent.

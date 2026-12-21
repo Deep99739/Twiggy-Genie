@@ -10,9 +10,16 @@ exchanges, with its PKCE verifier, for an access token.
   (RFC 8252 §7.3); everything else in it must match exactly.
 - Codes live 60 seconds, are stored as their SHA-256 only, and are consumed by the first
   exchange attempt, good or bad.
+  A replayed code also revokes the token it was first exchanged for (OAuth 2.1 §4.1.3).
 - Access tokens are personal `twg_` tokens that expire after 30 days (no refresh tokens),
   so Settings lists and revokes them like any other. Each is bound to `{APP_URL}/mcp`
-  (its audience) by an `oauth_tokens` row; `verify_bearer` refuses it anywhere else.
+  (its audience) by an `oauth_tokens` row; `verify_bearer` refuses it anywhere else. A
+  user keeps at most MAX_CONNECTOR_TOKENS_PER_USER live ones; a new one revokes the oldest.
+- A pending consent can be answered only from the browser that started it: the
+  authorization endpoint sets a consent cookie whose nonce's hash the request stores.
+- Registration is limited per IP (a minute and a day) and capped overall. Clients whose
+  tokens are all revoked or expired are pruned after a day; at the cap, the oldest clients
+  without a live token (and older than 15 minutes) make room.
 - Every URL comes from APP_URL, never from the request's Host header.
 
 Nothing here commits.
@@ -21,6 +28,7 @@ Nothing here commits.
 import base64
 import hashlib
 import hmac
+import math
 import re
 import secrets
 from collections.abc import Mapping
@@ -29,11 +37,12 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.config import get_settings
 from twiggy.core.accounts import MAX_TOKEN_LABEL_CHARS
+from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
 from twiggy.core.tokens import hash_token, mint_api_token, new_id
 from twiggy.db.models import ApiToken, OAuthClient, OAuthCode, OAuthRequest, OAuthToken
 
@@ -53,8 +62,11 @@ CODE_TTL = timedelta(seconds=60)
 REQUEST_TTL = timedelta(minutes=10)
 ACCESS_TOKEN_TTL = timedelta(days=30)
 UNUSED_CLIENT_TTL = timedelta(days=1)
+# Past a consent's and a code's life, so eviction never breaks a sign-in in progress.
+EVICTABLE_AFTER = timedelta(minutes=15)
 
 MAX_CLIENTS = 1000
+MAX_CONNECTOR_TOKENS_PER_USER = 20
 MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_CHARS = 2000
 MAX_CLIENT_NAME_CHARS = 100
@@ -62,7 +74,14 @@ MAX_STATE_CHARS = 1000
 DEFAULT_CLIENT_NAME = "MCP client"
 # Per IP. Generous: hosted Claude registers from a shared set of egress addresses.
 REGISTER_RATE_PER_MINUTE = 60
+REGISTER_DAILY_PER_IP = 200
 AUTHORIZE_RATE_PER_MINUTE = 30  # per IP; each accepted request stores a row
+TOKEN_RATE_PER_MINUTE_PER_IP = 300  # shared egress again; the per-client limit is the tight one
+TOKEN_RATE_PER_MINUTE_PER_CLIENT = 20
+
+# Binds a pending consent to the browser that started it. Path-scoped to the consent API.
+CONSENT_COOKIE = "twiggy_oauth_consent"
+CONSENT_COOKIE_PATH = "/api/oauth"
 
 # What a connected client can do, as the consent page says it.
 CAPABILITIES = "search restaurants, manage your cart, and place orders you confirm"
@@ -72,6 +91,11 @@ _VERIFIER_RE = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
 _CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 # Printable ASCII without spaces or a fragment; parsed further with urlsplit.
 _LOOPBACK_RE = re.compile(r"http://(127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?([/?][!-~]*)?")
+
+
+class ConsentMismatch(Exception):
+    """A pending consent answered (or read) from a browser other than the one that started
+    it: someone else's sign-in, sent to this user to approve."""
 
 
 class OAuthError(Exception):
@@ -201,15 +225,66 @@ def _redirect_uris(uris: object) -> list[str]:
     return list(dict.fromkeys(checked))
 
 
-async def _prune_unused_clients(session: AsyncSession, now: datetime) -> None:
-    """Delete clients older than UNUSED_CLIENT_TTL that never got a token (Claude registers
-    a new client on every fresh connection, so most are abandoned)."""
-    await session.execute(
-        delete(OAuthClient).where(
-            OAuthClient.created_at <= now - UNUSED_CLIENT_TTL,
-            ~exists().where(OAuthToken.client_id == OAuthClient.id),
+def _has_live_token(now: datetime) -> ColumnElement[bool]:
+    """Whether the client (OAuthClient in the enclosing query) holds a token still usable."""
+    return exists().where(
+        OAuthToken.client_id == OAuthClient.id,
+        ApiToken.id == OAuthToken.api_token_id,
+        ApiToken.revoked_at.is_(None),
+        or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+    )
+
+
+async def _delete_clients(session: AsyncSession, ids: list[str]) -> None:
+    """Delete clients without a live token, and first their dead tokens' bindings: a
+    revoked or expired token is refused whatever its audience, and they would hold the
+    client in place (no cascade, on purpose)."""
+    if not ids:
+        return
+    await session.execute(delete(OAuthToken).where(OAuthToken.client_id.in_(ids)))
+    await session.execute(delete(OAuthClient).where(OAuthClient.id.in_(ids)))
+
+
+async def _prune_dead_clients(session: AsyncSession, now: datetime) -> None:
+    """Clients older than UNUSED_CLIENT_TTL without a live token: never used, or every
+    token revoked or expired (Claude registers anew on every fresh connection)."""
+    ids = await session.scalars(
+        select(OAuthClient.id).where(
+            OAuthClient.created_at <= now - UNUSED_CLIENT_TTL, ~_has_live_token(now)
         )
     )
+    await _delete_clients(session, list(ids))
+
+
+async def _evict_oldest(session: AsyncSession, now: datetime, count: int) -> None:
+    """Make room at the cap: the `count` oldest clients without a live token, provided
+    they are older than EVICTABLE_AFTER (no sign-in can still be using them)."""
+    ids = await session.scalars(
+        select(OAuthClient.id)
+        .where(OAuthClient.created_at <= now - EVICTABLE_AFTER, ~_has_live_token(now))
+        .order_by(OAuthClient.created_at, OAuthClient.id)
+        .limit(count)
+    )
+    await _delete_clients(session, list(ids))
+
+
+async def _client_count(session: AsyncSession) -> int:
+    return await session.scalar(select(func.count()).select_from(OAuthClient)) or 0
+
+
+async def registration_limited(session: AsyncSession, ip: str, now: datetime) -> int | None:
+    """Count one registration from `ip`: the Retry-After seconds when over the limit for
+    the minute (REGISTER_RATE_PER_MINUTE) or the UTC day (REGISTER_DAILY_PER_IP), else None.
+
+    The day is counted in the same `rate_limits` table, in a row whose window is the day's
+    start. The caller commits.
+    """
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    minute = await hit_rate_limit(session, f"oauth_register:ip:{ip}", REGISTER_RATE_PER_MINUTE, now)
+    daily = await hit_rate_limit(session, f"oauth_register_day:ip:{ip}", REGISTER_DAILY_PER_IP, day)
+    if daily:
+        return max(1, math.ceil((day + timedelta(days=1) - now).total_seconds()))
+    return retry_after_seconds(now) if minute else None
 
 
 async def register_client(
@@ -221,14 +296,15 @@ async def register_client(
     max_clients: int = MAX_CLIENTS,
 ) -> OAuthClient:
     """Register a public client. Raises OAuthError for bad metadata, and with status 503
-    when `max_clients` are registered even after pruning the unused ones."""
+    only when `max_clients` are registered and none can be evicted (every one has a live
+    token or is younger than EVICTABLE_AFTER)."""
     checked_name = _client_name(name)
     uris = _redirect_uris(redirect_uris)
-    count = await session.scalar(select(func.count()).select_from(OAuthClient)) or 0
+    await _prune_dead_clients(session, now)
+    count = await _client_count(session)
     if count >= max_clients:
-        await _prune_unused_clients(session, now)
-        count = await session.scalar(select(func.count()).select_from(OAuthClient)) or 0
-        if count >= max_clients:
+        await _evict_oldest(session, now, count - max_clients + 1)
+        if await _client_count(session) >= max_clients:
             raise OAuthError(
                 "temporarily_unavailable", "Too many registered clients; try again later.", 503
             )
@@ -316,10 +392,11 @@ async def start_authorization(
     state: str | None,
     resource: str,
     now: datetime,
-) -> str:
-    """Store a request waiting for consent; return its handle for the consent page."""
+) -> "Started":
+    """Store a request waiting for consent: its handle for the consent page's URL, and the
+    nonce for the consent cookie of the browser that may answer it."""
     await session.execute(delete(OAuthRequest).where(OAuthRequest.expires_at <= now))
-    handle = secrets.token_urlsafe(32)
+    handle, browser = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     session.add(
         OAuthRequest(
             handle_hash=hash_token(handle),
@@ -328,12 +405,19 @@ async def start_authorization(
             code_challenge=code_challenge,
             state=state,
             resource=resource,
+            browser_hash=hash_token(browser),
             created_at=now,
             expires_at=now + REQUEST_TTL,
         )
     )
     await session.flush()
-    return handle
+    return Started(handle=handle, browser=browser)
+
+
+@dataclass(frozen=True)
+class Started:
+    handle: str
+    browser: str = field(repr=False)  # the consent cookie's value
 
 
 def consent_url(handle: str) -> str:
@@ -351,9 +435,15 @@ class PendingRequest:
     expires_at: datetime
 
 
+def _same_browser(request: OAuthRequest, browser: str | None) -> bool:
+    return bool(browser) and hmac.compare_digest(hash_token(browser or ""), request.browser_hash)
+
+
 async def pending_request(
-    session: AsyncSession, handle: str, now: datetime
+    session: AsyncSession, handle: str, browser: str | None, now: datetime
 ) -> PendingRequest | None:
+    """The request for the consent page, None if unknown or expired. Raises
+    ConsentMismatch if `browser` (the consent cookie) is not the one that started it."""
     row = (
         await session.execute(
             select(OAuthRequest, OAuthClient.name)
@@ -364,6 +454,8 @@ async def pending_request(
     if row is None:
         return None
     request, name = row
+    if not _same_browser(request, browser):
+        raise ConsentMismatch
     return PendingRequest(
         client_name=name,
         redirect_uri=request.redirect_uri,
@@ -373,22 +465,38 @@ async def pending_request(
     )
 
 
-async def _take_request(session: AsyncSession, handle: str, now: datetime) -> OAuthRequest | None:
-    """Consume a pending request (at most once, even under concurrent answers)."""
-    request = await session.scalar(
-        delete(OAuthRequest)
-        .where(OAuthRequest.handle_hash == hash_token(handle))
-        .returning(OAuthRequest)
+async def _take_request(
+    session: AsyncSession, handle: str, browser: str | None, now: datetime
+) -> OAuthRequest | None:
+    """Consume a pending request: at most once, even under concurrent answers, and only
+    from the browser that started it (ConsentMismatch otherwise, leaving it pending)."""
+    handle_hash = hash_token(handle)
+    found = await session.scalar(
+        select(OAuthRequest).where(
+            OAuthRequest.handle_hash == handle_hash, OAuthRequest.expires_at > now
+        )
     )
-    if request is None or request.expires_at <= now:
+    if found is None:
         return None
-    return request
+    if not _same_browser(found, browser):
+        raise ConsentMismatch
+    return await session.scalar(
+        delete(OAuthRequest)
+        .where(
+            OAuthRequest.handle_hash == handle_hash,
+            OAuthRequest.browser_hash == found.browser_hash,
+        )
+        .returning(OAuthRequest)
+        .execution_options(populate_existing=True)
+    )
 
 
-async def approve(session: AsyncSession, handle: str, user_id: str, now: datetime) -> str | None:
+async def approve(
+    session: AsyncSession, handle: str, browser: str | None, user_id: str, now: datetime
+) -> str | None:
     """The user said yes: issue a code; return where to send the browser. None if the
-    request is unknown, expired or already answered."""
-    request = await _take_request(session, handle, now)
+    request is unknown, expired or already answered; ConsentMismatch from another browser."""
+    request = await _take_request(session, handle, browser, now)
     if request is None:
         return None
     await session.execute(delete(OAuthCode).where(OAuthCode.expires_at <= now))
@@ -409,9 +517,12 @@ async def approve(session: AsyncSession, handle: str, user_id: str, now: datetim
     return _with_query(request.redirect_uri, code=code, state=request.state)
 
 
-async def deny(session: AsyncSession, handle: str, now: datetime) -> str | None:
-    """The user said no: tell the client (`access_denied`). None as for `approve`."""
-    request = await _take_request(session, handle, now)
+async def deny(
+    session: AsyncSession, handle: str, browser: str | None, now: datetime
+) -> str | None:
+    """The user said no: tell the client (`access_denied`). None and ConsentMismatch as
+    for `approve`."""
+    request = await _take_request(session, handle, browser, now)
     if request is None:
         return None
     return _with_query(request.redirect_uri, error="access_denied", state=request.state)
@@ -430,6 +541,50 @@ def _invalid_grant(description: str) -> OAuthError:
     return OAuthError("invalid_grant", description)
 
 
+CONNECTOR_SUFFIX = " (connector)"
+
+
+def _token_label(client_name: str) -> str:
+    """`<client name> (connector)`, shortening the name, never the suffix, to fit."""
+    room = MAX_TOKEN_LABEL_CHARS - len(CONNECTOR_SUFFIX)
+    name = client_name if len(client_name) <= room else client_name[: room - 1] + "…"
+    return name + CONNECTOR_SUFFIX
+
+
+async def _revoke_replayed(session: AsyncSession, code_hash: str, now: datetime) -> None:
+    """A spent code came back: revoke the token it was exchanged for, if any (OAuth 2.1
+    §4.1.3), since either that exchange or this one was not the real client."""
+    token_id = await session.scalar(
+        select(OAuthToken.api_token_id).where(OAuthToken.code_hash == code_hash)
+    )
+    if token_id is not None:
+        await session.execute(
+            update(ApiToken)
+            .where(ApiToken.id == token_id, ApiToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+
+
+async def _revoke_beyond_cap(session: AsyncSession, user_id: str, keep: str, now: datetime) -> None:
+    """Keep the user's newest MAX_CONNECTOR_TOKENS_PER_USER live connector tokens (`keep`,
+    the one just issued, always among them); revoke the rest. Settings tokens don't count."""
+    older = (
+        select(ApiToken.id)
+        .join(OAuthToken, OAuthToken.api_token_id == ApiToken.id)
+        .where(
+            ApiToken.user_id == user_id,
+            ApiToken.id != keep,
+            ApiToken.revoked_at.is_(None),
+            or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
+        )
+        .order_by(ApiToken.created_at.desc(), ApiToken.id.desc())
+        .offset(MAX_CONNECTOR_TOKENS_PER_USER - 1)
+    )
+    await session.execute(
+        update(ApiToken).where(ApiToken.id.in_(older.scalar_subquery())).values(revoked_at=now)
+    )
+
+
 async def exchange_code(
     session: AsyncSession,
     *,
@@ -443,13 +598,17 @@ async def exchange_code(
     """Exchange a code for an access token (RFC 6749 §4.1.3, RFC 7636 §4.6).
 
     The code is deleted first, so it is spent even when the exchange then fails: the
-    caller must commit after an OAuthError too.
+    caller must commit after an OAuthError too (which also keeps a replay's revocation).
     """
+    code_hash = hash_token(code)
     row = await session.scalar(
-        delete(OAuthCode).where(OAuthCode.code_hash == hash_token(code)).returning(OAuthCode)
+        delete(OAuthCode).where(OAuthCode.code_hash == code_hash).returning(OAuthCode)
     )
-    if row is None or row.client_id != client_id:
-        raise _invalid_grant("The code is unknown, already used, or for another client.")
+    if row is None:
+        await _revoke_replayed(session, code_hash, now)
+        raise _invalid_grant("The code is unknown or already used.")
+    if row.client_id != client_id:
+        raise _invalid_grant("The code was issued to another client.")
     if now >= row.expires_at:
         raise _invalid_grant("The code has expired.")
     if redirect_uri != row.redirect_uri:
@@ -463,18 +622,22 @@ async def exchange_code(
 
     client = await session.get(OAuthClient, row.client_id)
     assert client is not None  # the code's foreign key cascades from the client
-    label = f"{client.name} (connector)"
-    if len(label) > MAX_TOKEN_LABEL_CHARS:
-        label = client.name[: MAX_TOKEN_LABEL_CHARS - 1] + "…"
-    token = await mint_api_token(session, row.user_id, "personal", label, now, ttl=ACCESS_TOKEN_TTL)
+    token = await mint_api_token(
+        session, row.user_id, "personal", _token_label(client.name), now, ttl=ACCESS_TOKEN_TTL
+    )
     token_id = await session.scalar(
         select(ApiToken.id).where(ApiToken.token_hash == hash_token(token))
     )
     assert token_id is not None  # flushed a moment ago in this transaction
     session.add(
         OAuthToken(
-            api_token_id=token_id, client_id=client.id, resource=row.resource, created_at=now
+            api_token_id=token_id,
+            client_id=client.id,
+            resource=row.resource,
+            code_hash=code_hash,
+            created_at=now,
         )
     )
     await session.flush()
+    await _revoke_beyond_cap(session, row.user_id, token_id, now)
     return IssuedToken(access_token=token, expires_in=int(ACCESS_TOKEN_TTL.total_seconds()))

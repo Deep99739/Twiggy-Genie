@@ -85,6 +85,23 @@ def test_unknown_api_paths_keep_the_json_404(web_server: str, method: str, path:
     assert r.json() == {"detail": "Not Found"}
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/.well-known/openid-configuration",
+        "/.well-known/oauth-protected-resource/other",
+        "/.well-known",
+        "/oauth/nothing-here",
+        "/oauth",
+    ],
+)
+def test_unknown_oauth_and_discovery_paths_are_json_404s(web_server: str, path: str) -> None:
+    r = httpx.get(f"{web_server}{path}")
+    assert r.status_code == 404
+    assert r.headers["content-type"].startswith("application/json")
+    assert INDEX not in r.text
+
+
 def test_wrong_method_on_an_api_route_is_still_405(web_server: str) -> None:
     r = httpx.put(f"{web_server}/api/auth/me")
     assert r.status_code == 405

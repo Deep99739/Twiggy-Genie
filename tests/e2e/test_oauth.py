@@ -22,7 +22,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.e2e.conftest import McpFactory, MintToken, call, local_only, sign_up
-from twiggy.core.oauth import REGISTER_RATE_PER_MINUTE
+from twiggy.core.oauth import (
+    CONSENT_COOKIE,
+    REGISTER_RATE_PER_MINUTE,
+    TOKEN_RATE_PER_MINUTE_PER_CLIENT,
+    TOKEN_RATE_PER_MINUTE_PER_IP,
+)
 from twiggy.core.tokens import hash_token
 from twiggy.db.models import ApiToken, OAuthCode, OAuthToken
 
@@ -349,6 +354,43 @@ async def test_codes_are_single_use_and_expire_in_60_seconds(
         _assert_error(await _exchange(base_url, flow, stale), 400, "invalid_grant")
 
 
+async def test_reusing_a_code_revokes_the_token_it_issued(base_url: str):
+    flow = await _new_flow(base_url)
+    async with _browser(base_url) as http:
+        code = await _code(http, base_url, flow)
+    token = (await _exchange(base_url, flow, code)).json()["access_token"]
+    assert await _mcp_status(base_url, token) == 200
+    # Someone replays the code (OAuth 2.1 §4.1.3): refused, and the first token dies too.
+    _assert_error(await _exchange(base_url, flow, code), 400, "invalid_grant")
+    assert await _mcp_status(base_url, token) == 401
+
+
+@local_only
+async def test_token_endpoint_is_rate_limited_per_client_and_per_ip(base_url: str):
+    await _fresh_minute()
+    flow = await _new_flow(base_url)
+    statuses = [
+        (await _exchange(base_url, flow, "not-a-code")).status_code
+        for _ in range(TOKEN_RATE_PER_MINUTE_PER_CLIENT + 1)
+    ]
+    assert statuses == [400] * TOKEN_RATE_PER_MINUTE_PER_CLIENT + [429]
+    meta = await _metadata(base_url)
+    form = {"grant_type": "authorization_code", "client_id": "cli_nobody", "code": "x"}
+    async with httpx.AsyncClient(timeout=30) as http:
+        left = TOKEN_RATE_PER_MINUTE_PER_IP - TOKEN_RATE_PER_MINUTE_PER_CLIENT - 1
+        for _ in range(left):
+            assert (await http.post(meta["token_endpoint"], data=form)).status_code == 401
+        r = await http.post(meta["token_endpoint"], data=form)
+    _assert_error(r, 429, "rate_limited")
+    assert int(r.headers["retry-after"]) >= 1
+
+
+async def _fresh_minute() -> None:
+    """Rate limits count in fixed one-minute windows; start near the beginning of one."""
+    if time.time() % 60 > 45:
+        await asyncio.sleep(60 - time.time() % 60 + 0.5)
+
+
 async def test_redirect_uri_must_match_exactly(base_url: str):
     meta = await _metadata(base_url)
     async with httpx.AsyncClient(timeout=30) as http:
@@ -443,6 +485,37 @@ async def test_consent_needs_a_session_and_an_explicit_json_approve(
         assert (await _approve(http, handle)).status_code == 404
 
 
+async def test_consent_is_bound_to_the_browser_that_started_it(base_url: str):
+    flow = await _new_flow(base_url)
+    async with _browser(base_url) as starter:
+        r = await _authorize(starter, base_url, flow)
+        assert r.status_code == 302, r.text
+        cookie = r.headers["set-cookie"].lower()
+        assert cookie.startswith(f"{CONSENT_COOKIE}=") and "httponly" in cookie
+        assert "samesite=lax" in cookie and "path=/api/oauth" in cookie
+        assert "secure" not in cookie  # COOKIE_SECURE is false on this local http server
+        handle = _query(r.headers["location"])["request"]
+
+        # The attack: another signed-in user is sent the consent URL and approves it.
+        async with _browser(base_url) as victim:
+            info = await victim.get(f"/api/oauth/requests/{handle}")
+            assert info.status_code == 403
+            assert info.json()["error"]["code"] == "consent_mismatch"
+            for answer in ("approve", "deny"):
+                r = await victim.post(f"/api/oauth/requests/{handle}/{answer}", json={})
+                assert r.status_code == 403, r.text
+                assert r.json()["error"]["code"] == "consent_mismatch"
+
+        # Untouched by those refusals: the browser that started it answers it, once.
+        assert (await starter.get(f"/api/oauth/requests/{handle}")).status_code == 200
+        r = await _approve(starter, handle)
+        assert r.status_code == 200, r.text
+        cleared = r.headers["set-cookie"].lower()
+        assert cleared.startswith(f"{CONSENT_COOKIE}=") and "max-age=0" in cleared
+        assert CONSENT_COOKIE not in starter.cookies
+        assert (await _approve(starter, handle)).status_code == 404
+
+
 async def test_the_user_can_say_no(base_url: str):
     flow = await _new_flow(base_url)
     async with _browser(base_url) as http:
@@ -530,8 +603,7 @@ async def test_access_tokens_are_stored_hashed_and_last_30_days(
 
 @local_only
 async def test_registration_is_rate_limited(base_url: str):
-    if time.time() % 60 > 45:
-        await asyncio.sleep(60 - time.time() % 60 + 0.5)
+    await _fresh_minute()
     meta = await _metadata(base_url)
     body = {"client_name": "x", "redirect_uris": [CLAUDE_CALLBACK]}
     async with httpx.AsyncClient(timeout=30) as http:

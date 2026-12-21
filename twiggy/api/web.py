@@ -2,9 +2,10 @@
 
 Hashed bundles under /assets are cached for a year; every other path that is not a file
 gets index.html, uncached, so the browser always picks up a new build and the client-side
-router handles the URL. Nothing is served in place of /api or /mcp: the fallback lives in
-the 404 handler, so it only runs when no route matched, and paths under those prefixes
-keep the API's own JSON 404 (and a wrong method on a real route keeps its 405).
+router handles the URL. Nothing is served in place of /api, /mcp, /.well-known or /oauth:
+the fallback lives in the 404 handler, so it only runs when no route matched, and paths
+under those prefixes keep the API's own JSON 404 (and a wrong method on a real route
+keeps its 405).
 """
 
 from pathlib import Path
@@ -18,7 +19,9 @@ from starlette.types import Scope
 
 ASSETS_CACHE = "public, max-age=31536000, immutable"
 INDEX_CACHE = "no-cache"
-RESERVED_PREFIXES = ("/api", "/mcp", "/assets")
+# /.well-known and /oauth: OAuth discovery and endpoints. An unknown one must be a JSON
+# 404, never the app's index.html, or a client would try to parse HTML as metadata.
+RESERVED_PREFIXES = ("/api", "/mcp", "/assets", "/.well-known", "/oauth")
 SPA_METHODS = frozenset({"GET", "HEAD"})
 INDEX_HEADERS = {
     "Cache-Control": INDEX_CACHE,
