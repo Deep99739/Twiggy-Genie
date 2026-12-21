@@ -287,3 +287,23 @@ class RateLimit(Base):
     key: Mapped[str] = mapped_column(Text)
     window_start: Mapped[datetime] = mapped_column(Timestamp)
     count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class ChatTurn(Base):
+    """One Genie turn: what the user typed, what the stream showed, what the model saw.
+
+    `parts` is the folded event stream (the chat UI replays it, and the next turn reads its
+    clarify, preview and tool parts). `model_messages` is the turn's Pydantic AI history,
+    replayed to the model on later turns; it never holds a confirmation id.
+    """
+
+    __tablename__ = "chat_turns"
+    __table_args__ = (Index("ix_chat_turns_user_id_created_at", "user_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    user_text: Mapped[str] = mapped_column(Text)
+    parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    model_messages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    # When the turn was saved; clock_timestamp() so turns saved in one transaction still order.
+    created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
