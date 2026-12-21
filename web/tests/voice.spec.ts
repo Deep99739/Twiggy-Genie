@@ -141,3 +141,50 @@ test("typed messages are never read aloud", async ({ page }) => {
   await expect(composer(page)).toBeEnabled({ timeout: 30_000 });
   expect(await spoken(page)).toEqual([]);
 });
+
+test("typing during the moment the words are shown means nothing is sent", async ({ page }) => {
+  await page.addInitScript(installFakeSpeech);
+  await signUp(page, "voice-edit");
+  await page.goto("/chat");
+  await say(page, "one mysore masala dosa");
+  await expect(composer(page)).toHaveValue("one mysore masala dosa");
+  await composer(page).press("End");
+  await composer(page).pressSequentially(" please");
+  await page.waitForTimeout(1500);
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("one mysore masala dosa please");
+});
+
+test("clicking the mic again cancels the pending send", async ({ page }) => {
+  await page.addInitScript(installFakeSpeech);
+  await signUp(page, "voice-again");
+  await page.goto("/chat");
+  await say(page, "one mysore masala dosa");
+  await expect(composer(page)).toHaveValue("one mysore masala dosa");
+  await say(page, ""); // nothing heard this time
+  await page.waitForTimeout(1500);
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("one mysore masala dosa");
+});
+
+test("starting to talk stops the speech", async ({ page }) => {
+  await page.addInitScript(installFakeSpeech);
+  await signUp(page, "voice-talk");
+  await page.goto("/chat");
+  await spokenPreview(page);
+  expect(await speaking(page)).toBe(true);
+  await expect(mic(page)).toBeEnabled();
+  await say(page, "");
+  expect(await speaking(page)).toBe(false);
+});
+
+test("clicking Confirm stops the speech", async ({ page }) => {
+  await page.addInitScript(installFakeSpeech);
+  await signUp(page, "voice-confirm");
+  await page.goto("/chat");
+  await spokenPreview(page);
+  expect(await speaking(page)).toBe(true);
+  await page.getByRole("button", { name: "Confirm order" }).click();
+  await expect(page.getByRole("region", { name: "Order placed" })).toBeVisible({ timeout: 30_000 });
+  expect(await speaking(page)).toBe(false);
+});

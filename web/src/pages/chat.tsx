@@ -1,4 +1,4 @@
-import { type FormEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeading } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
 import { OpeningChips } from "../components/opening-chips";
@@ -15,12 +15,11 @@ import { useLive } from "../lib/use-live";
 import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
-import { HEARD_SHOWN_MS, useVoice } from "../lib/use-voice";
+import { useVoiceComposer } from "../lib/use-voice-composer";
 
 export function ChatPage() {
   const chat = useGenieChat();
   const live = useLive();
-  const [draft, setDraft] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -33,7 +32,7 @@ export function ChatPage() {
   const { usual } = useUsual();
   const suggestions = useSuggestions();
   const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
-  const heardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const composer = useVoiceComposer(send, blocked);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -46,62 +45,11 @@ export function ChatPage() {
     wasStreaming.current = streaming;
   }, [streaming]);
 
-  const speakRef = useRef<(text: string) => void>(() => undefined);
-  const submit = useCallback(
-    (text: string, spoken = false) => {
-      if (!text.trim() || blocked) return;
-      setDraft("");
-      void send(text, { voice: spoken }).then((said) => {
-        if (said) speakRef.current(said);
-      });
-    },
-    [send, blocked],
-  );
-
-  // Words heard are shown in the box for a moment, then sent as a spoken message.
-  const onHeard = useCallback(
-    (text: string) => {
-      setDraft(text);
-      if (heardTimer.current) clearTimeout(heardTimer.current);
-      heardTimer.current = setTimeout(() => {
-        heardTimer.current = null;
-        submit(text, true);
-      }, HEARD_SHOWN_MS);
-    },
-    [submit],
-  );
-  const voice = useVoice(onHeard);
-  useEffect(() => {
-    speakRef.current = voice.speak;
-  }, [voice.speak]);
-  useEffect(
-    () => () => {
-      if (heardTimer.current) clearTimeout(heardTimer.current);
-    },
-    [],
-  );
-
-  function onDraftChange(text: string) {
-    voice.cancelSpeech(); // typing stops Genie talking
-    if (heardTimer.current) {
-      clearTimeout(heardTimer.current); // and the heard words wait to be sent by hand
-      heardTimer.current = null;
-    }
-    setDraft(text);
-  }
-
   const onPlaced = useCallback((order: Order) => append({ type: "order", order }), [append]);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    submit(draft);
-  }
-
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      submit(draft);
-    }
+    composer.submitDraft();
   }
 
   async function onReset() {
@@ -149,12 +97,18 @@ export function ChatPage() {
         {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
         {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
           <div className="flex flex-col gap-3">
-            <OpeningChips chips={opening} disabled={blocked} onPick={submit} />
+            <OpeningChips chips={opening} disabled={blocked} onPick={composer.submit} />
             <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
           </div>
         )}
 
-        <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
+        <ol
+          role="log"
+          aria-label="Conversation"
+          aria-live="polite"
+          onClickCapture={composer.interrupt}
+          className="flex flex-col gap-6 pb-6"
+        >
           <LiveOrders value={liveOrders}>
             {linesAfter(0)}
             {chat.turns.map((turn, i) => (
@@ -165,7 +119,7 @@ export function ChatPage() {
                   live={streaming && i === lastIndex}
                   streaming={streaming}
                   activePreview={preview}
-                  onSend={submit}
+                  onSend={composer.submit}
                   onPlaced={onPlaced}
                 />
                 {linesAfter(i + 1)}
@@ -183,24 +137,22 @@ export function ChatPage() {
             id="genie-message"
             ref={input}
             rows={2}
-            value={draft}
+            value={composer.draft}
             maxLength={MAX_MESSAGE_CHARS}
             disabled={blocked}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onKeyDown={onKeyDown}
+            onChange={(e) => composer.setDraft(e.target.value)}
+            onKeyDown={composer.onKeyDown}
             placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
             className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
           />
-          {voice.supported && (
-            <MicButton listening={voice.listening} disabled={blocked} onStart={voice.start} onStop={voice.stop} />
-          )}
-          <Button type="submit" busy={streaming} disabled={blocked || !draft.trim()}>
+          {composer.mic && <MicButton {...composer.mic} />}
+          <Button type="submit" busy={streaming} disabled={blocked || !composer.draft.trim()}>
             Send
           </Button>
         </form>
-        {voice.supported && (
+        {composer.mic && (
           <p role="status" className="min-h-5 text-sm text-muted">
-            {voice.listening ? "Listening…" : voice.error}
+            {composer.status}
           </p>
         )}
       </div>
