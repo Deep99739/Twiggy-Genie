@@ -54,6 +54,7 @@ from twiggy.core.types import (
     Profile,
 )
 from twiggy.core.users import get_profile
+from twiggy.mcp import elicit
 from twiggy.mcp.envelope import Envelope, dump, fail, fail_internal, ok
 
 logger = logging.getLogger(__name__)
@@ -309,6 +310,23 @@ def _call(fn: Callable[..., Awaitable[BaseModel]]) -> Handler:
     return run
 
 
+async def _place_order(ctx: Ctx, args: BaseModel) -> BaseModel:
+    """place_order, with the user's own yes when their client can ask (`elicit`).
+
+    `ask`: run every check and the placement, then raise `confirmation_pending` so the
+    transaction rolls back and no lock is held while the user decides. A replay of an
+    already used id places nothing, so it is returned without asking.
+    """
+    assert isinstance(args, PlaceOrderInput)
+    gate = elicit.current_gate()
+    if gate == "declined":
+        raise elicit.declined()
+    result = await place_order(ctx, **args.model_dump())
+    if gate == "ask" and not result.already_placed:
+        raise elicit.pending(args.confirmation_id, result.order)
+    return result
+
+
 async def _get_profile(ctx: Ctx, args: BaseModel) -> BaseModel:
     return ProfileResult(profile=await get_profile(ctx), messages=[])
 
@@ -425,7 +443,7 @@ TOOLS: list[ToolDef] = [
         input=PlaceOrderInput,
         output=PlaceOrderOutput,
         annotations=_hints(False, True, True),
-        run=_call(place_order),
+        run=_place_order,
     ),
     ToolDef(
         name="track_order",

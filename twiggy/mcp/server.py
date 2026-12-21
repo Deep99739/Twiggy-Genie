@@ -16,22 +16,30 @@ ours rather than FastMCP's `TokenVerifier` because FastMCP's 401 text tells clie
 The guard also limits each user to MCP_RATE_PER_MINUTE requests a minute, across all of
 their tokens (429 with Retry-After), and each request body to MCP_MAX_BODY_BYTES (413),
 so a free eval token cannot be used to flood the server or make it buffer huge bodies.
+
+place_order asks the user directly when their client can show a form (MCP 2026-07-28
+elicitation, see `twiggy.mcp.elicit`), and preview_order carries an MCP Apps widget,
+`ORDER_PREVIEW_URI`, that renders the preview with a "Place order" button.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.resources.types import TextResource
 from fastmcp.server.auth import AccessToken
-from fastmcp.server.dependencies import get_access_token
-from fastmcp.tools.base import Tool, ToolResult
+from fastmcp.server.dependencies import get_access_token, get_context
+from fastmcp.tools.base import InputRequiredToolResult, Tool, ToolResult
+from fastmcp.utilities.mime import UI_MIME_TYPE
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.request_state import RequestStateSecurity
 from mcp_types import TextContent, ToolAnnotations
-from pydantic import PrivateAttr
+from pydantic import AnyUrl, PrivateAttr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.authentication import AuthCredentials
 from starlette.datastructures import Headers
@@ -43,6 +51,7 @@ from twiggy.config import get_settings
 from twiggy.core.ratelimit import retry_after_seconds, window_start
 from twiggy.core.tokens import verify_bearer
 from twiggy.db.session import get_sessionmaker
+from twiggy.mcp import elicit
 from twiggy.mcp.envelope import Envelope, dump, fail_internal
 from twiggy.mcp.tools import TOOLS, ToolDef, run_tool
 
@@ -72,6 +81,11 @@ CORS_ALLOW_HEADERS = [
 CORS_EXPOSE_HEADERS = ["mcp-session-id"]
 CORS_METHODS = ["GET", "POST", "DELETE", "OPTIONS"]
 
+# The MCP Apps view of preview_order's result: self-contained HTML, no external requests.
+ORDER_PREVIEW_URI = "ui://twiggy/order-preview.html"
+ORDER_PREVIEW_HTML = Path(__file__).with_name("widget") / "order-preview.html"
+WIDGETS: Mapping[str, str] = {"preview_order": ORDER_PREVIEW_URI}
+
 Sessionmaker = async_sessionmaker[AsyncSession]
 Clock = Callable[[], datetime]
 
@@ -97,6 +111,9 @@ class _Runtime:
     def __init__(self, sessionmaker: Sessionmaker | None, now: Clock) -> None:
         self._sessionmaker = sessionmaker
         self.now = now
+        secret = get_settings().INTERNAL_TOKEN_SECRET
+        # Seals place_order's confirmation prompts; without it no prompt is ever sent.
+        self.elicit_secret = secret.encode() if secret else None
 
     @property
     def sessionmaker(self) -> Sessionmaker:
@@ -254,6 +271,7 @@ class RegistryTool(Tool):
 
     @classmethod
     def from_def(cls, spec: ToolDef, runtime: _Runtime) -> "RegistryTool":
+        widget = WIDGETS.get(spec.name)
         tool = cls(
             name=spec.name,
             title=spec.title,
@@ -261,6 +279,7 @@ class RegistryTool(Tool):
             parameters=spec.input.model_json_schema(),
             output_schema=spec.output.model_json_schema(),
             annotations=ToolAnnotations.model_validate(spec.annotations),
+            meta={"ui": {"resourceUri": widget}} if widget is not None else None,
         )
         tool._runtime = runtime
         return tool
@@ -269,20 +288,65 @@ class RegistryTool(Tool):
         token = get_access_token()
         if token is None:  # unreachable behind BearerGuard; fail closed anyway
             envelope = dump(fail_internal(Envelope, RuntimeError("tool call without a token")))
+        elif self.name == "place_order":
+            return await self._place_order(token.client_id, arguments)
         else:
-            envelope = await run_tool(
-                self._runtime.sessionmaker,
-                token.client_id,
-                self.name,
-                arguments,
-                self._runtime.now,
-            )
-        text = json.dumps(envelope, ensure_ascii=False)
-        return ToolResult(
-            content=[TextContent(type="text", text=text)],
-            structured_content=envelope,
-            is_error=envelope.get("ok") is not True,
+            envelope = await self._call(token.client_id, arguments)
+        return _result(envelope)
+
+    async def _call(self, user_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await run_tool(
+            self._runtime.sessionmaker, user_id, self.name, arguments, self._runtime.now
         )
+
+    async def _place_order(self, user_id: str, arguments: dict[str, Any]) -> ToolResult:
+        """place_order, asking the user first where their client can show a form.
+
+        The asking call has already run every check and rolled back (its envelope is
+        `confirmation_pending`); here it becomes the elicitation the client shows. See
+        `twiggy.mcp.elicit` for the whole round trip.
+        """
+        secret = self._runtime.elicit_secret
+        now = self._runtime.now()
+        gate = elicit.decide(
+            get_context(), user_id=user_id, arguments=arguments, secret=secret, now=now
+        )
+        with elicit.gate(gate):
+            envelope = await self._call(user_id, arguments)
+        error = envelope.get("error") or {}
+        if gate == "ask" and secret is not None and error.get("code") == "confirmation_pending":
+            details = error.get("details") or {}
+            state = elicit.seal_state(secret, user_id, str(details["confirmation_id"]), now)
+            return InputRequiredToolResult(elicit.input_required(details, state))
+        return _result(envelope)
+
+
+def _result(envelope: dict[str, Any]) -> ToolResult:
+    text = json.dumps(envelope, ensure_ascii=False)
+    return ToolResult(
+        content=[TextContent(type="text", text=text)],
+        structured_content=envelope,
+        is_error=envelope.get("ok") is not True,
+    )
+
+
+def _principal(_ctx: object) -> str | None:
+    """Binds sealed prompt state to the verified user (BearerGuard's `scope["user"]`)."""
+    token = get_access_token()
+    return token.client_id if token is not None else None
+
+
+def _request_state_security(secret: bytes | None) -> RequestStateSecurity | None:
+    """Prompt state sealed under a key derived from INTERNAL_TOKEN_SECRET, so every replica
+    accepts it. None without the secret: then no prompt (and no state) is ever sent."""
+    if secret is None:
+        return None
+    return RequestStateSecurity(
+        keys=[elicit.request_state_key(secret)],
+        ttl=elicit.STATE_TTL_SECONDS,
+        bind_principal=_principal,
+        audience=SERVER_NAME,
+    )
 
 
 def build_mcp(sessionmaker: Sessionmaker | None = None, now: Clock = _utcnow) -> FastMCP:
@@ -300,9 +364,20 @@ def _build(runtime: _Runtime) -> FastMCP:
         instructions=INSTRUCTIONS,
         version=_app_version(),
         on_duplicate="error",
+        request_state_security=_request_state_security(runtime.elicit_secret),
     )
     for spec in TOOLS:
         server.add_tool(RegistryTool.from_def(spec, runtime))
+    server.add_resource(
+        TextResource(
+            uri=AnyUrl(ORDER_PREVIEW_URI),
+            name="order-preview",
+            title="Order preview",
+            description="The order preview with a Place order button.",
+            mime_type=UI_MIME_TYPE,
+            text=ORDER_PREVIEW_HTML.read_text(encoding="utf-8"),
+        )
+    )
     return server
 
 

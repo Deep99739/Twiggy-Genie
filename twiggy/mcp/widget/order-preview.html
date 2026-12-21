@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twiggy order preview</title>
+<!--
+  MCP Apps view of preview_order's result (ui://twiggy/order-preview.html).
+  Self-contained: no external scripts, styles, fonts or requests. Everything shown comes
+  from the server's preview_order / place_order results and is written with textContent,
+  never parsed as HTML: restaurant and dish names are untrusted text.
+  Talks to the host only through postMessage JSON-RPC (ui/initialize, tool-result
+  notifications, tools/call).
+-->
+<style>
+  :root { color-scheme: light dark; --line: rgba(127, 127, 127, 0.3); }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; padding: 12px; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  ul { list-style: none; padding: 0; margin: 0 0 8px; }
+  li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0;
+       border-bottom: 1px solid var(--line); }
+  .total { display: flex; justify-content: space-between; font-weight: 600; margin: 8px 0; }
+  .meta { opacity: 0.8; margin: 2px 0; }
+  .status { margin-top: 8px; }
+  .error { color: #c0392b; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+           cursor: pointer; margin-top: 8px; margin-right: 8px; }
+  button[disabled] { opacity: 0.5; cursor: default; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="restaurant">Order preview</h1>
+  <ul id="lines"></ul>
+  <div class="total"><span>Total</span><span id="total"></span></div>
+  <p class="meta" id="address"></p>
+  <p class="meta" id="eta"></p>
+  <p class="meta" id="time-left"></p>
+  <button id="place" type="button" hidden>Place order</button>
+  <button id="ack" type="button" hidden></button>
+  <p class="status" id="status" role="status"></p>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  var byId = function (id) { return document.getElementById(id); };
+  var rupees = function (n) { return "₹" + Number(n).toLocaleString("en-IN"); };
+  var setText = function (id, text) { byId(id).textContent = text == null ? "" : String(text); };
+
+  var state = { confirmationId: null, expiresAt: 0, busy: false, placed: false, timer: null };
+
+  // --- JSON-RPC over postMessage --------------------------------------------------------------
+  var nextId = 1;
+  var pending = {};
+
+  function send(message) { window.parent.postMessage(message, "*"); }
+
+  function request(method, params) {
+    var id = nextId++;
+    send({ jsonrpc: "2.0", id: id, method: method, params: params });
+    return new Promise(function (resolve, reject) { pending[id] = { resolve: resolve, reject: reject }; });
+  }
+
+  function notify(method, params) { send({ jsonrpc: "2.0", method: method, params: params || {} }); }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) return;
+    var msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    if (msg.id != null && !msg.method) {
+      var waiter = pending[msg.id];
+      if (!waiter) return;
+      delete pending[msg.id];
+      if (msg.error) waiter.reject(msg.error); else waiter.resolve(msg.result);
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-result") {
+      showPreview(msg.params || {});
+    } else if (msg.id != null && msg.method) {
+      // Any host request we do not handle (teardown, say) is acknowledged.
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  });
+
+  // --- rendering ------------------------------------------------------------------------------
+  function structured(result) {
+    var body = result && result.structuredContent;
+    return body && typeof body === "object" ? body : null;
+  }
+
+  function status(text, isError) {
+    var el = byId("status");
+    el.textContent = text || "";
+    el.className = isError ? "status error" : "status";
+  }
+
+  function showPreview(result) {
+    var body = structured(result);
+    if (!body) { status("No preview to show.", true); return; }
+    if (body.ok !== true) {
+      status((body.error && body.error.message) || "The preview failed.", true);
+      return;
+    }
+    var preview = body.order_preview || {};
+    setText("restaurant", (preview.restaurant && preview.restaurant.name) || "Order preview");
+    var list = byId("lines");
+    while (list.firstChild) list.removeChild(list.firstChild);
+    (preview.lines || []).forEach(function (line) {
+      var item = document.createElement("li");
+      var name = document.createElement("span");
+      var price = document.createElement("span");
+      name.textContent = String(line.quantity) + " × " + String(line.name);
+      price.textContent = rupees(line.line_total);
+      item.appendChild(name);
+      item.appendChild(price);
+      list.appendChild(item);
+    });
+    setText("total", preview.bill ? rupees(preview.bill.total) : "");
+    setText("address", preview.deliver_to ? "Deliver to: " + preview.deliver_to.label : "");
+    setText("eta", preview.eta_minutes != null ? "Arrives in about " + preview.eta_minutes + " min" : "");
+    state.confirmationId = typeof body.confirmation_id === "string" ? body.confirmation_id : null;
+    state.expiresAt = Date.now() + 1000 * Number(body.expires_in_seconds || 0);
+    state.placed = false;
+    byId("ack").hidden = true;
+    byId("place").hidden = !state.confirmationId;
+    status("");
+    tick();
+    if (state.timer) clearInterval(state.timer);
+    state.timer = setInterval(tick, 1000);
+  }
+
+  function tick() {
+    var left = Math.max(0, Math.round((state.expiresAt - Date.now()) / 1000));
+    if (state.placed) { setText("time-left", ""); return; }
+    if (left === 0) {
+      setText("time-left", "This preview has expired. Ask for a new one.");
+      byId("place").disabled = true;
+      byId("ack").disabled = true;
+      return;
+    }
+    var mins = Math.floor(left / 60);
+    var secs = left % 60;
+    setText("time-left", "Valid for " + mins + ":" + (secs < 10 ? "0" : "") + secs);
+    byId("place").disabled = state.busy;
+    byId("ack").disabled = state.busy;
+  }
+
+  // --- placing --------------------------------------------------------------------------------
+  function place(acknowledgedTotal) {
+    if (!state.confirmationId || state.busy || state.placed) return;
+    var args = { confirmation_id: state.confirmationId };
+    if (acknowledgedTotal != null) args.acknowledged_total = acknowledgedTotal;
+    state.busy = true;
+    tick();
+    status("Placing your order…");
+    request("tools/call", { name: "place_order", arguments: args })
+      .then(showPlaced, function (err) {
+        status((err && err.message) || "Could not reach Twiggy. Try again.", true);
+      })
+      .then(function () { state.busy = false; tick(); });
+  }
+
+  function showPlaced(result) {
+    var body = structured(result);
+    if (!body) { status("Unexpected answer from Twiggy.", true); return; }
+    if (body.ok === true && body.order) {
+      state.placed = true;
+      byId("place").hidden = true;
+      byId("ack").hidden = true;
+      status("Order placed (" + body.order.order_id + "). Status: " + body.order.status + ".");
+      return;
+    }
+    var error = body.error || {};
+    status(error.message || "The order was not placed.", true);
+    var total = error.details && error.details.total;
+    if (error.code === "budget_ack_required" && typeof total === "number") {
+      var ack = byId("ack");
+      ack.textContent = "Confirm " + rupees(total);
+      ack.hidden = false;
+      ack.onclick = function () { place(total); };
+    }
+  }
+
+  byId("place").addEventListener("click", function () { place(null); });
+
+  // --- handshake ------------------------------------------------------------------------------
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "twiggy-order-preview", version: "1.0.0" },
+    appCapabilities: {}
+  }).then(function () {
+    notify("ui/notifications/initialized");
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(function () {
+        notify("ui/notifications/size-changed", {
+          width: document.documentElement.scrollWidth,
+          height: document.documentElement.scrollHeight
+        });
+      }).observe(document.body);
+    }
+  }, function () { status("This view needs a host that supports MCP Apps.", true); });
+})();
+</script>
+</body>
+</html>

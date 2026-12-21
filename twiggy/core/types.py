@@ -39,6 +39,8 @@ ErrorCode = Literal[
     "quote_stale",
     "budget_ack_required",
     "budget_ack_mismatch",
+    "confirmation_pending",
+    "user_declined",
     "cancel_not_allowed",
     "rate_limited",
     "internal_error",
