@@ -12,7 +12,7 @@ from pydantic_ai.models.function import FunctionModel
 from twiggy.api.chat import read_mock_header
 from twiggy.api.deps import ApiError
 from twiggy.config import get_settings
-from twiggy.genie.agent import for_model, over_limit_text
+from twiggy.genie.agent import for_model, over_limit_text, place_failure_text
 from twiggy.genie.stream import fold_parts, sse
 
 
@@ -167,3 +167,43 @@ def test_a_malformed_mock_header_is_a_400_with_the_flag(mocks_allowed: None, val
     with pytest.raises(ApiError) as caught:
         read_mock_header({"x-genie-mock": value})
     assert caught.value.status == 400
+
+
+# --- what the user is told when placing fails ------------------------------------------------
+
+PLACE_ORDER_CODES = [
+    "confirmation_invalid",
+    "confirmation_superseded",
+    "confirmation_expired",
+    "quote_stale",
+    "restaurant_closed",
+    "allergen_conflict",
+    "diet_conflict",
+    "budget_ack_mismatch",
+    "cart_limit_exceeded",
+    "rate_limited",
+    "internal_error",
+    "something_new",
+]
+TOOL_WORDS = ("place_order", "preview_order", "acknowledged_total", "confirmation_id", "call ")
+
+
+@pytest.mark.parametrize("code", PLACE_ORDER_CODES)
+def test_a_failed_placement_is_told_in_user_words(code: str):
+    agent_facing = {
+        "code": code,
+        "message": "Call place_order again with acknowledged_total=686 and confirmation_id.",
+        "details": {"reason": "cart_changed"},
+    }
+    text = place_failure_text(agent_facing)
+    assert not any(word in text.lower() for word in TOOL_WORDS), text
+    assert text.endswith("so I haven't ordered anything.") or "haven't ordered" in text
+
+
+def test_failure_copy_names_the_cause():
+    assert "allergies" in place_failure_text({"code": "allergen_conflict"})
+    assert "address" in place_failure_text(
+        {"code": "quote_stale", "details": {"reason": "address_changed"}}
+    )
+    assert "closed" in place_failure_text({"code": "restaurant_closed"})
+    assert place_failure_text({"code": "something_new"}) == place_failure_text({})

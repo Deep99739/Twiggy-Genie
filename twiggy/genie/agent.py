@@ -14,11 +14,16 @@ The turn, in order (see `_Turn.play`):
 1. Load the profile, cart and recent orders over /mcp, and the pending quote and the
    previous turns from the database.
 2. `shown` is the confirmation id of the last preview the previous turn showed.
-3. A typed yes to `shown`, still pending: place it. Placed: say so and stop. Above ₹2,000
-   or the budget for the first time: show the preview again, quoting the exact total, and
-   stop. Refused, or `shown` is no longer pending: say so (`notice`) and let the model show
-   a fresh preview (step 7).
-4. A typed no to `shown`: say nothing was ordered and stop.
+3. A typed yes or no to `shown` that is no longer pending because it was placed (the
+   Confirm button over REST, or a second yes racing the first): show that order and stop.
+   Never "nothing was ordered", and never a fresh preview to say yes to again.
+4. A typed yes to `shown`, still pending: place it. Placed: say so and stop. Above ₹2,000
+   or the budget for the first time: show the preview again, quoting the exact total and
+   the limit the server named, and stop. Refused, or `shown` went stale, expired or was
+   superseded: say so in plain words (`notice`) and let the model show a fresh preview
+   (step 7).
+   A typed no to `shown`: say nothing was ordered and ask what to change; that question
+   counts as asked, so the next turn acts.
 5. Read the intent. Allergies the user states are added to the profile first (never
    removed), with a notice.
 6. Ask or act (`decide`). Asking is one question, and stops the turn.
@@ -69,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from twiggy.config import get_settings
 from twiggy.core.constants import REASK_THRESHOLD_INR
 from twiggy.core.policy import normalize_allergens
-from twiggy.core.quotes import PendingQuote, get_pending_quote
+from twiggy.core.quotes import PendingQuote, get_pending_quote, get_quote_outcome
 from twiggy.core.tokens import new_id
 from twiggy.core.types import Ctx
 from twiggy.core.users import get_profile, update_profile
@@ -98,6 +103,11 @@ HISTORY_TURNS = 20
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
 ORDER_PLACED = "Order placed. I'll keep you posted here."
+ALREADY_PLACED = "That order is already placed. I'll keep you posted here."
+ALREADY_PLACED_ON_NO = (
+    "That order is already placed. You can still cancel it from your orders until it "
+    "leaves the restaurant."
+)
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
 STALE_NOTICE = (
@@ -105,6 +115,25 @@ STALE_NOTICE = (
     "so I haven't ordered anything."
 )
 GENERIC_ERROR = "Something went wrong on our side. Try again."
+NOT_PLACED = "so I haven't ordered anything."
+# What the user is told when place_order refuses. The tool's own message is written for
+# an agent ("call place_order again with ..."), so it never reaches the user.
+PLACE_FAILURES = {
+    "confirmation_invalid": STALE_NOTICE,
+    "confirmation_superseded": STALE_NOTICE,
+    "confirmation_expired": STALE_NOTICE,
+    "quote_stale": STALE_NOTICE,
+    "restaurant_closed": f"The restaurant has just closed, {NOT_PLACED}",
+    "allergen_conflict": (
+        f"Something in your cart no longer fits your diet or allergies, {NOT_PLACED}"
+    ),
+    "diet_conflict": f"Something in your cart no longer fits your diet or allergies, {NOT_PLACED}",
+    "budget_ack_mismatch": f"The total changed after you confirmed it, {NOT_PLACED}",
+    "cart_limit_exceeded": f"The total is above the order limit, {NOT_PLACED}",
+    "rate_limited": f"Too many requests just now, {NOT_PLACED} Try again in a moment.",
+}
+ADDRESS_CHANGED = f"The delivery address changed after the preview, {NOT_PLACED}"
+PLACE_FAILED = f"I couldn't place that order, {NOT_PLACED}"
 TURN_LIMIT_NOTICE = (
     "I stopped there: that needed more steps than one reply allows. Tell me how to carry on."
 )
@@ -160,6 +189,15 @@ def over_limit_text(total: int, reasons: Sequence[str], budget: int | None) -> s
         limit = _rupees(REASK_THRESHOLD_INR)
     amount = _rupees(total)
     return f"That comes to {amount}, which is above {limit}. Shall I place it for {amount}?"
+
+
+def place_failure_text(error: dict[str, Any]) -> str:
+    """User copy for a place_order refusal: known codes by name, anything else generic."""
+    details = error.get("details")
+    reason = details.get("reason") if isinstance(details, dict) else None
+    if error.get("code") == "quote_stale" and reason == "address_changed":
+        return ADDRESS_CHANGED
+    return PLACE_FAILURES.get(str(error.get("code")), PLACE_FAILED)
 
 
 def _join(names: Sequence[str]) -> str:
@@ -348,9 +386,19 @@ class _Turn:
         reply = classify_reply(self.message)
         hint: str | None = None
 
-        if prev.shown is not None and reply == "yes":
+        if prev.shown is not None and reply in {"yes", "no"}:
             pending = snap.pending
-            if pending is not None and pending.confirmation_id == prev.shown:
+            live = pending is not None and pending.confirmation_id == prev.shown
+            if not live and (order_id := await self._placed_order(prev.shown)) is not None:
+                async for event in self._show_placed(tw, order_id, reply):
+                    yield event
+                return
+            if reply == "no":
+                # A question: stored as a chip-less clarify so the next turn acts.
+                yield ev.clarify(NOT_ORDERED, [])
+                yield ev.text(NOT_ORDERED)
+                return
+            if pending is not None and live:
                 finished = False
                 async for event in self._place(tw, snap, pending, prev):
                     finished = finished or event["type"] in {"order", "preview"}
@@ -361,9 +409,6 @@ class _Turn:
                 yield ev.notice("preview_stale", STALE_NOTICE)
             hint = STALE_HINT
             snap = await self._snapshot(tw)  # the model sees the cart as it is now
-        elif prev.shown is not None and reply == "no":
-            yield ev.text(NOT_ORDERED)
-            return
         else:
             intent_model = self.intent_model or resolve_model(get_settings().GENIE_INTENT_MODEL)
             self.model_name = intent_model.model_name
@@ -400,6 +445,27 @@ class _Turn:
         async for event in self._run_model(tw, snap, hint):
             yield event
 
+    async def _placed_order(self, confirmation_id: str) -> str | None:
+        """The order the shown quote placed, if it was placed (read only)."""
+        async with self.maker() as session:
+            ctx = Ctx(session=session, user_id=self.user_id, now=self.now)
+            outcome = await get_quote_outcome(ctx, confirmation_id)
+        if outcome is None or outcome.status != "consumed":
+            return None
+        return outcome.order_id
+
+    async def _show_placed(
+        self, tw: TwiggyConnection, order_id: str, reply: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """The order the shown preview already placed, as the server reports it now."""
+        result = await tw.call("track_order", order_id=order_id)
+        if result.get("ok") is True:
+            yield ev.order(result["order"])
+        else:
+            code = (result.get("error") or {}).get("code")
+            logger.warning("could not read back a placed order for the chat (%s)", code)
+        yield ev.text(ALREADY_PLACED if reply == "yes" else ALREADY_PLACED_ON_NO)
+
     async def _place(
         self, tw: TwiggyConnection, snap: _Snapshot, pending: PendingQuote, prev: _Previous
     ) -> AsyncIterator[dict[str, Any]]:
@@ -416,21 +482,23 @@ class _Turn:
 
         if result.get("ok") is True:
             yield ev.order(result["order"])
-            yield ev.text(ORDER_PLACED)
+            yield ev.text(ALREADY_PLACED if result.get("already_placed") else ORDER_PLACED)
             return
         error = result.get("error") or {}
         if error.get("code") == "budget_ack_required" and prev.preview is not None:
             details = error.get("details") or {}
             total = details.get("total")
             total = total if isinstance(total, int) else pending.total
+            # The server's reasons, not the quote's: a budget lowered since the preview adds
+            # one at placement.
+            reasons = details.get("reasons")
+            if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)):
+                reasons = pending.ack_reasons
             budget = snap.profile.get("budget")
             yield ev.preview("confirm_again", prev.preview)
-            yield ev.text(over_limit_text(total, pending.ack_reasons, budget))
+            yield ev.text(over_limit_text(total, reasons, budget))
             return
-        yield ev.notice(
-            str(error.get("code") or "order_failed"),
-            str(error.get("message") or "I couldn't place that order."),
-        )
+        yield ev.notice(str(error.get("code") or "order_failed"), place_failure_text(error))
 
     async def _add_allergens(self, declared: list[str]) -> tuple[list[str], dict[str, Any] | None]:
         """Add the stated allergens the profile lacks; never remove one.

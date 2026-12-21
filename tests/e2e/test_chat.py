@@ -483,6 +483,115 @@ async def test_a_blocked_dish_is_a_result_the_model_explains(chat: Chat, token: 
     assert {e["result"]["error"]["code"] for e in ends} == {"allergen_conflict"}
 
 
+# --- a shown preview that was placed elsewhere (fix round 1) -----------------------------------
+
+ALREADY_PLACED = "That order is already placed. I'll keep you posted here."
+
+
+async def test_yes_after_confirming_over_rest_shows_the_placed_order(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    """Click Confirm (REST), then type yes: the chat shows that order. It must not say
+    nothing was ordered, nor ask the model for a fresh preview (a second order waiting
+    to happen)."""
+    shown = await previewed(chat, token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    r = await rest(token, "POST", "/api/v1/orders", json={"confirmation_id": confirmation_id})
+    assert r.status_code == 200, r.text
+    order_id = r.json()["order"]["order_id"]
+
+    t = await chat(token, "yes")
+    assert t.of("notice") == [] and t.of("preview") == []
+    assert [o["order"]["order_id"] for o in t.of("order")] == [order_id]
+    assert t.text == ALREADY_PLACED
+    assert t.model_calls == 0 and "place_order" not in t.tool_calls
+    assert [o["order_id"] for o in await orders(token)] == [order_id]
+
+
+async def test_no_after_confirming_over_rest_does_not_deny_the_order(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    shown = await previewed(chat, token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    r = await rest(token, "POST", "/api/v1/orders", json={"confirmation_id": confirmation_id})
+    assert r.status_code == 200, r.text
+    t = await chat(token, "no")
+    assert "haven't ordered" not in t.text
+    assert len(t.of("order")) == 1 and t.model_calls == 0
+    assert len(await orders(token)) == 1
+
+
+async def test_a_superseded_preview_still_gets_the_stale_notice(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    await previewed(chat, token)
+    assert (await rest(token, "POST", "/api/v1/orders/preview", json={})).is_success
+    t = await chat(
+        token,
+        "yes",
+        {
+            "intent": ORDER,
+            "steps": [{"tool_calls": [{"name": "preview_order", "args": {}}]}, {"text": "Here."}],
+        },
+    )
+    assert [n["code"] for n in t.of("notice")] == ["preview_stale"]
+    assert t.of("order") == [] and await orders(token) == []
+
+
+async def test_a_budget_lowered_after_the_preview_is_named(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    """The server adds the budget reason at placement; the re-ask must name the budget,
+    not ₹2,000 (the quote itself was under every limit when it was shown)."""
+    await previewed(chat, token, quantity=2)  # ₹686, no budget yet
+    r = await rest(token, "PATCH", "/api/v1/profile", json={"budget": 500})
+    assert r.status_code == 200, r.text
+    first = await chat(token, "yes")
+    assert [p["stage"] for p in first.of("preview")] == ["confirm_again"]
+    total = first.of("preview")[0]["preview"]["order_preview"]["bill"]["total"]
+    assert first.text == (
+        f"That comes to ₹{total:,}, which is above your ₹500 budget. "
+        f"Shall I place it for ₹{total:,}?"
+    )
+    assert await orders(token) == []
+    assert len((await chat(token, "yes")).of("order")) == 1
+    assert len(await orders(token)) == 1
+
+
+async def test_after_no_the_next_turn_does_not_ask_again(chat: Chat, token: str):
+    """ "What would you like to change?" is a question: the next turn acts, never asks."""
+    await previewed(chat, token)
+    no = await chat(token, "no")
+    assert no.text == "Okay, I haven't ordered anything. What would you like to change?"
+    assert [c["chips"] for c in no.of("clarify")] == [[]]
+    vague = {"intent": {**ORDER, "has_target": False}, "steps": [{"text": "Try the idli?"}]}
+    t = await chat(token, "something nice", mock=vague)
+    assert t.of("clarify") == [] and t.text == "Try the idli?"
+
+
+async def test_a_refused_placement_is_explained_in_plain_words(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    """The notice is copy for the user, never the tool's instructions to an agent."""
+    steps = [
+        {"tool_calls": [{"name": "add_to_cart", "args": {"dish_id": "D0003"}}]},  # gluten
+        {"tool_calls": [{"name": "preview_order", "args": {}}]},
+        {"text": "Rava upma it is."},
+    ]
+    await chat(token, "rava upma", {"intent": ORDER, "steps": steps})
+    r = await rest(token, "PATCH", "/api/v1/profile", json={"allergens": ["peanut", "gluten"]})
+    assert r.status_code == 200, r.text
+    t = await chat(token, "yes", {"intent": ORDER, "steps": [{"text": "It has gluten now."}]})
+    (notice,) = t.of("notice")
+    assert notice == {
+        "type": "notice",
+        "code": "allergen_conflict",
+        "content": "Something in your cart no longer fits your diet or allergies, "
+        "so I haven't ordered anything.",
+    }
+    assert await orders(token) == []
+
+
 # --- concurrency ------------------------------------------------------------------------------
 
 
@@ -516,6 +625,9 @@ async def test_two_yeses_at_once_place_one_order(chat: Chat, token: str, orders:
     # replays it for the other (already_placed), never a second order.
     results = [e["result"] for t in (first, second) for e in t.of("tool_end")]
     assert [r["already_placed"] for r in results if r["ok"]].count(False) == 1
+    # Neither turn says nothing was ordered; each shows the one order.
+    assert first.of("notice") == [] and second.of("notice") == []
+    assert len(first.of("order")) == 1 and len(second.of("order")) == 1
     placed = first.of("order") + second.of("order")
     assert placed and {o["order"]["order_id"] for o in placed} == {
         (await orders(token))[0]["order_id"]

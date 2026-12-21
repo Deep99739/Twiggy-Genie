@@ -6,7 +6,11 @@ blank line, and carries a `type`:
     text        delta                              a piece of the reply
     tool_start  id, name, input                    a tool call begins
     tool_end    id, name, ok, result, ms           it ended; `result` is the tool's envelope
-    clarify     question, chips                    Genie asks one question (and stops)
+    clarify     question, chips                    Genie asked one question (and stops); the
+                                                   question also comes as `text`, so show
+                                                   the chips from here, not the question.
+                                                   No chips: the server's own question
+                                                   ("What would you like to change?").
     preview     stage, preview                     a priced cart to confirm; stage "confirm"
                                                    or "confirm_again" (above ₹2,000 or budget)
     order       order                              the order the server just placed
