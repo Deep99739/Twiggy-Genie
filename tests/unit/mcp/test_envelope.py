@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 from twiggy.core.cart import CartResult
 from twiggy.core.errors import DomainError
 from twiggy.core.types import Bill, CartLineView, CartRestaurantRef, CartView, Message
-from twiggy.mcp.envelope import Envelope, ErrorBody, dump, fail, ok
+from twiggy.mcp.envelope import Envelope, ErrorBody, dump, fail, fail_internal, ok
 
 CART = CartView(
     cart_id="C1",
@@ -256,3 +256,22 @@ def test_error_body_shape():
         "message": "Missing",
         "severity": "recoverable",
     }
+
+
+def test_fail_with_an_unknown_domain_code_is_internal_error_not_a_crash():
+    err = DomainError("made_up_code", "whatever")  # type: ignore[arg-type]
+    out = dump(fail(CartEnvelope, err))
+    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+
+
+def test_fail_with_unserialisable_details_is_internal_error_not_a_crash():
+    err = DomainError("not_found", "Missing", details={"x": object()})
+    out = dump(fail(CartEnvelope, err))
+    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+
+
+def test_fail_internal_never_maps_a_validation_error_to_invalid_input():
+    err = _validation_error({"lines": "nope"})
+    out = dump(fail_internal(CartEnvelope, err))
+    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    _assert_matches_schema(CartEnvelope, out)

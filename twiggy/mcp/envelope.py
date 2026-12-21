@@ -54,8 +54,18 @@ def ok[E: Envelope](model: type[E], result: BaseModel) -> E:
 
 
 def fail[E: Envelope](model: type[E], err: Exception) -> E:
-    """Turn any exception into a failure envelope without leaking internals."""
+    """Turn any exception into a failure envelope without leaking internals. Never raises."""
     return model(ok=False, error=_error_body(err), messages=[])
+
+
+def fail_internal[E: Envelope](model: type[E], err: BaseException) -> E:
+    """An `internal_error` envelope for `err`, whatever its type, logged with its traceback.
+
+    For failures that are the server's fault even when they look like something else, such
+    as a `ValidationError` raised while building a view model: that is not bad input.
+    """
+    logger.error("unexpected error in tool call", exc_info=err)
+    return model(ok=False, error=_internal(), messages=[])
 
 
 def dump(env: Envelope) -> dict[str, Any]:
@@ -73,11 +83,22 @@ def dump(env: Envelope) -> dict[str, Any]:
     return out
 
 
+def _internal() -> ErrorBody:
+    return ErrorBody(code="internal_error", message=INTERNAL_ERROR_MESSAGE, severity="recoverable")
+
+
 def _error_body(err: Exception) -> ErrorBody:
     if isinstance(err, DomainError):
-        return ErrorBody(
-            code=err.code, message=err.message, severity=err.severity, details=err.details
-        )
+        try:
+            body = ErrorBody(
+                code=err.code, message=err.message, severity=err.severity, details=err.details
+            )
+            body.model_dump(mode="json")  # details must serialise, or dump() would raise later
+        except Exception as bad:
+            # An unknown code or unserialisable details is a server bug, not the caller's.
+            logger.error("malformed DomainError %r", err.code, exc_info=bad)
+            return _internal()
+        return body
     if isinstance(err, ValidationError):
         # Only the path and pydantic's message: input values may be huge or sensitive.
         errors = [
@@ -91,4 +112,4 @@ def _error_body(err: Exception) -> ErrorBody:
             details={"errors": errors},
         )
     logger.error("unexpected error in tool call", exc_info=err)
-    return ErrorBody(code="internal_error", message=INTERNAL_ERROR_MESSAGE, severity="recoverable")
+    return _internal()
