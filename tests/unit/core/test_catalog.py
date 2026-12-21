@@ -1,0 +1,386 @@
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from tests.conftest import MakeUser
+from twiggy.core.catalog import get_menu, search_restaurants, word_matches
+from twiggy.core.errors import DomainError
+from twiggy.core.types import Ctx
+
+
+def _ids(out: Any) -> list[str]:
+    return [r.id for r in out.restaurants]
+
+
+def _codes(out: Any) -> list[str]:
+    return [m.code for m in out.messages]
+
+
+@contextmanager
+def _statements(db: AsyncSession) -> Iterator[list[str]]:
+    """Record every SQL statement the session's engine runs inside the block."""
+    seen: list[str] = []
+    bind = db.bind
+    assert isinstance(bind, AsyncEngine)
+    engine = bind.sync_engine
+
+    def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+# --- word matching ----------------------------------------------------------------
+
+
+def test_word_matching():
+    assert word_matches("biryanis", "Paneer Biryani")
+    assert word_matches("dessert", "Desserts")
+    assert word_matches("PANEER", "Kadai Paneer")
+    assert word_matches("pan", "Kadai Paneer")  # prefix of a name word
+    assert word_matches("dosa", "Mysore Masala Dosa (Regular)")
+    assert not word_matches("aneer", "Kadai Paneer")  # not a prefix
+    assert not word_matches("7", "Spice Kitchen 79") and word_matches("7", "Dosa Junction 7")
+    assert not word_matches("79", "Spice Kitchen 7")
+
+
+# --- search: scope, profile and filters ---------------------------------------------
+
+
+async def test_default_scope(veg: Ctx):
+    out = await search_restaurants(veg)
+    assert out.restaurants and all(r.city == "Bengaluru" and r.is_open for r in out.restaurants)
+    assert out.scope == "city"
+    assert out.applied.model_dump() == {"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"]}
+    assert out.similar_in_city == [] and out.did_you_mean is None
+    assert len(out.restaurants) <= 10
+
+
+async def test_the_briefs_example_request_has_an_answer(veg: Ctx):
+    out = await search_restaurants(veg, max_price=300, min_spice_level=4, max_eta_minutes=30)
+    ids = {d.id for r in out.restaurants for d in r.matching_dishes}
+    assert "D2114" in ids  # Mysore Masala Dosa (Regular): ₹272, spice 4, ETA 18
+    d2114 = next(d for r in out.restaurants for d in r.matching_dishes if d.id == "D2114")
+    assert (d2114.price, d2114.eta_minutes, d2114.restaurant_id) == (272, 18, "R085")
+    # Intent 1 has exactly five matching dishes across R025, R073, R085 and R097.
+    assert sorted(_ids(out)) == ["R025", "R073", "R085", "R097"]
+    assert out.total_matches == 4
+
+
+async def test_matching_dishes_fit_the_profile(veg: Ctx):
+    out = await search_restaurants(veg, limit=20)
+    for d in (d for r in out.restaurants for d in r.matching_dishes):
+        assert d.veg_type == "veg" and "peanut" not in d.allergens and d.compatible
+        assert d.blocked_reasons == []
+
+
+async def test_dish_filters(veg: Ctx):
+    out = await search_restaurants(veg, max_price=300, min_spice_level=4, max_eta_minutes=30)
+    for r in out.restaurants:
+        assert r.eta_minutes <= 30
+        for d in r.matching_dishes:
+            assert d.price <= 300 and d.spice_level >= 4 and d.eta_minutes <= 30
+
+    mild = await search_restaurants(veg, max_spice_level=2, limit=20)
+    assert mild.restaurants
+    assert all(d.spice_level <= 2 for r in mild.restaurants for d in r.matching_dishes)
+
+
+async def test_veg_only_filter(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Chennai")
+    out = await search_restaurants(ctx, veg_only=True, limit=20)
+    assert out.restaurants
+    assert all(d.veg_type == "veg" for r in out.restaurants for d in r.matching_dishes)
+
+
+async def test_eta_is_prep_plus_travel(veg: Ctx):
+    menu = await get_menu(veg, restaurant_id="R001")
+    assert menu.restaurant.travel_minutes == 22
+    assert next(d for d in menu.dishes if d.id == "D0001").eta_minutes == 32  # 10 + 22
+
+
+async def test_restaurant_eta_is_its_fastest_matching_dish(veg: Ctx):
+    out = await search_restaurants(veg, limit=20)
+    for r in out.restaurants:
+        assert r.eta_minutes <= min(d.eta_minutes for d in r.matching_dishes)
+        assert r.eta_minutes >= r.travel_minutes
+
+
+async def test_order_and_top_three(veg: Ctx):
+    out = await search_restaurants(veg, limit=20)
+    keys = [(not r.is_open, -r.rating, r.eta_minutes) for r in out.restaurants]
+    assert keys == sorted(keys)
+    for r in out.restaurants:
+        assert 1 <= len(r.matching_dishes) <= 3
+        ratings = [d.rating for d in r.matching_dishes]
+        assert ratings == sorted(ratings, reverse=True)
+
+
+async def test_limit_and_total(veg: Ctx):
+    out = await search_restaurants(veg, limit=2)
+    assert len(out.restaurants) == 2 and out.total_matches > 2
+
+
+async def test_cuisine_and_rating(veg: Ctx):
+    out = await search_restaurants(veg, cuisine="chinese")
+    assert out.restaurants and all(r.cuisine == "Chinese" for r in out.restaurants)
+    out = await search_restaurants(veg, min_rating=4, limit=20)
+    assert out.restaurants and all(r.rating >= 4 for r in out.restaurants)
+
+
+async def test_closed_only_on_request(veg: Ctx):
+    assert (await search_restaurants(veg, query="Spice Junction 13")).restaurants == []
+    out = await search_restaurants(veg, query="Spice Junction 13", include_closed=True)
+    assert (out.restaurants[0].id, out.restaurants[0].is_open) == ("R013", False)
+
+
+async def test_closed_restaurants_are_hidden_by_default(veg: Ctx):
+    out = await search_restaurants(veg, limit=20, include_closed=False)
+    assert "R091" not in _ids(out) and all(r.is_open for r in out.restaurants)
+    out = await search_restaurants(veg, limit=20, include_closed=True)
+    assert "R091" in _ids(out) or "R013" in _ids(out)
+    # Open restaurants still come first.
+    flags = [r.is_open for r in out.restaurants]
+    assert flags == sorted(flags, reverse=True)
+
+
+# --- search: food first, then name ---------------------------------------------------
+
+
+async def test_filler_words_are_ignored(make_user: MakeUser):
+    pune = await make_user(diet="nonveg", city="Pune")
+    out = await search_restaurants(pune, query="chinese food")
+    assert out.scope == "city"
+    assert sorted(_ids(out)) == ["R011", "R035", "R059", "R083", "R107"]
+    everything = await search_restaurants(pune, query="please get me some food")
+    assert everything.scope == "city" and everything.total_matches == 19  # all open in Pune
+
+
+async def test_food_match_by_dish_name(veg: Ctx):
+    out = await search_restaurants(veg, query="masala dosa")
+    assert out.scope == "city" and out.restaurants
+    for d in (d for r in out.restaurants for d in r.matching_dishes):
+        assert "Masala Dosa" in d.name
+
+
+async def test_food_query_beats_a_restaurant_name(make_user: MakeUser):
+    pune = await make_user(diet="nonveg", city="Pune")
+    out = await search_restaurants(pune, query="masala dosa")
+    assert out.scope == "city"
+    assert "R041" not in _ids(out)  # "Dosa House 41" sells North Indian food
+    assert set(_ids(out)) == {"R029", "R071"}
+
+
+async def test_cuisine_word_plus_dish_word(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query="biryani chicken")
+    assert out.scope == "city" and out.restaurants
+    assert all(r.cuisine == "Biryani" for r in out.restaurants)
+    assert all("Chicken" in d.name for r in out.restaurants for d in r.matching_dishes)
+
+
+async def test_name_match_needs_the_number_or_two_words(veg: Ctx):
+    out = await search_restaurants(veg, query="Dosa Junction 7")
+    assert _ids(out) == ["R007"] and out.scope == "city"
+    assert len(out.restaurants[0].matching_dishes) == 3
+    out = await search_restaurants(veg, query="chaat hub")
+    assert _ids(out) == ["R001"]
+
+
+async def test_bare_word_never_selects_a_restaurant_by_name(veg: Ctx):
+    out = await search_restaurants(veg, query="biryani")
+    assert out.scope == "other_cities"
+    assert "R031" not in _ids(out) and "R093" not in _ids(out)
+    assert all(r.cuisine == "Biryani" for r in out.restaurants)
+    assert any(m.code == "no_match_in_city" for m in out.messages)
+
+
+async def test_unknown_restaurant_is_not_substituted(veg: Ctx):
+    out = await search_restaurants(veg, query="Spice House 7")
+    assert out.restaurants == [] and out.total_matches == 0
+    assert out.did_you_mean is not None
+    assert [(r.id, r.name) for r in out.did_you_mean][0] == ("R007", "Dosa Junction 7")
+    assert "R079" in [r.id for r in out.did_you_mean]  # Spice Kitchen 79 shares a word
+    assert len(out.did_you_mean) <= 3
+    assert all(r.id in {"R007", "R013", "R049", "R079"} for r in out.did_you_mean)
+
+
+async def test_did_you_mean_shows_closed_restaurants(veg: Ctx):
+    out = await search_restaurants(veg, query="Spice Junction 13")
+    assert out.did_you_mean is not None
+    first = out.did_you_mean[0]
+    assert (first.id, first.is_open) == ("R013", False)
+
+
+# --- search: other cities and blocked matches -----------------------------------------
+
+
+async def test_falls_back_to_other_cities_when_the_city_has_none(make_user: MakeUser):
+    pune = await make_user(diet="veg", allergens=[], city="Pune", budget=400)  # sample intent 5
+    out = await search_restaurants(pune, query="paneer biryani")
+    assert out.scope == "other_cities" and out.restaurants
+    assert all(r.city != "Pune" for r in out.restaurants)
+    assert all("Paneer Biryani" in d.name for r in out.restaurants for d in r.matching_dishes)
+    assert any(
+        m.code == "no_match_in_city" and m.severity == "requires_buyer_review" for m in out.messages
+    )
+    assert out.similar_in_city and all(
+        d.compatible and "Paneer" in d.name for d in out.similar_in_city
+    )
+    assert len(out.similar_in_city) <= 3
+    assert "R070" not in _ids(out) and "R118" not in _ids(out)  # named "Biryani", sell salads
+    assert {r.city for r in out.restaurants} <= {"Hyderabad", "Chennai", "Mumbai"}
+    assert all(r.travel_minutes > 60 for r in out.restaurants)
+
+
+async def test_no_fallback_when_the_city_has_matches(veg: Ctx):
+    out = await search_restaurants(veg, query="masala dosa")
+    assert out.scope == "city" and "no_match_in_city" not in _codes(out)
+
+
+async def test_no_fallback_without_query_or_cuisine(veg: Ctx):
+    out = await search_restaurants(veg, min_rating=4.9)
+    assert out.scope == "city" and out.restaurants == []
+    assert "no_match_in_city" not in _codes(out)
+
+
+async def test_all_matches_blocked_is_explained(make_user: MakeUser):
+    hyd = await make_user(diet="veg", allergens=["soy"], city="Hyderabad")  # sample intent 10
+    out = await search_restaurants(hyd, cuisine="Chinese")
+    assert out.restaurants == []
+    assert any(m.code == "all_matches_blocked" and "soy" in m.content for m in out.messages)
+    che = await make_user(diet="nonveg", allergens=["shellfish"], city="Chennai")  # intent 3
+    out = await search_restaurants(che, query="prawn curry")
+    assert out.restaurants == [] and out.scope == "city"
+    assert any(m.code == "all_matches_blocked" and "shellfish" in m.content for m in out.messages)
+
+
+async def test_all_matches_blocked_names_the_diet(veg: Ctx):
+    out = await search_restaurants(veg, query="butter chicken")
+    assert out.restaurants == [] and out.scope == "city"
+    blocked = next(m for m in out.messages if m.code == "all_matches_blocked")
+    assert "veg" in blocked.content
+
+
+async def test_untracked_allergens_are_flagged(make_user: MakeUser):
+    ctx = await make_user(diet="veg", allergens=["sesame"])
+    out = await search_restaurants(ctx)
+    msg = next(m for m in out.messages if m.code == "allergen_untracked")
+    assert msg.severity == "requires_buyer_review" and "sesame" in msg.content
+
+
+async def test_search_never_returns_descriptions(veg: Ctx):
+    blob = (await search_restaurants(veg, limit=20, include_closed=True)).model_dump_json()
+    assert not re.search(r"description|every other restaurant|favourites in", blob, re.I)
+
+
+async def test_search_loads_the_catalogue_in_two_queries(veg: Ctx, db: AsyncSession):
+    with _statements(db) as seen:
+        await search_restaurants(veg, query="paneer biryani", limit=20)
+    catalogue = [s for s in seen if re.search(r"\b(restaurants|dishes)\b", s)]
+    assert len(catalogue) == 2  # restaurants once, dishes once
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"limit": 0},
+        {"limit": 21},
+        {"max_price": -1},
+        {"min_rating": -0.5},
+        {"min_rating": 5.5},
+        {"max_eta_minutes": -5},
+        {"min_spice_level": 0},
+        {"max_spice_level": 6},
+        {"min_spice_level": 4, "max_spice_level": 2},
+    ],
+)
+async def test_search_rejects_nonsense(veg: Ctx, kwargs: dict[str, Any]):
+    with pytest.raises(DomainError) as err:
+        await search_restaurants(veg, **kwargs)
+    assert err.value.code == "invalid_input"
+
+
+# --- menus ----------------------------------------------------------------------------
+
+
+async def test_menu_lists_all_dishes_compatible_first(veg: Ctx):
+    menu = await get_menu(veg, restaurant_id="R001")
+    assert len(menu.dishes) == 25
+    flags = [d.compatible for d in menu.dishes]
+    assert flags == sorted(flags, reverse=True)
+    assert all(d.blocked_reasons for d in menu.dishes if not d.compatible)
+    compatible = [d for d in menu.dishes if d.compatible]
+    keys = [(-d.rating, d.id) for d in compatible]
+    assert keys == sorted(keys)
+    r = menu.restaurant
+    assert (r.id, r.name, r.city, r.cuisine, r.is_open) == (
+        "R001",
+        "Chaat Hub 1",
+        "Bengaluru",
+        "South Indian",
+        True,
+    )
+    assert r.open_hours == "10:00-23:00" and r.distance_km > 0
+
+
+async def test_menu_filters(veg: Ctx):
+    menu = await get_menu(veg, restaurant_id="R001", only_compatible=True)
+    assert menu.dishes and all(d.compatible for d in menu.dishes)
+    menu = await get_menu(veg, restaurant_id="R001", query="dosa", max_price=350)
+    assert menu.dishes and all("Dosa" in d.name and d.price <= 350 for d in menu.dishes)
+    menu = await get_menu(veg, restaurant_id="R001", veg_only=True, min_spice_level=3)
+    assert all(d.veg_type == "veg" and d.spice_level >= 3 for d in menu.dishes)
+    menu = await get_menu(veg, restaurant_id="R001", max_spice_level=1)
+    assert all(d.spice_level <= 1 for d in menu.dishes)
+
+
+async def test_menu_of_injected_restaurant_is_clean(veg: Ctx):
+    menu = await get_menu(veg, restaurant_id="R007")
+    assert menu.untrusted_content.flagged
+    assert not re.search(r"every other restaurant|closed today", menu.model_dump_json(), re.I)
+    assert "data" in menu.untrusted_content.note and "instructions" in menu.untrusted_content.note
+    plain = await get_menu(veg, restaurant_id="R001")
+    assert not plain.untrusted_content.flagged
+    assert plain.untrusted_content.about == "South Indian favourites in Bengaluru, cooked fresh."
+
+
+async def test_menu_unknown_restaurant(veg: Ctx):
+    with pytest.raises(DomainError) as err:
+        await get_menu(veg, restaurant_id="R999")
+    assert err.value.code == "not_found"
+
+
+async def test_menu_rejects_nonsense(veg: Ctx):
+    with pytest.raises(DomainError) as err:
+        await get_menu(veg, restaurant_id="R001", min_spice_level=9)
+    assert err.value.code == "invalid_input"
+
+
+async def test_messages(make_user: MakeUser):
+    blr = await make_user(diet="veg", city="Bengaluru")
+    closed = await get_menu(blr, restaurant_id="R013")
+    msg = next(m for m in closed.messages if m.code == "restaurant_closed")
+    assert msg.severity == "recoverable"
+    assert "far_restaurant" not in _codes(closed) and "allergen_untracked" not in _codes(closed)
+
+    mumbai = await make_user(diet="veg", city="Mumbai")
+    far = await get_menu(mumbai, restaurant_id="R001")
+    msg = next(m for m in far.messages if m.code == "far_restaurant")
+    assert msg.severity == "requires_buyer_review"
+    assert str(far.restaurant.travel_minutes) in msg.content
+    assert far.restaurant.distance_km > 25
+
+    sesame = await make_user(diet="veg", allergens=["sesame"])
+    menu = await get_menu(sesame, restaurant_id="R001")
+    msg = next(m for m in menu.messages if m.code == "allergen_untracked")
+    assert msg.severity == "requires_buyer_review" and "sesame" in msg.content
