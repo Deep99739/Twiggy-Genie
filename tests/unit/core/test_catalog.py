@@ -668,3 +668,51 @@ async def test_unknown_allergy_in_the_query_is_flagged(make_user: MakeUser):
         m.code == "filter_not_applied" and "allergic to sesame" in m.content for m in out.messages
     )
     assert out.restaurants and "query_filters_applied" not in _codes(out)
+
+
+# --- search: allergen lists need explicit joiners ---------------------------------------
+
+
+async def test_negated_allergen_does_not_swallow_the_next_food_word(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query="no egg paneer biryani", limit=20)
+    assert out.restaurants
+    assert all("Paneer Biryani" in d.name for d in _all_dishes(out))
+    assert all("egg" not in d.allergens for d in _all_dishes(out))
+    applied = _applied(out)
+    assert "egg" in applied and "dairy" not in applied
+
+
+async def test_negated_allergen_then_seafood_dish(make_user: MakeUser):
+    mumbai = await make_user(diet="nonveg", city="Mumbai")
+    out = await search_restaurants(mumbai, query="no egg prawn curry", limit=20)
+    assert out.restaurants and "all_matches_blocked" not in _codes(out)
+    assert all("Prawn Curry" in d.name and "egg" not in d.allergens for d in _all_dishes(out))
+    assert "shellfish" not in _applied(out)
+
+
+@pytest.mark.parametrize("query", ["without egg, chicken", "no egg or chicken"])
+async def test_negation_covers_a_listed_food_word(make_user: MakeUser, query: str):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query=query, limit=20)
+    baseline = await search_restaurants(ctx, query="no egg", limit=20)
+    assert out.restaurants and _ids(out) == _ids(baseline)  # not narrowed to chicken
+    msg = next(m for m in out.messages if m.code == "filter_not_applied")
+    assert msg.severity == "requires_buyer_review" and "chicken" in msg.content
+    assert all("egg" not in d.allergens for d in _all_dishes(out))
+
+
+async def test_less_spicy_is_not_an_allergen_filter(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query="paneer less spicy", limit=20)
+    assert out.restaurants and "query_filters_applied" not in _codes(out)
+    assert all("Paneer" in d.name for d in _all_dishes(out))
+    assert any("dairy" in d.allergens for d in _all_dishes(out))
+
+
+async def test_filler_between_negation_and_allergen(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query="without any nuts", limit=20)
+    assert out.restaurants and "filter_not_applied" not in _codes(out)
+    assert all(not {"peanut", "tree_nut"} & set(d.allergens) for d in _all_dishes(out))
+    assert "peanut" in _applied(out)

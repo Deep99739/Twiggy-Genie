@@ -162,8 +162,11 @@ class QueryDiet:
 
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 _NEGATIONS = frozenset({"no", "without", "not"})
-_LIST_JOINERS = frozenset({"and", "or"})  # commas, "&" and "/" are already word breaks
+_LIST_JOINERS = frozenset({",", "&", "/", "and", "or"})
 _FREE_WORDS = frozenset({"free", "less"})
+# "paneer less spicy" asks for milder food, not for no dairy.
+_LESS_NOT_ALLERGEN = frozenset({"spicy", "spice", "oil", "oily", "sweet", "salt", "salty", "sugar"})
+_DIET_TOKEN = re.compile(r"[a-z0-9]+|[,&/]")
 
 
 def _allergen_at(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
@@ -179,20 +182,50 @@ def _allergen_at(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None
     return None
 
 
-def _allergen_list(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
-    """A list of allergens starting at tokens[i] ("nuts, dairy and soy"), and its end."""
+def _skip_fillers(tokens: list[str], j: int) -> int:
+    while j < len(tokens) and tokens[j] in FILLER_WORDS:
+        j += 1
+    return j
+
+
+def _allergen_list(
+    tokens: list[str], i: int, *, negated: bool = False
+) -> tuple[list[Allergen], int, list[str]] | None:
+    """A list of allergens starting at tokens[i] ("nuts, dairy and soy"), and its end.
+
+    The list continues only across an explicit joiner (comma, "&", "/", "and", "or").
+    Inside a negated list, a joined word that is not an allergen ("no egg or chicken")
+    is negated too; such words are returned so the caller can report them.
+    """
     first = _allergen_at(tokens, i)
     if first is None:
         return None
     tags, j = list(first[0]), i + first[1]
-    while j < len(tokens):
-        k = j + 1 if tokens[j] in _LIST_JOINERS else j
-        more = _allergen_at(tokens, k)
-        if more is None:
+    negated_words: list[str] = []
+    while j < len(tokens) and tokens[j] in _LIST_JOINERS:
+        k = j
+        while k < len(tokens) and tokens[k] in _LIST_JOINERS:
+            k += 1
+        k = _skip_fillers(tokens, k)
+        if k >= len(tokens):
             break
-        tags.extend(more[0])
-        j = k + more[1]
-    return tags, j
+        if more := _allergen_at(tokens, k):
+            tags.extend(more[0])
+            j = k + more[1]
+        elif negated:
+            negated_words.append(tokens[k])
+            j = k + 1
+        else:
+            break
+    return tags, j, negated_words
+
+
+def _is_free_marker(tokens: list[str], j: int) -> bool:
+    """Whether tokens[j] closes an allergen list as "free" ("nut free", "egg less")."""
+    if j >= len(tokens) or tokens[j] not in _FREE_WORDS:
+        return False
+    following = tokens[j + 1] if j + 1 < len(tokens) else None
+    return tokens[j] == "free" or following not in _LESS_NOT_ALLERGEN
 
 
 def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
@@ -207,7 +240,7 @@ def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
       applied: both words are dropped and the phrase is reported.
     Unknown allergens ("sugar free") are left in the tokens.
     """
-    tokens = _split(query or "")
+    tokens = _DIET_TOKEN.findall((query or "").lower())
     veg = jain = False
     exclude: set[Allergen] = set()
     not_applied: list[str] = []
@@ -236,20 +269,20 @@ def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
             continue
         lead = 1 if t in _NEGATIONS else 2 if (t, after) == ("allergic", "to") else 0
         if lead:
-            if found := _allergen_list(tokens, i + lead):
+            negation = " ".join(tokens[i : i + lead])
+            j = _skip_fillers(tokens, i + lead)
+            if found := _allergen_list(tokens, j, negated=True):
                 exclude.update(found[0])
+                not_applied.extend(f"{negation} {word}" for word in found[2])
                 i = found[1]
                 continue
             # Not an allergen: the negated word cannot be matched or filtered out.
-            j = i + lead
-            while j < len(tokens) and tokens[j] in FILLER_WORDS:
-                j += 1
-            if j < len(tokens):
-                not_applied.append(" ".join(tokens[i : j + 1]))
+            if j < len(tokens) and tokens[j] not in _LIST_JOINERS:
+                not_applied.append(f"{negation} {tokens[j]}")
             i = j + 1
             continue
         found = _allergen_list(tokens, i)
-        if found and found[1] < len(tokens) and tokens[found[1]] in _FREE_WORDS:
+        if found and _is_free_marker(tokens, found[1]):
             exclude.update(found[0])
             i = found[1] + 1
             continue
@@ -257,7 +290,8 @@ def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
             exclude.update(less[0])
             i += 1
             continue
-        rest.append(t)
+        if t not in _LIST_JOINERS or t.isalnum():  # punctuation is not a search word
+            rest.append(t)
         i += 1
     return QueryDiet(veg, jain, tuple(sorted(exclude)), tuple(not_applied)), rest
 
