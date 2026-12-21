@@ -105,12 +105,14 @@ export type GenieEvent =
   | { type: "notice"; code: string; content: string }
   | { type: "usage"; [field: string]: unknown }
   | { type: "error"; message: string }
+  /** Only with `voice: true`, just before `done`: what to read aloud. Never stored. */
+  | { type: "speech"; text: string }
   | { type: "done" };
 
-/** A stored part: the events folded (text deltas merged, `done` dropped). */
+/** A stored part: the events folded (text deltas merged, `done` and `speech` dropped). */
 export type Part =
   | { type: "text"; text: string }
-  | Exclude<GenieEvent, { type: "text" } | { type: "done" }>;
+  | Exclude<GenieEvent, { type: "text" } | { type: "done" } | { type: "speech" }>;
 
 export interface Turn {
   /** Client-side key; stored turns have no id on the wire. */

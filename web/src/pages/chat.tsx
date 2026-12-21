@@ -3,6 +3,7 @@ import { PageHeading } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
 import { OpeningChips } from "../components/opening-chips";
 import { TurnView } from "../components/chat/message";
+import { MicButton } from "../components/chat/mic-button";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
 import { ApiError } from "../lib/api";
@@ -14,6 +15,7 @@ import { useLive } from "../lib/use-live";
 import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
+import { HEARD_SHOWN_MS, useVoice } from "../lib/use-voice";
 
 export function ChatPage() {
   const chat = useGenieChat();
@@ -31,6 +33,7 @@ export function ChatPage() {
   const { usual } = useUsual();
   const suggestions = useSuggestions();
   const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
+  const heardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -43,14 +46,49 @@ export function ChatPage() {
     wasStreaming.current = streaming;
   }, [streaming]);
 
+  const speakRef = useRef<(text: string) => void>(() => undefined);
   const submit = useCallback(
-    (text: string) => {
+    (text: string, spoken = false) => {
       if (!text.trim() || blocked) return;
       setDraft("");
-      void send(text);
+      void send(text, { voice: spoken }).then((said) => {
+        if (said) speakRef.current(said);
+      });
     },
     [send, blocked],
   );
+
+  // Words heard are shown in the box for a moment, then sent as a spoken message.
+  const onHeard = useCallback(
+    (text: string) => {
+      setDraft(text);
+      if (heardTimer.current) clearTimeout(heardTimer.current);
+      heardTimer.current = setTimeout(() => {
+        heardTimer.current = null;
+        submit(text, true);
+      }, HEARD_SHOWN_MS);
+    },
+    [submit],
+  );
+  const voice = useVoice(onHeard);
+  useEffect(() => {
+    speakRef.current = voice.speak;
+  }, [voice.speak]);
+  useEffect(
+    () => () => {
+      if (heardTimer.current) clearTimeout(heardTimer.current);
+    },
+    [],
+  );
+
+  function onDraftChange(text: string) {
+    voice.cancelSpeech(); // typing stops Genie talking
+    if (heardTimer.current) {
+      clearTimeout(heardTimer.current); // and the heard words wait to be sent by hand
+      heardTimer.current = null;
+    }
+    setDraft(text);
+  }
 
   const onPlaced = useCallback((order: Order) => append({ type: "order", order }), [append]);
 
@@ -148,15 +186,23 @@ export function ChatPage() {
             value={draft}
             maxLength={MAX_MESSAGE_CHARS}
             disabled={blocked}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
             className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
           />
+          {voice.supported && (
+            <MicButton listening={voice.listening} disabled={blocked} onStart={voice.start} onStop={voice.stop} />
+          )}
           <Button type="submit" busy={streaming} disabled={blocked || !draft.trim()}>
             Send
           </Button>
         </form>
+        {voice.supported && (
+          <p role="status" className="min-h-5 text-sm text-muted">
+            {voice.listening ? "Listening…" : voice.error}
+          </p>
+        )}
       </div>
       <div className="lg:sticky lg:top-6 lg:w-80 lg:shrink-0">
         <CartPanel cart={live.cart} orders={live.orders} connected={live.connected} onCart={live.offerCart} />

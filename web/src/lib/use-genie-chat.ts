@@ -28,9 +28,10 @@ interface StoredTurn {
 let keys = 0;
 const newKey = () => `turn-${++keys}`;
 
-/** A turn's parts with one more event applied: text deltas join the text before them. */
+/** A turn's parts with one more event applied: text deltas join the text before them.
+ * `speech` is for the ears only and is never shown. */
 export function applyEvent(parts: Part[], event: GenieEvent): Part[] {
-  if (event.type === "done") return parts;
+  if (event.type === "done" || event.type === "speech") return parts;
   if (event.type === "text") {
     const last = parts.at(-1);
     if (last?.type === "text") return [...parts.slice(0, -1), { type: "text", text: last.text + event.delta }];
@@ -58,6 +59,11 @@ export function activePreview(turns: Turn[]): Part | null {
   return null;
 }
 
+/** POST /api/chat's body: `voice` only for a spoken message (the server then speaks back). */
+export function chatBody(text: string, voice: boolean): { message: string; voice?: true } {
+  return voice ? { message: text, voice: true } : { message: text };
+}
+
 function notice(code: string, content: string): Part {
   return { type: "notice", code, content };
 }
@@ -79,7 +85,9 @@ export interface GenieChat {
   loading: boolean;
   loadError: string | null;
   streaming: boolean;
-  send(text: string): Promise<void>;
+  /** Send a message. With `voice`, resolves to the server's text to read aloud (null when
+   * there is none, or the message was typed). */
+  send(text: string, options?: { voice?: boolean }): Promise<string | null>;
   reset(): Promise<void>;
   append(part: Part): void;
   reload(): Promise<void>;
@@ -111,8 +119,10 @@ export function useGenieChat(): GenieChat {
     return () => abort.current?.abort();
   }, [reload]);
 
-  const send = useCallback(async (text: string) => {
-    if (busy.current || !text.trim()) return;
+  const send = useCallback(async (text: string, options: { voice?: boolean } = {}) => {
+    if (busy.current || !text.trim()) return null;
+    const voice = options.voice === true;
+    let spoken: string | null = null;
     busy.current = true;
     setStreaming(true);
     const key = newKey();
@@ -128,20 +138,20 @@ export function useGenieChat(): GenieChat {
         response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify(chatBody(text, voice)),
           credentials: "same-origin",
           signal: controller.signal,
         });
       } catch {
         update((parts) => [...parts, notice("offline", OFFLINE)]);
-        return;
+        return null;
       }
       if (!response.ok) {
         const body: unknown = await response.json().catch(() => null);
         if (response.status === 401) reportUnauthorized();
         const message = refusal(response.status, body, response.headers.get("retry-after"));
         update((parts) => [...parts, notice("refused", message)]);
-        return;
+        return null;
       }
       let finished = false;
       try {
@@ -149,6 +159,10 @@ export function useGenieChat(): GenieChat {
           if (event.type === "done") {
             finished = true;
             break;
+          }
+          if (event.type === "speech") {
+            if (voice && typeof event.text === "string") spoken = event.text;
+            continue;
           }
           update((parts) => applyEvent(parts, event));
         }
@@ -158,6 +172,7 @@ export function useGenieChat(): GenieChat {
       if (!finished && !controller.signal.aborted) {
         update((parts) => [...parts, notice("connection_lost", CONNECTION_LOST)]);
       }
+      return finished ? spoken : null;
     } finally {
       busy.current = false;
       abort.current = null;
