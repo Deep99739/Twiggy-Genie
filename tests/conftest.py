@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from tests.support import Clock
 from twiggy.config import get_settings
+from twiggy.core.types import Ctx
+from twiggy.core.users import create_eval_user
 from twiggy.db.models import Base
 from twiggy.db.seed import seed_catalog
 from twiggy.db.session import make_sessionmaker
@@ -79,3 +81,42 @@ async def db(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[As
 @pytest.fixture
 def clock() -> Clock:
     return Clock(datetime(2026, 12, 21, 10, 0, tzinfo=UTC))
+
+
+MakeUser = Callable[..., Awaitable[Ctx]]
+
+
+@pytest.fixture
+def make_user(db: AsyncSession, clock: Clock) -> MakeUser:
+    """Factory: `ctx = await make_user(diet="veg", allergens=["peanut"], ...)`.
+
+    Creates a fresh eval user on the test session (uncommitted) and returns its Ctx.
+    """
+
+    async def _make(
+        *,
+        diet: str = "nonveg",
+        allergens: list[str] | None = None,
+        city: str = "Bengaluru",
+        budget: int | None = None,
+    ) -> Ctx:
+        raw = {"diet": diet, "allergens": allergens or [], "city": city, "budget": budget}
+        user = await create_eval_user(db, raw, clock.now())
+        return Ctx(session=db, user_id=user.user_id, now=clock.now)
+
+    return _make
+
+
+@pytest_asyncio.fixture
+async def veg(make_user: MakeUser) -> Ctx:
+    return await make_user(diet="veg", allergens=["peanut"], city="Bengaluru")
+
+
+@pytest.fixture
+def internal_secret(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Configure INTERNAL_TOKEN_SECRET for one test."""
+    secret = "test-internal-secret"
+    monkeypatch.setenv("INTERNAL_TOKEN_SECRET", secret)
+    get_settings.cache_clear()
+    yield secret
+    get_settings.cache_clear()

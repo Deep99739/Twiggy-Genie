@@ -1,0 +1,119 @@
+"""Bearer tokens: stored API tokens (`twg_…`) and short-lived signed internal tokens (`twi_…`).
+
+API tokens are random; only their SHA-256 hash is stored. Internal tokens are not stored:
+`twi_<user_id>.<expiry_unix>.<hmac>`, signed with INTERNAL_TOKEN_SECRET. Verification
+never raises on bad input; anything it cannot accept returns None.
+"""
+
+import hashlib
+import hmac
+import re
+import secrets
+from datetime import datetime, timedelta
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from twiggy.config import get_settings
+from twiggy.core.constants import EVAL_TOKEN_TTL_DAYS
+from twiggy.db.models import ApiToken
+
+API_TOKEN_PREFIX = "twg_"
+INTERNAL_TOKEN_PREFIX = "twi_"
+
+# token_urlsafe(32) is always 43 base64url characters.
+_API_TOKEN_RE = re.compile(r"twg_[A-Za-z0-9_-]{43}")
+_INTERNAL_TOKEN_RE = re.compile(r"twi_([A-Za-z0-9_]+)\.([0-9]{1,12})\.([0-9a-f]{64})")
+
+
+def new_id(prefix: str) -> str:
+    """A random id such as `usr_3f…`: prefix plus 24 hex characters (no dots)."""
+    return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def mint_api_token(
+    session: AsyncSession,
+    user_id: str,
+    kind: Literal["eval", "personal"],
+    label: str,
+    now: datetime,
+) -> str:
+    """Create a stored API token and return it. Eval tokens expire; personal ones do not."""
+    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    expires_at = now + timedelta(days=EVAL_TOKEN_TTL_DAYS) if kind == "eval" else None
+    session.add(
+        ApiToken(
+            id=new_id("tok"),
+            user_id=user_id,
+            token_hash=hash_token(token),
+            kind=kind,
+            label=label,
+            expires_at=expires_at,
+        )
+    )
+    await session.flush()
+    return token
+
+
+def _secret() -> bytes | None:
+    secret = get_settings().INTERNAL_TOKEN_SECRET
+    return secret.encode() if secret else None
+
+
+def _sign(secret: bytes, user_id: str, expiry: int) -> str:
+    return hmac.new(secret, f"{user_id}.{expiry}".encode(), hashlib.sha256).hexdigest()
+
+
+def mint_internal_token(user_id: str, now: datetime, ttl_seconds: int = 300) -> str:
+    """A short-lived token for internal callers. Raises if no secret is configured."""
+    secret = _secret()
+    if secret is None:
+        raise RuntimeError("INTERNAL_TOKEN_SECRET is not set; cannot mint internal tokens")
+    expiry = int(now.timestamp()) + ttl_seconds
+    return f"{INTERNAL_TOKEN_PREFIX}{user_id}.{expiry}.{_sign(secret, user_id, expiry)}"
+
+
+async def _verify_api_token(session: AsyncSession, token: str, now: datetime) -> str | None:
+    token_hash = hash_token(token)
+    row = await session.scalar(select(ApiToken).where(ApiToken.token_hash == token_hash))
+    if row is None or not hmac.compare_digest(row.token_hash, token_hash):
+        return None
+    if row.revoked_at is not None:
+        return None
+    if row.expires_at is not None and now >= row.expires_at:
+        return None
+    row.last_used_at = now
+    await session.flush()
+    return row.user_id
+
+
+def _verify_internal_token(token: str, now: datetime) -> str | None:
+    secret = _secret()
+    if secret is None:
+        return None  # fail closed
+    match = _INTERNAL_TOKEN_RE.fullmatch(token)
+    if match is None:
+        return None
+    user_id, expiry_text, mac = match.groups()
+    expiry = int(expiry_text)
+    if not hmac.compare_digest(mac, _sign(secret, user_id, expiry)):
+        return None
+    if now.timestamp() >= expiry:
+        return None
+    return user_id
+
+
+async def verify_bearer(session: AsyncSession, token: str, now: datetime) -> str | None:
+    """Return the user id a bearer token belongs to, or None if it is not valid."""
+    if not isinstance(token, str):
+        return None
+    if _API_TOKEN_RE.fullmatch(token):
+        return await _verify_api_token(session, token, now)
+    if token.startswith(INTERNAL_TOKEN_PREFIX):
+        return _verify_internal_token(token, now)
+    return None
