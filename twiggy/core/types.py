@@ -1,0 +1,174 @@
+"""Shared value types: literal vocabularies, response shapes and the per-call context.
+
+These are plain data models. Rules live in `twiggy.core.policy` and `twiggy.core.geo`.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+City = Literal["Bengaluru", "Chennai", "Delhi", "Hyderabad", "Mumbai", "Pune"]
+Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+Allergen = Literal["peanut", "tree_nut", "dairy", "gluten", "egg", "soy", "shellfish"]
+Severity = Literal[
+    "info",
+    "recoverable",
+    "requires_buyer_input",
+    "requires_buyer_review",
+    "unrecoverable",
+]
+ErrorCode = Literal[
+    "invalid_input",
+    "not_found",
+    "allergen_conflict",
+    "diet_conflict",
+    "restaurant_closed",
+    "cart_restaurant_conflict",
+    "cart_empty",
+    "quantity_out_of_range",
+    "cart_limit_exceeded",
+    "over_request_budget",
+    "address_not_found",
+    "confirmation_invalid",
+    "confirmation_expired",
+    "confirmation_superseded",
+    "quote_stale",
+    "budget_ack_required",
+    "budget_ack_mismatch",
+    "cancel_not_allowed",
+    "rate_limited",
+    "internal_error",
+]
+OrderStatus = Literal[
+    "PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"
+]
+
+
+class LatLng(BaseModel):
+    lat: float
+    lng: float
+
+
+class Message(BaseModel):
+    code: str
+    severity: Severity
+    content: str
+    path: str | None = None
+
+
+class BlockedReason(BaseModel):
+    code: ErrorCode
+    detail: str
+
+
+class DishView(BaseModel):
+    id: str
+    restaurant_id: str
+    name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    allergens: list[str]
+    price: int
+    prep_minutes: int
+    rating: float
+    eta_minutes: int
+    compatible: bool
+    blocked_reasons: list[BlockedReason]
+
+
+class RestaurantRef(BaseModel):
+    id: str
+    name: str
+
+
+class CartRestaurantRef(RestaurantRef):
+    is_open: bool
+
+
+class CartLineView(BaseModel):
+    line_id: str
+    dish_id: str
+    name: str
+    quantity: int
+    unit_price: int
+    line_total: int
+    veg_type: str
+    spice_level: int
+    allergens: list[str]
+
+
+class Bill(BaseModel):
+    subtotal: int
+    delivery_fee: int
+    total: int
+    currency: str = "INR"
+
+
+class CartView(BaseModel):
+    cart_id: str
+    version: int
+    restaurant: CartRestaurantRef | None
+    lines: list[CartLineView]
+    bill: Bill
+    eta_minutes: int | None
+    item_count: int
+
+
+class AddressView(BaseModel):
+    address_id: str
+    label: str
+    line: str
+    city: str
+
+
+class TimelineEntry(BaseModel):
+    status: OrderStatus
+    at: str
+    reached: bool
+
+
+class OrderView(BaseModel):
+    order_id: str
+    status: OrderStatus
+    restaurant: RestaurantRef
+    lines: list[CartLineView]
+    bill: Bill
+    deliver_to: AddressView
+    placed_at: str
+    eta_minutes: int
+    estimated_delivery_at: str
+    timeline: list[TimelineEntry]
+    cancellable: bool
+    poll_after_seconds: int | None
+
+
+class OrderSummary(BaseModel):
+    order_id: str
+    status: OrderStatus
+    restaurant: RestaurantRef
+    lines: list[CartLineView]
+    total: int
+    placed_at: str
+
+
+class Profile(BaseModel):
+    diet: Diet | None
+    allergens: list[Allergen]
+    allergens_untracked: list[str]
+    budget: int | None
+    city: City | None
+    default_address: AddressView | None
+
+
+@dataclass(frozen=True)
+class Ctx:
+    """What every core function needs for one call: the DB session, the caller and the clock."""
+
+    session: AsyncSession
+    user_id: str
+    now: Callable[[], datetime]
