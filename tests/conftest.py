@@ -46,14 +46,28 @@ async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     await engine.dispose()
 
 
-@pytest_asyncio.fixture
-async def db(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
-    async with sessionmaker() as session:
-        yield session
+@pytest_asyncio.fixture(autouse=True)
+async def _truncate_after_db_tests(request: pytest.FixtureRequest) -> AsyncIterator[None]:
+    """After any test that touches the database (directly or via `db`), wipe user data.
+
+    Autouse fixtures set up first and tear down last, so every session the test
+    opened is closed by the time this runs. Tests without the database skip it.
+    """
+    yield
+    if "sessionmaker" not in request.fixturenames:
+        return
+    # Already set up for this test; fetching it here does not create anything.
+    sessionmaker: async_sessionmaker[AsyncSession] = request.getfixturevalue("sessionmaker")
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables if t.name not in KEEP_TABLES)
     async with sessionmaker() as session:
         await session.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
         await session.commit()
+
+
+@pytest_asyncio.fixture
+async def db(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
+    async with sessionmaker() as session:
+        yield session
 
 
 class Clock:
