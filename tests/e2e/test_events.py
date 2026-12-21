@@ -7,6 +7,7 @@ lines ended by a blank line, and `:` lines are pings.
 
 import asyncio
 import json
+import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from tests.e2e.conftest import MintToken, wait_until
+from tests.e2e.conftest import MintToken, sign_up, wait_until
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
 STATUS_ORDER = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
@@ -45,6 +46,16 @@ class Stream:
                 elif line.startswith("data:"):
                     data.append(line[5:].strip())
         raise AssertionError("the stream ended")
+
+    async def ended(self, *, within: float) -> bool:
+        """True once the server ends the stream (pings and events before that are skipped)."""
+        try:
+            async with asyncio.timeout(within):
+                async for _ in self._lines:
+                    pass
+        except TimeoutError:
+            return False
+        return True
 
     async def until(self, name: str, test: Any, *, within: float) -> dict[str, Any]:
         """The first `name` event whose data passes `test`, within `within` seconds."""
@@ -155,3 +166,35 @@ async def test_closing_a_stream_frees_it(base_url: str, mint_token: MintToken) -
     async with httpx.AsyncClient(base_url=base_url, headers=bearer(token)) as http:
         assert (await http.get("/api/health", params={"db": 1})).status_code == 200
         assert (await http.get("/api/v1/cart")).status_code == 200
+
+
+async def test_revoked_token_or_logout_ends_the_stream(base_url: str) -> None:
+    """Who is calling is checked again every 15 s, so revoking the token or logging out
+    ends an open stream within about that long."""
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as browser:
+        email = f"events-{secrets.token_hex(6)}@example.in"
+        account = {"email": email, "password": "correct horse 1", "name": "A"}
+        signed = await sign_up(browser, account)
+        assert signed.status_code == 200, signed.text
+        minted = await browser.post("/api/v1/tokens", json={"label": "stream"})
+        assert minted.status_code == 200, minted.text
+        token, token_id = minted.json()["token"], minted.json()["id"]
+
+        async with (
+            open_stream(base_url, token) as by_token,
+            browser.stream("GET", "/api/events") as by_cookie_response,
+        ):
+            assert by_cookie_response.status_code == 200
+            by_cookie = Stream(by_cookie_response)
+            assert (await by_token.next())[0] == "cart"
+            assert (await by_cookie.next())[0] == "cart"
+
+            revoked = await browser.delete(
+                f"/api/v1/tokens/{token_id}", headers={"X-Requested-With": "fetch"}
+            )
+            assert revoked.status_code == 200, revoked.text
+            logged_out = await browser.post("/api/auth/logout", json={})
+            assert logged_out.status_code == 200, logged_out.text
+
+            ended = await asyncio.gather(by_token.ended(within=20), by_cookie.ended(within=20))
+            assert ended == [True, True]

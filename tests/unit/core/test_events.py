@@ -1,5 +1,6 @@
 """The live snapshot behind /api/events, what counts as a change, and the stream loop."""
 
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 
@@ -122,3 +123,33 @@ async def test_old_orders_are_not_streamed(veg: Ctx, clock: Clock) -> None:
     clock.advance(int(timedelta(hours=6, seconds=1).total_seconds()))
     _, events = await live_events(veg, None)
     assert [name for name, _ in events] == ["cart"]
+
+
+async def test_stream_loop_ends_when_the_caller_is_no_longer_allowed(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+) -> None:
+    async with sessionmaker() as s:
+        raw = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+        user_id = (await create_eval_user(s, raw, clock.now())).user_id
+        await s.commit()
+
+    checks = 0
+
+    async def allowed() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks < 3  # revoked at the third check
+
+    started = time.monotonic()
+    stream = stream_events(
+        sessionmaker,
+        user_id,
+        clock.now,
+        poll_seconds=0.01,
+        lifetime=30,
+        allowed=allowed,
+        recheck_seconds=0.05,
+    )
+    frames = [frame async for frame in stream]
+    assert checks == 3 and len(frames) == 1
+    assert time.monotonic() - started < 5  # ended by the check, not the lifetime
