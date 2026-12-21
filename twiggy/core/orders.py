@@ -20,7 +20,13 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 
 from twiggy.config import get_settings
-from twiggy.core.cart import LoadedCart, load_active_cart, restaurant_distance, total_error
+from twiggy.core.cart import (
+    LoadedCart,
+    guest_line_content,
+    load_active_cart,
+    restaurant_distance,
+    total_error,
+)
 from twiggy.core.constants import MAX_CART_TOTAL_INR, REASK_THRESHOLD_INR
 from twiggy.core.errors import DomainError
 from twiggy.core.groups import group_order_cancelled, group_order_placed
@@ -348,7 +354,9 @@ async def place_order(
             "veg_type": dish.veg_type,
             "spice_level": dish.spice_level,
             "allergens": list(dish.allergens),
-            "added_for": line.added_for,
+            "untrusted_content": (
+                content.model_dump() if (content := guest_line_content(line)) else None
+            ),
         }
         for line, dish in loaded.lines
     ]

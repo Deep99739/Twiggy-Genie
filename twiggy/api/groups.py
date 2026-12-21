@@ -39,6 +39,7 @@ from twiggy.core.groups import (
     GUEST_ADD_RATE_PER_MINUTE,
     JOIN_RATE_PER_MINUTE,
     GroupView,
+    GuestAllergens,
     GuestAuthError,
     guest_add_item,
     guest_menu,
@@ -66,6 +67,7 @@ class GroupOutput(Envelope):
 class GuestMenuOutput(Envelope):
     restaurant: RestaurantRef | None = None
     dishes: list[DishView] | None = None
+    untrusted_content: GuestAllergens | None = None
 
 
 class _GroupResult(BaseModel):
@@ -114,7 +116,12 @@ def _unauthorized() -> ApiError:
 
 
 def _answer(envelope: dict[str, Any]) -> JSONResponse:
-    return JSONResponse(envelope, status_code=status_for(envelope), headers=NO_STORE)
+    """The /api/v1 status mapping, except that a guest's invalid input (a name or allergen
+    the server refuses) is 422, with the field named in `details`."""
+    error = envelope.get("error")
+    invalid = isinstance(error, dict) and error.get("code") == "invalid_input"  # pyright: ignore[reportUnknownMemberType]
+    status = 422 if invalid else status_for(envelope)
+    return JSONResponse(envelope, status_code=status, headers=NO_STORE)
 
 
 async def _body(request: Request) -> dict[str, Any]:

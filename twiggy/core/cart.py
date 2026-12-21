@@ -12,7 +12,9 @@ quote can tell when the cart has changed. Reads never write. Nothing here commit
 A line a locked group order put in the cart (`core/groups.py`) carries the guest's name
 (`added_for`) and the guest's own diet and allergens (`policy_profile`): every dietary
 check of that line uses them instead of the owner's. Nothing in this module ever sets
-them; the owner's own adds, edits and reorders always use the owner's profile.
+them; the owner's own adds, edits and reorders always use the owner's profile. Guest text
+reaches callers only under a line's `untrusted_content` (and in error `details`), never in
+a message or error message: those are written by the server alone.
 """
 
 from dataclasses import dataclass
@@ -42,6 +44,7 @@ from twiggy.core.types import (
     Ctx,
     Diet,
     DishView,
+    GuestLineContent,
     LatLng,
     Message,
     Profile,
@@ -151,10 +154,20 @@ def line_views(lines: list[tuple[CartLine, Dish]]) -> list[CartLineView]:
             veg_type=dish.veg_type,
             spice_level=dish.spice_level,
             allergens=list(dish.allergens),
-            added_for=line.added_for,
+            untrusted_content=guest_line_content(line),
         )
         for line, dish in lines
     ]
+
+
+def guest_line_content(line: CartLine) -> GuestLineContent | None:
+    """A group guest's words on their line, marked as data; None for the owner's lines."""
+    if line.added_for is None:
+        return None
+    return GuestLineContent(
+        added_for=line.added_for,
+        allergens_untracked=policy_profile_of(line.policy_profile).allergens_untracked,
+    )
 
 
 def bill_for(lines: list[tuple[CartLine, Dish]]) -> Bill:
@@ -305,12 +318,13 @@ def line_reasons(line: CartLine, dish: Dish, owner: Profile) -> list[BlockedReas
 
 
 def whose(line: CartLine) -> str:
-    """ "your" for the owner's own line, "Ravi's" for a group guest's."""
-    return "your" if line.added_for is None else f"{line.added_for}'s"
+    """'your' for the owner's own line, 'a group member's' for a guest's. Never the guest's
+    name: message text is the server's own (the name is in the line's untrusted_content)."""
+    return "your" if line.added_for is None else "a group member's"
 
 
 def line_label(line: CartLine, dish: Dish) -> str:
-    return dish.name if line.added_for is None else f"{dish.name} (for {line.added_for})"
+    return dish.name if line.added_for is None else f"{dish.name} (a group member's line)"
 
 
 def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> list[Message]:
@@ -335,22 +349,23 @@ def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> l
 
 
 def guest_untracked_messages(lines: list[tuple[CartLine, Dish]]) -> list[Message]:
-    """For each group guest in the cart whose allergens include names the menu data does
-    not track, a warning naming them: those cannot be checked for that guest."""
-    seen: dict[str, list[str]] = {}
-    for line, _ in lines:
-        if line.added_for is None or line.policy_profile is None or line.added_for in seen:
-            continue
-        seen[line.added_for] = policy_profile_of(line.policy_profile).allergens_untracked
+    """One warning when a group guest's allergens include names the menu data does not
+    track. Server text only: which guest and which names are in each line's
+    untrusted_content."""
+    if not any(
+        line.policy_profile is not None
+        and policy_profile_of(line.policy_profile).allergens_untracked
+        for line, _ in lines
+    ):
+        return []
     return [
         Message(
             code="allergen_untracked",
             severity="requires_buyer_review",
-            content=f"{name}'s allergens {', '.join(untracked)} are not tracked in the menu "
-            "data and cannot be checked. Confirm with the restaurant before ordering.",
+            content="A group member's allergens include names the menu data does not track, "
+            "so they cannot be checked. Confirm with the restaurant before ordering; the "
+            "lines' untrusted_content lists them.",
         )
-        for name, untracked in seen.items()
-        if untracked
     ]
 
 
@@ -387,7 +402,7 @@ async def _check_guest_cap(
     subtotal = _subtotal(theirs) + dish.price * line.quantity
     would_be = _subtotal(theirs) + dish.price * quantity
     if would_be > cap:
-        raise group_cap_error(cap, subtotal, would_be, who=line.added_for)
+        raise group_cap_error(cap, subtotal, would_be, who="that group member")
 
 
 async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[DishView]:
@@ -407,16 +422,16 @@ async def _blocked_error(
     profile: Profile,
     reasons: list[BlockedReason],
     verb: str = "added",
-    added_for: str | None = None,
+    for_guest: bool = False,
 ) -> DomainError:
     alternatives = await _safe_alternatives(ctx, dish, profile)
-    who = "your" if added_for is None else f"{added_for}'s"
+    who = "their" if for_guest else "your"
     hint = (
         " Safe alternatives from the same restaurant are listed in the details."
         if alternatives
         else f" Nothing else on this restaurant's menu fits {who} profile."
     )
-    name = dish.name if added_for is None else f"{dish.name} for {added_for}"
+    name = f"{dish.name} for a group member" if for_guest else dish.name
     return DomainError(
         reasons[0].code,
         f"{name} cannot be {verb}: {' '.join(r.detail for r in reasons)}{hint}",
@@ -580,7 +595,7 @@ async def update_cart_item(
         reasons = profile_reasons(dish, profile)
         if reasons:
             raise await _blocked_error(
-                ctx, dish, profile, reasons, verb="increased", added_for=line.added_for
+                ctx, dish, profile, reasons, verb="increased", for_guest=line.added_for is not None
             )
         await _check_guest_cap(ctx, cart, loaded.lines, line, dish, quantity)
         total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR

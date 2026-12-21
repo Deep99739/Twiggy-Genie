@@ -127,7 +127,10 @@ async def test_host_starts_and_guests_add(veg: Ctx, db: AsyncSession, clock: Clo
     # Quantity 0 removes; setting a quantity replaces, it does not add.
     await _add(db, ravi, clock, CHICKEN, 1)
     view = await _add(db, asha, clock, DOSA, 0)
-    assert [(m.untrusted_content.name, m.subtotal) for m in view.members] == [("Ravi", 286), ("Asha", 0)]
+    assert [(m.untrusted_content.name, m.subtotal) for m in view.members] == [
+        ("Ravi", 286),
+        ("Asha", 0),
+    ]
 
 
 async def test_guest_menu_marks_what_fits_the_guest(veg: Ctx, db: AsyncSession, clock: Clock):
@@ -161,7 +164,10 @@ async def test_guest_allergy_is_enforced_for_the_guest_only(
     await _expect("diet_conflict", _add(db, asha, clock, FISH))
     # Nothing a refusal touched changed.
     view = await guest_view(db, ravi, clock.now())
-    assert [(m.untrusted_content.name, len(m.items)) for m in view.members] == [("Ravi", 1), ("Asha", 0)]
+    assert [(m.untrusted_content.name, len(m.items)) for m in view.members] == [
+        ("Ravi", 1),
+        ("Asha", 0),
+    ]
 
 
 async def test_guest_allergens_are_normalised_at_join_and_again_when_read(
@@ -929,9 +935,7 @@ async def test_a_guest_name_never_reaches_message_text(
         await s.commit()
 
     results = [await run("get_group_order", {}), await run("lock_group_order", {})]
-    chicken = next(
-        ln for ln in results[-1]["cart"]["lines"] if ln["dish_id"] == CHICKEN
-    )["line_id"]
+    chicken = next(ln for ln in results[-1]["cart"]["lines"] if ln["dish_id"] == CHICKEN)["line_id"]
     results.append(await run("view_cart", {}))
     preview = await run("preview_order", {})
     results.append(preview)

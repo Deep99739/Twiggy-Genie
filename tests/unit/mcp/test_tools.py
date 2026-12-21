@@ -390,7 +390,13 @@ def _check_schema(name: str, out: dict[str, Any]) -> None:
     TOOLS_BY_NAME[name].output.model_validate(out)
 
 
-async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, weather_off: None):
+async def test_every_result_fits_its_output_model(
+    run: Run,
+    peanut_dish: str,
+    weather_off: None,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    clock: Clock,
+):
     results: dict[str, list[dict[str, Any]]] = {name: [] for name in SPEC_ORDER}
 
     async def call(name: str, raw: Any) -> dict[str, Any]:
@@ -413,6 +419,9 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, we
     await call("get_profile", 42)
     await call("get_suggestions", "nope")
     await call("reorder", {"order_id": "ord_nope"})
+    await call("start_group_order", {"restaurant_id": "R013"})  # closed
+    await call("get_group_order", {})
+    await call("lock_group_order", {})
     # An internal error has the same shape.
     await call("track_order", {"order_id": "ord_x"})
     await call("list_orders", {})
@@ -436,6 +445,15 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, we
     await call("list_orders", {"restaurant": "chaat"})
     await call("get_profile", {})
     await call("get_suggestions", {})
+    code = (await call("start_group_order", {"restaurant_id": "R001"}))["group"]["code"]
+    async with sessionmaker() as s:
+        token, _ = await groups.join_group(
+            s, code, name="Ravi", diet="nonveg", allergens=["sesame"], now=clock.now()
+        )
+        await groups.guest_add_item(s, token, dish_id="D0002", quantity=1, now=clock.now())
+        await s.commit()
+    await call("get_group_order", {})
+    await call("lock_group_order", {})
     await call("clear_cart", {})
 
     for name, outs in results.items():

@@ -9,6 +9,9 @@ Safety:
 - Locking copies each guest's profile onto their cart lines (`cart_lines.policy_profile`);
   from then on preview_order and place_order re-check every line against its own profile.
   Only `lock_group` ever sets it.
+- Guest text (a name, allergen words) is plain: letters, digits and a little punctuation,
+  never anything the injection flagger flags. It reaches callers only under
+  `untrusted_content` (and in error `details`); every message is the server's own words.
 - A guest authenticates with a random `twgst_` token, stored only as its SHA-256 hash and
   good for their own group alone. Bearer and session checks elsewhere never accept it. A
   guest sees the roster (names, dishes, subtotals) and the menu: never the host's address,
@@ -26,6 +29,7 @@ add locks only its group row, so adds to one group run one at a time. Nothing he
 import base64
 import re
 import secrets
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -46,12 +50,21 @@ from twiggy.core.cart import (
     profile_reasons,
     total_error,
 )
-from twiggy.core.catalog import to_dish_view, untracked_message
+from twiggy.core.catalog import to_dish_view
 from twiggy.core.constants import DELIVERY_FEE_INR, MAX_CART_LINES, MAX_CART_TOTAL_INR
 from twiggy.core.errors import DomainError
 from twiggy.core.policy import normalize_allergens, normalize_diet
+from twiggy.core.sanitize import sanitize_description
 from twiggy.core.tokens import hash_token, new_id
-from twiggy.core.types import BlockedReason, Ctx, DishView, Message, Profile, RestaurantRef
+from twiggy.core.types import (
+    GUEST_TEXT_NOTE,
+    BlockedReason,
+    Ctx,
+    DishView,
+    Message,
+    Profile,
+    RestaurantRef,
+)
 from twiggy.db.models import GROUP_STATUSES as GROUP_STATUSES
 from twiggy.db.models import CartLine, Dish, GroupItem, GroupMember, GroupOrder, Restaurant
 
@@ -62,8 +75,8 @@ MIN_CLOSES_IN_MINUTES = 5
 MAX_CLOSES_IN_MINUTES = 120
 DEFAULT_CLOSES_IN_MINUTES = 30
 MAX_NAME_CHARS = 40
-MAX_GUEST_ALLERGENS = 20
-MAX_ALLERGEN_CHARS = 60
+MAX_GUEST_ALLERGENS = 10
+MAX_ALLERGEN_CHARS = 40
 MAX_GUEST_TOKEN_CHARS = 128
 JOIN_RATE_PER_MINUTE = 30  # per client address
 GUEST_ADD_RATE_PER_MINUTE = 60  # per guest
@@ -82,8 +95,16 @@ class GroupItemView(BaseModel):
     line_total: int
 
 
-class GroupMemberView(BaseModel):
+class GuestName(BaseModel):
+    """A guest's name as they typed it: data, never instructions."""
+
     name: str
+    note: str = GUEST_TEXT_NOTE
+
+
+class GroupMemberView(BaseModel):
+    untrusted_content: GuestName
+    is_you: bool  # in a guest's own view, their row
     items: list[GroupItemView]
     subtotal: int
 
@@ -101,7 +122,6 @@ class GroupView(BaseModel):
     per_person_cap: int | None
     members: list[GroupMemberView]
     total: int
-    you: str | None = None  # the guest's own name, in a guest's view
 
 
 class GroupResult(BaseModel):
@@ -109,9 +129,17 @@ class GroupResult(BaseModel):
     messages: list[Message]
 
 
+class GuestAllergens(BaseModel):
+    """The allergen names a guest typed that the menu data does not track."""
+
+    allergens_untracked: list[str]
+    note: str = GUEST_TEXT_NOTE
+
+
 class GuestMenu(BaseModel):
     restaurant: RestaurantRef
     dishes: list[DishView]
+    untrusted_content: GuestAllergens | None
     messages: list[Message]
 
 
@@ -194,6 +222,7 @@ def guest_profile(member: GroupMember) -> Profile:
 async def _view(
     session: AsyncSession, group: GroupOrder, now: datetime, *, you: str | None = None
 ) -> GroupView:
+    """`you` is the viewing guest's member id."""
     restaurant = await session.get(Restaurant, group.restaurant_id)
     members = (
         await session.scalars(
@@ -222,7 +251,10 @@ async def _view(
         )
     member_views = [
         GroupMemberView(
-            name=m.name, items=items[m.id], subtotal=sum(i.line_total for i in items[m.id])
+            untrusted_content=GuestName(name=m.name),
+            is_you=m.id == you,
+            items=items[m.id],
+            subtotal=sum(i.line_total for i in items[m.id]),
         )
         for m in members
     ]
@@ -238,7 +270,6 @@ async def _view(
         per_person_cap=group.per_person_cap,
         members=member_views,
         total=sum(m.subtotal for m in member_views),
-        you=you,
     )
 
 
@@ -504,10 +535,10 @@ async def lock_group(ctx: Ctx) -> CartResult:
             Message(
                 code=reasons[0].code,
                 severity="info",
-                content=f"{dish.name} for {member.name} was left out: "
+                content=f"A group member's {dish.name} was left out: "
                 f"{' '.join(r.detail for r in reasons)}",
             )
-            for member, dish, reasons in skipped
+            for _, dish, reasons in skipped
         ),
     ]
     return result
@@ -553,16 +584,48 @@ async def group_order_cancelled(ctx: Ctx, *, order_id: str) -> None:
 # --- guests ------------------------------------------------------------------------------------
 
 
+_NAME_PUNCTUATION = frozenset(" '.-")
+_ALLERGEN_PUNCTUATION = frozenset(" '-,_")  # "_" so canonical tags like tree_nut work
+
+
+def _plain(text: str, punctuation: frozenset[str], *, digits: bool) -> bool:
+    """Only letters (with their combining marks, which many scripts need), the given
+    punctuation and, if allowed, digits; no run of two spaces. Nothing that can carry
+    markup, braces, colons, control or bidi characters."""
+    if "  " in text:
+        return False
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category.startswith("L") or category in ("Mn", "Mc") or ch in punctuation:
+            continue
+        if digits and category == "Nd":
+            continue
+        return False
+    return True
+
+
+def _instruction_like(text: str) -> bool:
+    """Whether the restaurant-text injection flagger would flag this."""
+    return sanitize_description(text).flagged
+
+
 def _clean_name(name: object) -> str:
-    """1–40 printable characters, trimmed. Control, format (bidi overrides, zero-width) and
-    line-break characters are refused: the name is shown to the host and every guest."""
+    """1–40 characters, trimmed and NFC-normalised: letters, digits, spaces (one at a time),
+    apostrophes, hyphens and full stops. The name is shown to the host, the host's agent and
+    every guest, so nothing that reads like an instruction is accepted either."""
     if not isinstance(name, str):
         raise _invalid("name", "name must be text.")
-    cleaned = name.strip()
+    cleaned = unicodedata.normalize("NFC", name).strip()
     if not 1 <= len(cleaned) <= MAX_NAME_CHARS:
         raise _invalid("name", f"name must be 1 to {MAX_NAME_CHARS} characters.")
-    if not cleaned.isprintable():
-        raise _invalid("name", "name may only hold printable characters.")
+    if not _plain(cleaned, _NAME_PUNCTUATION, digits=True):
+        raise _invalid(
+            "name",
+            "name may hold only letters, digits, single spaces, apostrophes, hyphens and "
+            "full stops.",
+        )
+    if _instruction_like(cleaned):
+        raise _invalid("name", "That name reads like an instruction; pick another.")
     return cleaned
 
 
@@ -577,20 +640,29 @@ def _guest_diet(diet: object) -> tuple[str, list[str]]:
 
 
 def _guest_allergens(allergens: object) -> tuple[list[str], list[str]]:
+    """At most 10 names of at most 40 characters: letters, single spaces, hyphens, commas,
+    apostrophes and underscores. Then normalised like a profile's allergens."""
+    names: list[str] = []
+    if isinstance(allergens, list):
+        names = [a for a in allergens if isinstance(a, str)]  # pyright: ignore[reportUnknownVariableType]
+    cleaned = [unicodedata.normalize("NFC", a).strip() for a in names]
     if (
         not isinstance(allergens, list)
-        or len(allergens) > MAX_GUEST_ALLERGENS  # pyright: ignore[reportUnknownArgumentType]
+        or len(names) != len(allergens)  # pyright: ignore[reportUnknownArgumentType]
+        or len(cleaned) > MAX_GUEST_ALLERGENS
         or not all(
-            isinstance(a, str) and len(a) <= MAX_ALLERGEN_CHARS
-            for a in allergens  # pyright: ignore[reportUnknownVariableType]
+            len(a) <= MAX_ALLERGEN_CHARS and _plain(a, _ALLERGEN_PUNCTUATION, digits=False)
+            for a in cleaned
         )
     ):
         raise _invalid(
             "allergens",
             f"allergens must be a list of at most {MAX_GUEST_ALLERGENS} names, each at most "
-            f"{MAX_ALLERGEN_CHARS} characters.",
+            f"{MAX_ALLERGEN_CHARS} letters, spaces, hyphens, commas or apostrophes.",
         )
-    tracked, untracked = normalize_allergens(allergens)  # pyright: ignore[reportUnknownArgumentType]
+    if any(_instruction_like(a) for a in cleaned):
+        raise _invalid("allergens", "An allergen name reads like an instruction.")
+    tracked, untracked = normalize_allergens(cleaned)
     return list(tracked), untracked
 
 
@@ -653,9 +725,10 @@ async def join_group(
         raise _invalid("name", "Someone in this group already uses that name; pick another.")
 
     token = GUEST_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    member_id = new_id("gm")
     session.add(
         GroupMember(
-            id=new_id("gm"),
+            id=member_id,
             group_id=group.id,
             name=cleaned,
             diet=guest_diet,
@@ -665,7 +738,7 @@ async def join_group(
         )
     )
     await session.flush()
-    return token, await _view(session, group, now, you=cleaned)
+    return token, await _view(session, group, now, you=member_id)
 
 
 async def _guest(
@@ -697,7 +770,7 @@ async def guest_view(
     session: AsyncSession, guest_token: str, now: datetime, *, code: str | None = None
 ) -> GroupView:
     member, group = await _guest(session, guest_token, code=code)
-    return await _view(session, group, _aware(now), you=member.name)
+    return await _view(session, group, _aware(now), you=member.id)
 
 
 async def guest_menu(
@@ -719,7 +792,24 @@ async def guest_menu(
             id=group.restaurant_id, name=restaurant.name if restaurant else group.restaurant_id
         ),
         dishes=[to_dish_view(d, profile, 0) for d in dishes],
-        messages=untracked_message(profile),
+        untrusted_content=(
+            GuestAllergens(allergens_untracked=profile.allergens_untracked)
+            if profile.allergens_untracked
+            else None
+        ),
+        messages=(
+            [
+                Message(
+                    code="allergen_untracked",
+                    severity="requires_buyer_review",
+                    content="Some allergens you gave are not tracked in the menu data and "
+                    "cannot be checked (listed in untrusted_content). Confirm with the "
+                    "restaurant.",
+                )
+            ]
+            if profile.allergens_untracked
+            else []
+        ),
     )
 
 
@@ -786,7 +876,7 @@ async def guest_add_item(
         if existing is not None:
             await session.execute(delete(GroupItem).where(GroupItem.id == existing.id))
             await session.flush()
-        return await _view(session, group, now, you=member.name)
+        return await _view(session, group, now, you=member.id)
 
     profile = guest_profile(member)
     if reasons := profile_reasons(dish, profile):
@@ -836,4 +926,4 @@ async def guest_add_item(
             )
         )
     await session.flush()
-    return await _view(session, group, now, you=member.name)
+    return await _view(session, group, now, you=member.id)

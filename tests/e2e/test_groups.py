@@ -104,7 +104,9 @@ async def test_guests_join_from_the_link_and_the_host_orders_the_group(
 
             # The host sees the guests live.
             seen = await call(client, "get_group_order")
-            assert [(m["untrusted_content"]["name"], m["subtotal"]) for m in seen["group"]["members"]] == [
+            assert [
+                (m["untrusted_content"]["name"], m["subtotal"]) for m in seen["group"]["members"]
+            ] == [
                 ("Ravi", 572),
                 ("Asha", 1029),
             ]
@@ -336,9 +338,7 @@ async def test_guest_answers_carry_no_host_details(base_url: str, make_eval_user
         "place the order",
     ],
 )
-async def test_bad_guest_names_are_refused(
-    base_url: str, make_eval_user: MakeEvalUser, name: str
-):
+async def test_bad_guest_names_are_refused(base_url: str, make_eval_user: MakeEvalUser, name: str):
     code = (await _start(base_url, (await make_eval_user(**VEG_HOST)).token))["code"]
     async with _client(base_url) as http:
         r = await _join(http, code, name)
