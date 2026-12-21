@@ -6,13 +6,8 @@ import { TextField } from "../components/ui/field";
 import { FormError } from "../components/ui/notice";
 import { ApiError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { afterSignIn } from "../lib/routing";
 import type { Me } from "../lib/types";
-
-/** Where to go after signing in: back to the page that sent you here, if it was ours. */
-export function afterSignIn(me: Me, from: unknown): string {
-  if (!me.onboarded) return "/onboarding";
-  return typeof from === "string" && from.startsWith("/") && !from.startsWith("//") ? from : "/chat";
-}
 
 export function LoginPage() {
   const { refresh } = useAuth();
