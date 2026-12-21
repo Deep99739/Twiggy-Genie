@@ -46,7 +46,7 @@ from twiggy.core.types import (
     RestaurantRef,
 )
 from twiggy.core.users import get_profile, hold_addresses, resolve_address
-from twiggy.db.models import Address, Cart, Quote
+from twiggy.db.models import Address, Cart, Order, Quote
 
 AckReason = Literal["above_2000", "above_profile_budget"]
 
@@ -382,3 +382,33 @@ async def get_pending_quote(ctx: Ctx) -> PendingQuote | None:
         ack_reasons=cast(list[AckReason], list(quote.ack_reasons)),
         expires_at=quote.expires_at.astimezone(UTC),
     )
+
+
+class QuoteOutcome(BaseModel):
+    """What became of one of the caller's quotes: its status, and the order it placed."""
+
+    status: Literal["active", "superseded", "consumed"]
+    order_id: str | None
+
+
+async def get_quote_outcome(ctx: Ctx, confirmation_id: str) -> QuoteOutcome | None:
+    """The status of the caller's quote `confirmation_id` and the order it placed, if any.
+
+    None for an id that is not one of the caller's quotes (made up, or another user's).
+    Read only: no locks and no writes. The order comes from the orders table, which is
+    the source of truth for the link.
+    """
+    if not confirmation_id:
+        return None
+    row = (
+        await ctx.session.execute(
+            select(Quote.status, Order.id)
+            .outerjoin(Order, (Order.quote_id == Quote.id) & (Order.user_id == ctx.user_id))
+            .where(Quote.id == confirmation_id, Quote.user_id == ctx.user_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    status, order_id = row
+    # Validated against the Literal; the CHECK constraint keeps the column to those values.
+    return QuoteOutcome.model_validate({"status": status, "order_id": order_id})

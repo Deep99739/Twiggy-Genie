@@ -1,6 +1,7 @@
 """Genie reaches carts and orders only through /mcp, never through the core services.
 
-The one exception is the read-only pending-quote helper.
+The exceptions are the two read-only quote lookups: the pending quote, and what became of
+a quote the chat showed (its status and the order it placed).
 """
 
 import ast
@@ -8,7 +9,9 @@ from pathlib import Path
 
 GENIE = Path(__file__).resolve().parents[3] / "twiggy" / "genie"
 SERVICES = {"twiggy.core.cart", "twiggy.core.orders", "twiggy.core.quotes"}
-ALLOWED = {"twiggy.core.quotes": {"get_pending_quote", "PendingQuote"}}
+ALLOWED = {
+    "twiggy.core.quotes": {"get_pending_quote", "PendingQuote", "get_quote_outcome", "QuoteOutcome"}
+}
 
 
 def _violations(source: str) -> list[str]:
@@ -54,4 +57,5 @@ def test_the_check_catches_what_it_should():
         "twiggy.core.quotes.preview_order"
     ]
     assert _violations("from twiggy.core.quotes import get_pending_quote, PendingQuote") == []
+    assert _violations("from twiggy.core.quotes import get_quote_outcome, QuoteOutcome") == []
     assert _violations("from twiggy.core.tokens import mint_internal_token") == []

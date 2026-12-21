@@ -11,7 +11,13 @@ from twiggy.core.cart import add_to_cart, clear_cart, update_cart_item
 from twiggy.core.constants import CONFIRMATION_TTL_SECONDS
 from twiggy.core.errors import DomainError
 from twiggy.core.orders import place_order
-from twiggy.core.quotes import PendingQuote, get_pending_quote, preview_order
+from twiggy.core.quotes import (
+    PendingQuote,
+    QuoteOutcome,
+    get_pending_quote,
+    get_quote_outcome,
+    preview_order,
+)
 from twiggy.core.types import Ctx
 
 
@@ -106,4 +112,42 @@ async def test_reading_writes_nothing(veg: Ctx, db: AsyncSession):
     await preview_order(veg)
     await db.flush()
     assert await get_pending_quote(veg) is not None
+    assert not db.new and not db.dirty and not db.deleted
+
+
+# --- get_quote_outcome: what became of a confirmation the chat showed -----------------------
+
+
+async def test_quote_outcome_follows_the_quote(veg: Ctx, clock: Clock):
+    await add_to_cart(veg, dish_id="D0001")
+    first = await preview_order(veg)
+    outcome = await get_quote_outcome(veg, first.confirmation_id)
+    assert outcome == QuoteOutcome(status="active", order_id=None)
+
+    second = await preview_order(veg)  # supersedes the first
+    assert await get_quote_outcome(veg, first.confirmation_id) == QuoteOutcome(
+        status="superseded", order_id=None
+    )
+
+    placed = await place_order(veg, confirmation_id=second.confirmation_id)
+    assert await get_quote_outcome(veg, second.confirmation_id) == QuoteOutcome(
+        status="consumed", order_id=placed.order.order_id
+    )
+
+
+async def test_quote_outcome_is_none_for_unknown_or_foreign_ids(veg: Ctx, make_user: MakeUser):
+    await add_to_cart(veg, dish_id="D0001")
+    p = await preview_order(veg)
+    other = await make_user(diet="veg")
+    assert await get_quote_outcome(other, p.confirmation_id) is None
+    assert await get_quote_outcome(veg, "cnf_" + "0" * 32) is None
+    assert await get_quote_outcome(veg, "") is None
+
+
+async def test_quote_outcome_writes_nothing(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0001")
+    p = await preview_order(veg)
+    await place_order(veg, confirmation_id=p.confirmation_id)
+    await db.flush()
+    assert await get_quote_outcome(veg, p.confirmation_id) is not None
     assert not db.new and not db.dirty and not db.deleted
