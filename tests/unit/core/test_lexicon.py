@@ -5,6 +5,7 @@ and never drop a negation; for plain English it must change nothing the parser r
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,25 @@ def test_english_corpus_parses_the_same_after_normalising(query: str):
         ("biryani, anda aur nuts nahi", "biryani , no egg and nuts"),
         # ...and a negation with nothing before it negates what follows
         ("nahi anda", "no egg"),
+        # A leading Hinglish negation joins adjacent allergens with commas too (I1)...
+        ("bina anda jhinga", "without egg , prawn"),
+        ("bina jhinga anda biryani", "without prawn , egg biryani"),
+        ("bina kaju badam", "without cashew , almond"),
+        ("bina tree nut anda", "without tree nut , egg"),
+        ("nahi anda jhinga", "no egg , prawn"),
+        ("bina anda aur jhinga kaju", "without egg and prawn , cashew"),
+        # ...but an English leading negation is left exactly as the parser reads it
+        ("no egg prawn curry", "no egg prawn curry"),
+        ("without egg peanut", "without egg peanut"),
+        # More negation spellings, and clause words a negation never reaches past (M1)
+        ("anda nhi", "no egg"),
+        ("anda nai", "no egg"),
+        ("anda na", "no egg"),
+        ("jhinga mat", "no prawn"),
+        ("anda mat dalna", "no egg"),
+        ("anda nahi chahiye lekin biryani do", "biryani no egg"),
+        ("biryani magar jhinga mat", "biryani no prawn"),
+        ("biryani par anda nahi", "biryani no egg"),
         ("kam teekha paneer", "less spicy paneer"),
         ("teekha veg khana", "spicy veg"),
         ("shakahari biryani", "vegetarian biryani"),
@@ -166,3 +186,17 @@ def test_hinglish_exclusions_never_become_search_words(
 
 def test_ek_aur_does_not_reach_search():
     assert parse_query_diet(normalize_query("ek aur")).words == ()
+
+
+def test_no_dataset_word_is_rewritten_or_dropped():
+    """Every word of every dish name, restaurant name and cuisine normalises to itself, so
+    Hinglish fillers and negations ("na", "par", "mat") can never break a real search."""
+    dishes = json.loads((DATASET / "dishes.json").read_text())
+    restaurants = json.loads((DATASET / "restaurants.json").read_text())
+    text = [d["name"] for d in dishes] + [r["name"] + " " + r["cuisine"] for r in restaurants]
+    words = {w for t in text for w in re.findall(r"[a-z0-9]+", t.lower())}
+    assert len(words) > 100
+    for word in sorted(words):
+        assert normalize_query(word) == word, word
+    for name in sorted({d["name"] for d in dishes}):
+        assert normalize_query(name) == " ".join(re.findall(r"[a-z0-9]+", name.lower())), name

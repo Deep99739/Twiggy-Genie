@@ -203,6 +203,23 @@ HINGLISH_CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = 
     ("jhinga kari", set(), False, False, ["prawn", "curry"], []),
     ("anda free biryani", {"egg"}, False, False, ["biryani"], []),
     ("panner tikka bina anda", {"egg"}, False, False, ["paneer", "tikka"], []),
+    # Fix round 1, I1: a leading negation covers every adjacent allergen, like a trailing one
+    ("bina anda jhinga", {"egg", "shellfish"}, False, False, [], []),
+    ("bina jhinga anda biryani", {"egg", "shellfish"}, False, False, ["biryani"], []),
+    ("bina anda kaju", {"egg", "tree_nut"}, False, False, [], []),
+    ("bina kaju badam", {"tree_nut"}, False, False, [], []),
+    ("bina tree nut anda", {"tree_nut", "egg"}, False, False, [], []),
+    ("nahi anda jhinga", {"egg", "shellfish"}, False, False, [], []),
+    ("bina anda aur jhinga kaju", {"egg", "shellfish", "tree_nut"}, False, False, [], []),
+    # Fix round 1, M1: more negation spellings, and "lekin", "par", "magar" end a clause
+    ("anda nhi", {"egg"}, False, False, [], []),
+    ("anda nai", {"egg"}, False, False, [], []),
+    ("anda na", {"egg"}, False, False, [], []),
+    ("jhinga mat", {"shellfish"}, False, False, [], []),
+    ("anda mat dalna", {"egg"}, False, False, [], []),
+    ("anda nahi chahiye lekin biryani do", {"egg"}, False, False, ["biryani"], []),
+    ("biryani do par anda nahi", {"egg"}, False, False, ["biryani"], []),
+    ("biryani magar jhinga mat", {"shellfish"}, False, False, ["biryani"], []),
 ]
 
 

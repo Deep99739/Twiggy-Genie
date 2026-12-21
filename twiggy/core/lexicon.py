@@ -12,9 +12,12 @@ what it read before. On the way it:
 - drops filler words (`FILLER`: "mujhe", "chahiye", "ek", "do"...). Search ignores
   quantity, and "do" ("two", or "please do") is a prefix of "dosa", so it must go. The
   intent parser never sees this text, so "do" still means two there;
-- turns a trailing negation ("anda nahi", "anda ke bina", "jhinga se allergy") into the
-  parser's leading one, moved to the end of the query so it cannot swallow the words that
-  followed it: "anda ke bina biryani" -> "biryani without egg".
+- turns a trailing negation ("anda nahi", "anda nhi", "jhinga mat dalna", "anda ke bina",
+  "jhinga se allergy") into the parser's leading one, moved to the end of the query so it
+  cannot swallow the words that followed it: "anda ke bina biryani" -> "biryani without
+  egg". "lekin", "par" and "magar" (but) end a clause; a negation never reaches past one;
+- reads the list after a leading Hinglish negation ("bina anda jhinga") the same way, so
+  adjacent allergens are all negated: "without egg , prawn".
 
 A trailing negation covers the word before it, any words joined to it by "and", "or",
 "n", "plus", "nor", "&", "/" or "+", and any allergen joined by a comma or written right
@@ -70,6 +73,7 @@ FILLER: frozenset[str] = frozenset(
         *("bhi", "koi", "kar", "karo", "kardo", "mangwa", "mangwao", "mangao", "mangwado"),
         *("bhejo", "thoda", "zara", "bahut", "zyada", "jyada", "yaar", "bhai", "andar"),
         *("tak", "sirf", "abhi", "jo", "acha", "accha", "achha", "wo", "woh", "ye", "yeh"),
+        *("dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"),
     }
 )
 
@@ -78,7 +82,11 @@ FILLER: frozenset[str] = frozenset(
 _CLAUSE_END = frozenset(
     {"chahiye", "chahie", "chaiye", "chahiya", "do", "dedo", "de", "dena", "hai", "hain"}
     | {"ho", "hoon", "hu", "mangwa", "mangwao", "mangao", "mangwado", "bhejo", "kardo"}
+    | {"dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"}
 )
+
+# Trailing negations: "anda nahi", "jhinga mat (dalna)".
+_TRAILING_NO = frozenset({"nahi", "nahin", "nahii", "nhi", "nai", "na", "mat"})
 
 # Hindi connectives in the parser's words. "bina" is handled with the negations below.
 _CONNECTIVES: dict[str, str] = {
@@ -109,12 +117,19 @@ class _Trailing:
         self.words = words
 
 
+class _Leading:
+    """A leading Hinglish negation ("bina anda"), before the list it negates is read."""
+
+    def __init__(self, *words: str) -> None:
+        self.words = words
+
+
 class _Stop:
     """A dropped clause-ending filler: a trailing negation never reaches past it."""
 
 
 _STOP = _Stop()
-type _Token = str | _Trailing | _Stop
+type _Token = str | _Trailing | _Leading | _Stop
 
 
 def _read(tokens: list[str]) -> list[_Token]:
@@ -136,14 +151,15 @@ def _read(tokens: list[str]) -> list[_Token]:
             out.append(_Trailing("allergic", "to"))
             i += 2
             continue
-        if t in ("nahi", "nahin", "nahii"):
+        if t in _TRAILING_NO:
             out.append(_Trailing("no"))
         elif t in ("allergy", "allergies"):
             out.append(_Trailing("allergic", "to"))
         elif t == "bina":
             # "bina anda" leads; "anda bina" (then only fillers, a comma or the end) trails.
             rest = [w for w in tokens[i + 1 :] if w not in FILLER]
-            out.append("without" if rest and rest[0] not in _PUNCTUATION else _Trailing("without"))
+            leads = rest and rest[0] not in _PUNCTUATION
+            out.append(_Leading("without") if leads else _Trailing("without"))
         elif t in _CLAUSE_END:
             out.append(_STOP)
         elif t not in FILLER:
@@ -196,6 +212,58 @@ def _negated_list(words: list[_Token]) -> list[list[str]] | None:
     return items
 
 
+def _item_at(tokens: list[_Token], i: int) -> tuple[int, bool] | None:
+    """The item starting at tokens[i]: (its length, whether it is an allergen), or None."""
+    first = tokens[i]
+    if not isinstance(first, str) or first in _PUNCTUATION | _LIST_JOINERS | _NEGATIONS:
+        return None
+    if first in _MARKERS:
+        return None
+    pair = [w for w in tokens[i : i + 2] if isinstance(w, str)]
+    if len(pair) == 2 and _is_allergen(pair):  # "tree nut", "shell fish"
+        return 2, True
+    return 1, _is_allergen([first])
+
+
+def _expand_leading(tokens: list[_Token]) -> list[_Token]:
+    """Each leading Hinglish negation, with its list read the way a trailing one is.
+
+    The list goes on across joiners, and across an adjacent allergen, which gets a comma
+    so the parser negates it too: "bina anda jhinga" -> "without egg , prawn". It ends at
+    the first adjacent word that is not an allergen, which stays a search word ("bina anda
+    biryani"). English negations are never marked, so the parser reads them unchanged.
+    """
+    out: list[_Token] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if not isinstance(token, _Leading):
+            out.append(token)
+            continue
+        out += token.words
+        joined = True  # right after the negation or a joiner, any item belongs to the list
+        while i < len(tokens):
+            t = tokens[i]
+            if isinstance(t, str) and t in _LIST_JOINERS | {","}:
+                out.append(t)
+                i += 1
+                joined = True
+                continue
+            found = _item_at(tokens, i)
+            if found is None:
+                break
+            size, allergen = found
+            if not joined:
+                if not allergen:
+                    break
+                out.append(",")
+            out += tokens[i : i + size]
+            i += size
+            joined = False
+    return out
+
+
 def normalize_query(text: str) -> str:
     """The query in the dataset's spelling and the diet parser's words (see the docstring)."""
     out: list[_Token] = []
@@ -206,8 +274,8 @@ def normalize_query(text: str) -> str:
         elif (items := _negated_list(out)) is not None:
             moved += [*token.words, *(w for item in items for w in item)]
         else:
-            out += token.words  # nothing before it: it negates what follows
-    words = [w for w in out if isinstance(w, str)] + moved
+            out.append(_Leading(*token.words))  # nothing before it: it negates what follows
+    words = [w for w in _expand_leading(out) if isinstance(w, str)] + moved
     while words and words[0] in _PUNCTUATION:
         words.pop(0)
     while words and words[-1] in _PUNCTUATION:
