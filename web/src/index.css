@@ -1,0 +1,109 @@
+@import "@fontsource-variable/bricolage-grotesque/opsz.css";
+@import "tailwindcss";
+
+/* Tokens: see docs/design-notes.md. One family (Bricolage Grotesque), set by optical size. */
+@theme {
+  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-leaf: #1f4d3a;
+  --color-leaf-deep: #163a2b;
+  --color-leaf-soft: #dfe9e2;
+  --color-steel: #eceeeb;
+  --color-paper: #ffffff;
+  --color-ink: #18211c;
+  --color-muted: #56655c;
+  --color-line: #cfd7d1;
+  --color-turmeric: #efb23a;
+  --color-turmeric-soft: #fbefd2;
+  --color-chili: #b3261e;
+  --color-chili-soft: #f8e3e1;
+  --color-mark-veg: #1d8a3c;
+  --color-mark-nonveg: #8a3417;
+  --color-mark-egg: #c27c0e;
+
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.55;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.5625rem;
+  --text-xl--line-height: 1.2;
+  --text-2xl: 1.953rem;
+  --text-2xl--line-height: 1.12;
+  --text-3xl: 2.441rem;
+  --text-3xl--line-height: 1.05;
+  --text-4xl: 3.815rem;
+  --text-4xl--line-height: 0.98;
+
+  --radius-control: 0.625rem;
+  --radius-panel: 1rem;
+
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-steel text-ink font-sans antialiased;
+    font-optical-sizing: auto;
+    font-variation-settings: "opsz" 14;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    font-variation-settings: normal;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-turmeric);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--color-turmeric-soft);
+  }
+}
+
+/* Display type: large optical size, tight tracking. */
+@utility display {
+  font-variation-settings: "opsz" 96;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@utility animate-reveal {
+  animation: reveal 420ms var(--ease-out-quart) both;
+}
