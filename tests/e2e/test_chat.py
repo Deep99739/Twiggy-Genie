@@ -967,3 +967,21 @@ async def test_voice_false_is_the_plain_stream(chat: Chat, base_url: str, token:
     assert r.status_code == 200
     events = parse_sse(r.text)
     assert [e["type"] for e in events] == ["text", "usage", "done"]
+
+
+async def test_a_503_on_the_primary_model_still_completes_the_turn(
+    chat: Chat, token: str, orders: Orders
+):
+    """The primary model is unavailable for two of the three calls; the fallback serves them
+    (tool calls and the streamed text included) and the turn ends as if nothing happened."""
+    steps = preview_steps()
+    steps[0] = {**steps[0], "primary_fails_with": 503}
+    steps[2] = {**steps[2], "primary_fails_with": 503}
+    t = await chat(token, "one mysore masala dosa", {"intent": ORDER, "steps": steps})
+    assert t.of("error") == [] and t.of("notice") == []
+    assert t.tool_calls == ["add_to_cart", "preview_order"]
+    assert [e["ok"] for e in t.of("tool_end")] == [True, True]
+    assert [p["stage"] for p in t.of("preview")] == ["confirm"]
+    assert t.text == "Here is your order."
+    assert t.usage["model"] == "mock-fallback"  # the model that served the last call
+    assert await orders(token) == []

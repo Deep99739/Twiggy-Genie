@@ -70,6 +70,40 @@ def test_every_problem_is_named_at_once():
     assert "short-secret-value" not in text
 
 
+MODEL_SETTINGS = (
+    "GENIE_MODEL",
+    "GENIE_FALLBACK_MODEL",
+    "GENIE_INTENT_MODEL",
+    "GENIE_INTENT_FALLBACK_MODEL",
+)
+
+
+@pytest.mark.parametrize("setting", MODEL_SETTINGS)
+@pytest.mark.parametrize(
+    "spec", ["anthropic:claude", "openai:gpt-5", "gemini-3-flash-preview", "groq:", "GOOGLE:x"]
+)
+def test_production_refuses_a_model_spec_that_does_not_parse(setting: str, spec: str):
+    with pytest.raises(ValidationError) as e:
+        _settings(**{**PRODUCTION, setting: spec})
+    text = str(e.value)
+    assert setting in text and "production" in text and "groq or google" in text
+
+
+def test_production_starts_with_the_default_models_and_with_no_fallbacks():
+    settings = _settings(**PRODUCTION)
+    assert parse_spec(settings.GENIE_MODEL)[0] == "google"
+    assert settings.GENIE_FALLBACK_MODEL is not None
+    bare = _settings(**PRODUCTION, GENIE_FALLBACK_MODEL=None, GENIE_INTENT_FALLBACK_MODEL=None)
+    assert bare.GENIE_FALLBACK_MODEL is None and bare.GENIE_INTENT_FALLBACK_MODEL is None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_fallback_means_no_fallback(blank: str):
+    settings = _settings(GENIE_FALLBACK_MODEL=blank, GENIE_INTENT_FALLBACK_MODEL=blank)
+    assert settings.GENIE_FALLBACK_MODEL is None
+    assert settings.GENIE_INTENT_FALLBACK_MODEL is None
+
+
 def test_unknown_env_is_refused():
     with pytest.raises(ValidationError):
         _settings(ENV="staging")
@@ -104,7 +138,10 @@ def test_env_example_has_no_anthropic_settings_and_parses_as_groq_or_google():
     text = ENV_EXAMPLE.read_text()
     assert "anthropic" not in text.lower()
     values = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", text, flags=re.MULTILINE))
-    for name in ("GENIE_MODEL", "GENIE_INTENT_MODEL", "EVAL_JUDGE_MODEL"):
+    for name in (*MODEL_SETTINGS, "EVAL_JUDGE_MODEL"):
         assert parse_spec(values[name])[0] in ("groq", "google")
+    # The example shows the defaults: Gemini first, Groq behind it.
+    for name in MODEL_SETTINGS:
+        assert values[name] == Settings.model_fields[name].default, name
     # The placeholder secret must not pass production's length check if copied as is.
     assert len(values["INTERNAL_TOKEN_SECRET"]) < MIN_INTERNAL_SECRET_CHARS

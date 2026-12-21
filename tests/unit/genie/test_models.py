@@ -3,22 +3,48 @@
 Every request here goes to a fake transport with fake keys: no test talks to Groq or Google.
 """
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
 import httpx2
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import (
+    FallbackExceptionGroup,
+    ModelConnectionError,
+    ModelHTTPError,
+    ModelQuotaExceededError,
+    ModelRequestRejectedError,
+    ModelRequestTimeout,
+    ModelTimeoutError,
+    ModelUnavailableError,
+    UnexpectedModelBehavior,
+)
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models import Model
+from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.groq import GroqModel
 
 from twiggy.config import Settings, get_settings
 from twiggy.genie.models import (
+    AUTH_COOLDOWN_SECONDS,
     DEFAULT_COOLDOWN_SECONDS,
+    FIRST_EVENT_TIMEOUT_SECONDS,
     KeyPool,
     MockStep,
     MockToolCall,
@@ -26,8 +52,14 @@ from twiggy.genie.models import (
     PooledTransport2,
     build_model,
     clear_model_cache,
+    genie_intent_model,
+    genie_model,
     mock_model,
     resolve_model,
+    resolve_with_fallback,
+    served_models,
+    should_fall_back,
+    with_fallback,
 )
 
 FAKE_KEYS = ["gsk_fake_key_one_000", "gsk_fake_key_two_111", "gsk_fake_key_three_222"]
@@ -126,10 +158,13 @@ def test_missing_keys_name_the_setting(settings_env: pytest.MonkeyPatch):
         resolve_model("google:gemini-3.8-flash")
 
 
-def test_default_model_ids_are_groq():
+def test_default_models_are_gemini_with_groq_fallbacks():
     settings = Settings.model_construct()  # defaults only, no .env or environment
-    for spec in (settings.GENIE_MODEL, settings.GENIE_INTENT_MODEL, settings.EVAL_JUDGE_MODEL):
-        assert spec.startswith("groq:"), spec
+    assert settings.GENIE_MODEL == "google:gemini-3-flash-preview"
+    assert settings.GENIE_INTENT_MODEL == "google:gemini-3.1-flash-lite"
+    assert settings.GENIE_FALLBACK_MODEL == "groq:openai/gpt-oss-120b"
+    assert settings.GENIE_INTENT_FALLBACK_MODEL == "groq:openai/gpt-oss-20b"
+    assert settings.EVAL_JUDGE_MODEL.startswith("groq:")
 
 
 def test_settings_never_show_keys(settings_env: pytest.MonkeyPatch):
@@ -343,6 +378,119 @@ async def test_other_errors_do_not_cool_keys(pool: KeyPool):
     assert pool.available_slots() == [0, 1, 2]
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_rejected_key_is_retired_and_the_request_moves_on(
+    pool: KeyPool, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture, status: int
+):
+    caplog.set_level(logging.DEBUG)
+    bodies: list[bytes] = []
+
+    def answer(key: str, attempt: int) -> httpx.Response:
+        if key == FAKE_KEYS[0]:
+            return httpx.Response(status, json={"error": {"message": "Invalid API Key"}})
+        return ok()
+
+    upstream = Upstream(answer)
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return upstream(request)
+
+    transport = PooledTransport(
+        pool, header="authorization", prefix="Bearer ", wrapped=httpx.MockTransport(recording)
+    )
+    r = await post(transport, body=b'{"same":"request"}')
+    assert r.status_code == 200
+    assert upstream.keys == [FAKE_KEYS[0], FAKE_KEYS[1]]
+    assert bodies == [b'{"same":"request"}'] * 2
+    # Retired for about an hour, not a rate-limit minute.
+    assert AUTH_COOLDOWN_SECONDS >= 3600
+    assert pool.seconds_until_free(0) == pytest.approx(AUTH_COOLDOWN_SECONDS)
+    upstream.keys.clear()
+    for _ in range(4):
+        await post(transport)
+    assert FAKE_KEYS[0] not in upstream.keys
+    fake_clock.advance(AUTH_COOLDOWN_SECONDS)
+    assert 0 in pool.available_slots()
+    # The log names the slot and the status, never the key.
+    assert f"#1 of {len(FAKE_KEYS)}" in caplog.text and str(status) in caplog.text
+    for key in FAKE_KEYS:
+        assert key not in caplog.text
+
+
+async def test_gemini_reports_a_bad_key_as_a_400_and_it_is_retired(fake_clock: FakeClock):
+    google_pool = KeyPool(["AIza_fake_1", "AIza_fake_2"], provider="google", clock=fake_clock)
+    seen: list[str] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.headers["x-goog-api-key"])
+        if len(seen) == 1:
+            return httpx2.Response(
+                400,
+                json={
+                    "error": {
+                        "code": 400,
+                        "message": "API key expired. Please renew the API key.",
+                        "status": "INVALID_ARGUMENT",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                "reason": "API_KEY_INVALID",
+                            }
+                        ],
+                    }
+                },
+            )
+        return httpx2.Response(200, json={"ok": True})
+
+    transport = PooledTransport2(
+        google_pool, header="x-goog-api-key", wrapped=httpx2.MockTransport(answer)
+    )
+    async with httpx2.AsyncClient(transport=transport, base_url="https://g.test") as client:
+        r = await client.post("/x", content=b"{}", headers={"x-goog-api-key": "placeholder"})
+    assert r.status_code == 200
+    assert seen == ["AIza_fake_1", "AIza_fake_2"]
+    assert google_pool.available_slots() == [1]
+
+
+async def test_an_ordinary_400_is_returned_as_is_and_retires_nothing(pool: KeyPool):
+    body = {"error": {"message": "tool schema is invalid", "type": "invalid_request_error"}}
+    upstream = Upstream(lambda key, n: httpx.Response(400, json=body))
+    r = await post(transport_for(pool, upstream))
+    assert r.status_code == 400 and r.json() == body
+    assert upstream.keys == [FAKE_KEYS[0]]
+    assert pool.available_slots() == [0, 1, 2]
+
+
+async def test_when_every_key_is_rejected_the_answer_is_a_keyless_429(
+    pool: KeyPool, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.DEBUG)
+    upstream = Upstream(lambda key, n: httpx.Response(401, json={"error": {"message": "bad"}}))
+    r = await post(transport_for(pool, upstream))
+    assert upstream.keys == FAKE_KEYS  # each key tried once
+    assert r.status_code == 429 and r.headers["x-should-retry"] == "false"
+    assert "groq API keys" in r.json()["error"]["message"]
+    for key in FAKE_KEYS:
+        assert key not in r.text + caplog.text
+
+
+async def test_groq_model_skips_an_expired_key(pool: KeyPool):
+    def answer(key: str, attempt: int) -> httpx.Response:
+        if key == FAKE_KEYS[0]:
+            return httpx.Response(
+                401, json={"error": {"message": "Invalid API Key", "code": "invalid_api_key"}}
+            )
+        return httpx.Response(200, json=groq_completion("namaste"))
+
+    upstream = Upstream(answer)
+    model = build_model(
+        "groq:openai/gpt-oss-20b", pool=pool, transport=httpx.MockTransport(upstream)
+    )
+    assert (await Agent(model).run("hi")).output == "namaste"
+    assert upstream.keys == [FAKE_KEYS[0], FAKE_KEYS[1]]
+
+
 async def test_httpx2_transport_does_the_same(pool: KeyPool):
     seen: list[str] = []
 
@@ -465,6 +613,249 @@ async def test_google_model_all_keys_cooling(fake_clock: FakeClock):
     assert "AIza_fake_1" not in str(e.value) + repr(e.value)
 
 
+# ---------------------------------------------------------------- fallback
+
+
+def category_error(category: Any, status: int) -> ModelHTTPError:
+    return ModelHTTPError.for_category(category, status_code=status, model_name="primary")
+
+
+@pytest.mark.parametrize(
+    ("error", "falls_back"),
+    [
+        (ModelHTTPError(503, "primary"), True),
+        (ModelHTTPError(500, "primary"), True),
+        (ModelHTTPError(502, "primary"), True),
+        (ModelHTTPError(504, "primary"), True),
+        (ModelHTTPError(429, "primary"), True),  # every key cooling down
+        (ModelHTTPError(413, "primary"), True),  # Groq: request above the tokens-per-minute
+        (ModelHTTPError(408, "primary"), True),
+        (ModelHTTPError(404, "primary"), True),  # the model is not served for these keys
+        (ModelHTTPError(401, "primary"), True),
+        (ModelHTTPError(403, "primary"), True),
+        (category_error(ModelUnavailableError, 503), True),
+        (category_error(ModelQuotaExceededError, 400), True),  # Gemini: enable billing
+        (ModelConnectionError("primary", "connection refused"), True),
+        (ModelTimeoutError("primary", "read timed out"), True),
+        (ModelRequestTimeout("primary", 45, setting="first_event_timeout"), True),
+        # A request the provider refuses as invalid fails the same way on the fallback.
+        (ModelHTTPError(400, "primary"), False),
+        (ModelHTTPError(422, "primary"), False),
+        (ModelRequestRejectedError("primary", "invalid tool schema"), False),
+        (UnexpectedModelBehavior("bad output"), False),
+        (RuntimeError("a bug"), False),
+    ],
+)
+def test_which_errors_fall_back(error: Exception, falls_back: bool):
+    assert should_fall_back(error) is falls_back
+
+
+def _failing(status: int, calls: list[str]) -> FunctionModel:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append("primary")
+        raise ModelHTTPError(status, "primary", body={"error": "unavailable"})
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        calls.append("primary")
+        raise ModelHTTPError(status, "primary", body={"error": "unavailable"})
+        yield ""  # pragma: no cover - makes this an async generator
+
+    return FunctionModel(respond, stream_function=stream, model_name="primary")
+
+
+def _serving(calls: list[str]) -> FunctionModel:
+    """Calls a `ping` tool once, then says what it got."""
+
+    def called_ping(messages: list[ModelMessage]) -> bool:
+        return any(
+            isinstance(part, ToolReturnPart) for m in messages for part in getattr(m, "parts", [])
+        )
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append("fallback")
+        if called_ping(messages):
+            return ModelResponse(parts=[TextPart("pong, from the fallback")])
+        return ModelResponse(parts=[ToolCallPart("ping", {}, tool_call_id="c1")])
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | DeltaToolCalls]:
+        calls.append("fallback")
+        if called_ping(messages):
+            yield "pong, "
+            yield "from the fallback"
+        else:
+            yield {0: DeltaToolCall(name="ping", json_args="{}", tool_call_id="c1")}
+
+    return FunctionModel(respond, stream_function=stream, model_name="fallback")
+
+
+def _ping_agent(model: Model) -> tuple[Agent[None, str], list[bool]]:
+    agent: Agent[None, str] = Agent(model)
+    pinged: list[bool] = []
+
+    @agent.tool_plain
+    def ping() -> str:
+        pinged.append(True)
+        return "pong"
+
+    return agent, pinged
+
+
+async def test_a_503_on_the_primary_is_served_by_the_fallback(caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.INFO)
+    calls: list[str] = []
+    agent, pinged = _ping_agent(with_fallback(_failing(503, calls), _serving(calls)))
+    with served_models() as served:
+        result = await agent.run("ping it")
+    assert result.output == "pong, from the fallback"
+    assert pinged == [True]  # tool calling works through the fallback
+    assert calls == ["primary", "fallback", "primary", "fallback"]
+    assert served == ["fallback", "fallback"]
+    assert "primary" in caplog.text and "503" in caplog.text
+
+
+async def test_the_fallback_streams_with_tool_calls():
+    calls: list[str] = []
+    agent, pinged = _ping_agent(with_fallback(_failing(503, calls), _serving(calls)))
+    texts: list[str] = []
+    with served_models() as served:
+        async with agent.run_stream_events("ping it") as run:
+            async for event in run:
+                if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+                    texts.append(event.delta.content_delta)
+                elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+                    texts.append(event.part.content)
+    assert "".join(texts) == "pong, from the fallback"
+    assert pinged == [True]
+    assert served == ["fallback", "fallback"]
+
+
+async def test_a_validation_error_does_not_fall_back():
+    calls: list[str] = []
+    agent, _ = _ping_agent(with_fallback(_failing(400, calls), _serving(calls)))
+    with pytest.raises(ModelHTTPError) as e:
+        await agent.run("ping it")
+    assert e.value.status_code == 400
+    assert calls == ["primary"]
+
+
+async def test_when_both_fail_the_run_fails():
+    calls: list[str] = []
+    agent, _ = _ping_agent(with_fallback(_failing(503, calls), _failing(502, calls)))
+    with pytest.raises(FallbackExceptionGroup):
+        await agent.run("ping it")
+    assert calls == ["primary", "primary"]
+
+
+async def test_a_primary_with_no_first_event_in_time_falls_back():
+    calls: list[str] = []
+
+    async def stuck(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        calls.append("primary")
+        await asyncio.sleep(30)
+        yield "too late"  # pragma: no cover
+
+    async def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("streamed only")  # pragma: no cover
+
+    primary = FunctionModel(
+        never, stream_function=stuck, model_name="primary", settings={"first_event_timeout": 0.05}
+    )
+    agent, _ = _ping_agent(with_fallback(primary, _serving(calls)))
+    with served_models() as served:
+        async with agent.run_stream_events("ping it") as run:
+            async for _ in run:
+                pass
+    assert calls[:2] == ["primary", "fallback"]
+    assert served[-1] == "fallback"
+
+
+def test_built_models_wait_a_bounded_time_for_their_first_event(pool: KeyPool):
+    model = build_model("groq:openai/gpt-oss-120b", pool=pool)
+    assert model.settings is not None
+    assert model.settings.get("first_event_timeout") == FIRST_EVENT_TIMEOUT_SECONDS
+    assert 10 <= FIRST_EVENT_TIMEOUT_SECONDS <= 120
+
+
+def test_with_no_fallback_the_primary_is_used_as_is():
+    primary = _serving([])
+    assert with_fallback(primary, None) is primary
+
+
+def test_resolve_with_fallback(settings_env: pytest.MonkeyPatch):
+    settings_env.setenv("GROQ_API_KEYS", ",".join(FAKE_KEYS))
+    settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
+    model = resolve_with_fallback("google:gemini-3-flash-preview", "groq:openai/gpt-oss-120b")
+    assert isinstance(model, FallbackModel)
+    primary, fallback = model.models
+    assert isinstance(primary, GoogleModel) and primary.model_name == "gemini-3-flash-preview"
+    assert isinstance(fallback, GroqModel) and fallback.model_name == "openai/gpt-oss-120b"
+    # Built once per process, and the parts are the registry's own models.
+    assert (
+        resolve_with_fallback("google:gemini-3-flash-preview", "groq:openai/gpt-oss-120b") is model
+    )
+    assert primary is resolve_model("google:gemini-3-flash-preview")
+    # No fallback, or the same spec twice: the primary alone.
+    assert resolve_with_fallback("google:gemini-3-flash-preview", None) is primary
+    assert (
+        resolve_with_fallback("google:gemini-3-flash-preview", "google:gemini-3-flash-preview")
+        is primary
+    )
+
+
+def test_a_fallback_without_keys_is_skipped_with_a_warning(
+    settings_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
+    settings_env.setenv("GROQ_API_KEYS", "")
+    model = resolve_with_fallback("google:gemini-3-flash-preview", "groq:openai/gpt-oss-120b")
+    assert isinstance(model, GoogleModel)
+    assert "GROQ_API_KEYS" in caplog.text
+
+
+def test_genie_and_intent_models_come_from_the_settings(settings_env: pytest.MonkeyPatch):
+    settings_env.setenv("GROQ_API_KEYS", ",".join(FAKE_KEYS))
+    settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
+    settings_env.setenv("GENIE_MODEL", "google:gemini-3-flash-preview")
+    settings_env.setenv("GENIE_FALLBACK_MODEL", "groq:openai/gpt-oss-120b")
+    settings_env.setenv("GENIE_INTENT_MODEL", "google:gemini-3.1-flash-lite")
+    settings_env.setenv("GENIE_INTENT_FALLBACK_MODEL", "")
+    genie = genie_model()
+    assert isinstance(genie, FallbackModel)
+    assert [m.model_name for m in genie.models] == ["gemini-3-flash-preview", "openai/gpt-oss-120b"]
+    intent = genie_intent_model()
+    assert isinstance(intent, GoogleModel) and intent.model_name == "gemini-3.1-flash-lite"
+
+
+async def test_a_gemini_503_is_served_by_groq_through_the_real_sdks(fake_clock: FakeClock):
+    google_calls: list[str] = []
+
+    def gemini(request: httpx2.Request) -> httpx2.Response:
+        google_calls.append(str(request.url))
+        return httpx2.Response(
+            503,
+            json={"error": {"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}},
+        )
+
+    groq_upstream = Upstream(lambda key, n: httpx.Response(200, json=groq_completion("namaste")))
+    primary = build_model(
+        "google:gemini-3-flash-preview",
+        pool=KeyPool(["AIza_fake_1"], provider="google", clock=fake_clock),
+        transport=httpx2.MockTransport(gemini),
+    )
+    fallback = build_model(
+        "groq:openai/gpt-oss-120b",
+        pool=KeyPool(FAKE_KEYS, provider="groq", clock=fake_clock),
+        transport=httpx.MockTransport(groq_upstream),
+    )
+    with served_models() as served:
+        result = await Agent(with_fallback(primary, fallback)).run("hi")
+    assert result.output == "namaste"
+    assert google_calls and groq_upstream.keys == [FAKE_KEYS[0]]
+    assert served == ["openai/gpt-oss-20b"]  # the name the provider answered with
+
+
 # ---------------------------------------------------------------- mock_model
 
 
@@ -472,6 +863,34 @@ async def test_google_model_all_keys_cooling(fake_clock: FakeClock):
 def allow_mocks(settings_env: pytest.MonkeyPatch) -> None:
     settings_env.setenv("ALLOW_MOCK_MODELS", "1")
     get_settings.cache_clear()
+
+
+async def test_a_mock_step_can_fail_on_the_primary_and_be_served_by_the_fallback(
+    allow_mocks: None,
+):
+    model = mock_model(
+        [
+            MockStep(tool_calls=[MockToolCall(name="ping")], primary_fails_with=503),
+            MockStep(text="done"),
+        ]
+    )
+    assert isinstance(model, FallbackModel)
+    agent, pinged = _ping_agent(model)
+    with served_models() as served:
+        assert (await agent.run("go")).output == "done"
+    assert pinged == [True]
+    assert served == ["mock-fallback", "mock"]
+
+
+def test_a_mock_model_without_failures_is_a_plain_mock(allow_mocks: None):
+    model = mock_model([MockStep(text="hi")])
+    assert not isinstance(model, FallbackModel) and model.model_name == "mock"
+
+
+@pytest.mark.parametrize("status", [200, 399, 600])
+def test_a_mock_failure_must_be_an_http_error_status(status: int):
+    with pytest.raises(ValueError):
+        MockStep(text="x", primary_fails_with=status)
 
 
 def test_mock_model_is_refused_unless_allowed(settings_env: pytest.MonkeyPatch):
