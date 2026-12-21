@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { toolLabel } from "./labels";
+
+describe("toolLabel", () => {
+  it("says what each known tool is doing while it runs", () => {
+    expect(toolLabel("search_restaurants", {}, "running")).toBe("Searching restaurants near you…");
+    expect(toolLabel("get_menu", {}, "running")).toBe("Reading the menu…");
+    expect(toolLabel("add_to_cart", {}, "running")).toBe("Adding to your cart…");
+    expect(toolLabel("update_cart_item", {}, "running")).toBe("Updating your cart…");
+    expect(toolLabel("preview_order", {}, "running")).toBe("Pricing your order…");
+    expect(toolLabel("view_cart", {}, "running")).toBe("Working…");
+  });
+
+  it("summarises each known tool's result from the server's data", () => {
+    const restaurants = Array.from({ length: 6 }, (_, i) => ({ id: `R${i}` }));
+    expect(toolLabel("search_restaurants", {}, "done", { ok: true, restaurants })).toBe("Found 6 restaurants");
+    expect(toolLabel("search_restaurants", {}, "done", { ok: true, restaurants: [{}] })).toBe("Found 1 restaurant");
+
+    const dishes = Array.from({ length: 25 }, (_, i) => ({ compatible: i < 18 }));
+    expect(toolLabel("get_menu", {}, "done", { ok: true, dishes })).toBe("25 dishes, 18 fit your diet");
+
+    const cart = { lines: [{ dish_id: "D0001", name: "Mysore Masala Dosa", quantity: 1 }] };
+    expect(toolLabel("add_to_cart", { dish_id: "D0001" }, "done", { ok: true, cart })).toBe(
+      "Added 1 × Mysore Masala Dosa",
+    );
+    expect(toolLabel("add_to_cart", { dish_id: "D0001", quantity: 2 }, "done", { ok: true, cart })).toBe(
+      "Added 2 × Mysore Masala Dosa",
+    );
+    expect(toolLabel("update_cart_item", {}, "done", { ok: true })).toBe("Cart updated");
+    expect(toolLabel("view_cart", {}, "done", { ok: true })).toBe("Done");
+  });
+
+  it("names a blocked dish's reason", () => {
+    expect(
+      toolLabel("add_to_cart", {}, "error", { ok: false, error: { code: "allergen_conflict", message: "Contains peanut" } }),
+    ).toBe("Blocked: contains peanut");
+    // The real refusal: the reason is in details, the message is written for an agent.
+    expect(
+      toolLabel("add_to_cart", { dish_id: "D0010" }, "error", {
+        ok: false,
+        error: {
+          code: "allergen_conflict",
+          message: "Lemon Rice cannot be added: Contains peanut, which you are allergic to.",
+          details: { blocked_reasons: [{ code: "allergen_conflict", detail: "Contains peanut, which you are allergic to." }] },
+        },
+      }),
+    ).toBe("Blocked: contains peanut");
+  });
+
+  it("quotes the preview's total", () => {
+    expect(toolLabel("preview_order", {}, "done", { ok: true, order_preview: { bill: { total: 343 } } })).toBe(
+      "Order ready to confirm: ₹343",
+    );
+    expect(toolLabel("preview_order", {}, "done", { ok: true, order_preview: { bill: { total: 2058 } } })).toBe(
+      "Order ready to confirm: ₹2,058",
+    );
+  });
+
+  it("never throws on a result missing the fields it reads", () => {
+    expect(toolLabel("search_restaurants", {}, "done", { ok: true })).toBe("Found 0 restaurants");
+    expect(toolLabel("add_to_cart", {}, "done", { ok: true })).toBe("Added to your cart");
+    expect(toolLabel("preview_order", {}, "done", { ok: true })).toBe("Order ready to confirm");
+    expect(toolLabel("get_menu", {}, "error", { ok: false })).toBe("Couldn't finish that step");
+  });
+});
