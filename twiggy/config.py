@@ -1,11 +1,19 @@
 from functools import lru_cache
+from typing import Literal, Self
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MIN_INTERNAL_SECRET_CHARS = 32
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # hide_input_in_errors: a validation error must never print a value (secrets, the
+    # database password); it names the setting instead.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
+    ENV: Literal["dev", "test", "production"] = "dev"
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     DATABASE_URL: str = "postgresql+asyncpg://localhost/twiggy_dev"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://localhost/twiggy_test"
     APP_URL: str = "http://127.0.0.1:8000"
@@ -17,6 +25,35 @@ class Settings(BaseSettings):
     GENIE_INTENT_MODEL: str = "anthropic:claude-haiku-5-5"
     ALLOW_MOCK_MODELS: bool = False
     EVAL_JUDGE_MODEL: str = "anthropic:claude-haiku-5-5"
+
+    @field_validator("LOG_LEVEL", mode="before")
+    @classmethod
+    def _upper_log_level(cls, value: object) -> object:
+        return value.strip().upper() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _refuse_unsafe_production(self) -> Self:
+        """In production, refuse to start without the settings that keep it safe."""
+        if self.ENV != "production":
+            return self
+        problems: list[str] = []
+        if len(self.INTERNAL_TOKEN_SECRET or "") < MIN_INTERNAL_SECRET_CHARS:
+            problems.append(
+                f"INTERNAL_TOKEN_SECRET must be set, at least {MIN_INTERNAL_SECRET_CHARS} "
+                "characters (Genie's internal tokens are signed with it)"
+            )
+        if not self.COOKIE_SECURE:
+            problems.append("COOKIE_SECURE must be true (session cookies only over HTTPS)")
+        if self.TRUSTED_PROXY_HOPS < 1:
+            problems.append(
+                "TRUSTED_PROXY_HOPS must be at least 1 (behind the host's proxy, otherwise "
+                "every client shares the proxy's rate-limit bucket)"
+            )
+        if self.ALLOW_MOCK_MODELS:
+            problems.append("ALLOW_MOCK_MODELS must be false (mock models are for tests)")
+        if problems:
+            raise ValueError("ENV=production refuses to start: " + "; ".join(problems) + ".")
+        return self
 
 
 @lru_cache

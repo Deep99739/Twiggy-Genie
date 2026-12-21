@@ -1,16 +1,54 @@
-from fastapi import FastAPI
+import asyncio
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.routing import Route
 
 from twiggy.api import auth as auth_routes
 from twiggy.api import eval as eval_routes
 from twiggy.api import v1 as v1_routes
-from twiggy.api.deps import ApiError, api_error_handler
+from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
+from twiggy.config import Settings, get_settings
 from twiggy.mcp.server import MCP_PATH, build_mcp_app
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+HEALTH_DB_TIMEOUT_SECONDS = 5
+
+logger = logging.getLogger(__name__)
+
+
+def configure_logging(settings: Settings) -> None:
+    """Timestamped, named log lines on stderr at LOG_LEVEL.
+
+    Only when nothing has configured logging yet (a test runner or an embedding process
+    keeps its own handlers); uvicorn's access and error loggers keep their own format.
+    """
+    logging.basicConfig(level=settings.LOG_LEVEL, format=LOG_FORMAT)
+    logging.getLogger("twiggy").setLevel(settings.LOG_LEVEL)
+
+
+async def _database_answers(request: Request) -> bool:
+    try:
+        async with asyncio.timeout(HEALTH_DB_TIMEOUT_SECONDS):
+            async with request_sessionmaker(request)() as session:
+                await session.execute(text("SELECT 1"))
+    except Exception as e:  # any failure means "not healthy"; the reason goes to the log
+        logger.warning("health check: database unreachable (%s)", type(e).__name__)
+        return False
+    return True
 
 
 def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> FastAPI:
-    """Build the app. `sessionmaker` defaults to the one for DATABASE_URL."""
+    """Build the app. `sessionmaker` defaults to the one for DATABASE_URL.
+
+    Settings are read here, so a misconfigured deployment (see `Settings`) fails to start
+    instead of failing its first request.
+    """
+    settings = get_settings()
+    configure_logging(settings)
     mcp = build_mcp_app(sessionmaker)
     # FastMCP's lifespan starts its session manager; without it /mcp cannot answer.
     app = FastAPI(title="Twiggy", lifespan=mcp.lifespan)
@@ -18,8 +56,16 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     app.add_exception_handler(ApiError, api_error_handler)
 
     @app.get("/api/health")
-    async def health() -> dict[str, bool]:
-        return {"ok": True}
+    async def health(request: Request, db: bool = False) -> JSONResponse:
+        """Liveness; with `?db=1` also readiness: 503 when the database does not answer.
+
+        The plain check never touches the database, so a slow database start never gets
+        the process restarted; point the host's health check at whichever it should act on.
+        """
+        if not db:
+            return JSONResponse({"ok": True})
+        up = await _database_answers(request)
+        return JSONResponse({"ok": up, "db": up}, status_code=200 if up else 503)
 
     app.include_router(eval_routes.router)
     app.include_router(auth_routes.router)
