@@ -57,6 +57,8 @@ describe("afterSignIn", () => {
     expect(afterSignIn(onboarded, "/orders")).toBe("/orders");
     expect(afterSignIn(onboarded, "//evil.example")).toBe("/chat");
     expect(afterSignIn(onboarded, "https://evil.example")).toBe("/chat");
+    expect(afterSignIn(onboarded, "/\\evil.example")).toBe("/chat");
+    expect(afterSignIn(newUser, "/\\evil.example/authorize?request=x")).toBe("/onboarding");
     expect(afterSignIn(onboarded, undefined)).toBe("/chat");
   });
 

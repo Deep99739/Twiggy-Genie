@@ -27,7 +27,7 @@ export function usualChip(usual: Usual | null | undefined): OpeningChip | null {
 /** One chip per suggestion headline; clicking sends "Show me <headline>". */
 export function suggestionChips(suggestions: readonly Suggestion[]): OpeningChip[] {
   return suggestions
-    .map((s) => s.headline.trim())
+    .map((s) => (typeof s?.headline === "string" ? s.headline.trim() : ""))
     .filter((headline) => headline !== "")
     .slice(0, MAX_SUGGESTION_CHIPS)
     .map((headline, i) => ({ key: `suggestion-${i}`, label: headline, message: `Show me ${headline}` }));

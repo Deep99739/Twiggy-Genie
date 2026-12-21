@@ -24,6 +24,8 @@ export type ConsentFailure =
 export type ConsentState = { kind: "loading" } | { kind: "ready"; request: ConsentRequest } | ConsentFailure;
 
 const UNREACHABLE = "Couldn't reach Twiggy. Try again.";
+const UNEXPECTED_REDIRECT =
+  "Twiggy's answer pointed somewhere other than the address shown, so you were not sent on. Start again from your app.";
 
 /** Where the browser goes after an answer: the host, or for a loopback redirect, a
  * program on this computer (with its port when the address names one). */
@@ -48,6 +50,20 @@ export function capabilityList(can: unknown): string[] {
   return items.map((c) => c.trim()).filter((c) => c !== "");
 }
 
+/** `redirect_to` if it is http(s) to the very host the page showed, else null: the page
+ * never sends the browser anywhere the user was not told about. */
+export function safeRedirect(redirect: unknown, request: Pick<ConsentRequest, "redirect_host">): string | null {
+  if (typeof redirect !== "string" || !redirect) return null;
+  let url: URL;
+  try {
+    url = new URL(redirect);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  return url.hostname === request.redirect_host ? redirect : null;
+}
+
 export function consentFailure(e: unknown): ConsentFailure {
   if (!(e instanceof ApiError)) return { kind: "error", message: UNREACHABLE };
   if (e.code === "consent_mismatch") return { kind: "mismatch" };
@@ -67,6 +83,7 @@ export function useConsent(handle: string, go: (url: string) => void) {
   const [answering, setAnswering] = useState<"approve" | "deny" | null>(null);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const shown = useRef<ConsentRequest | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -76,7 +93,11 @@ export function useConsent(handle: string, go: (url: string) => void) {
     }
     setState({ kind: "loading" });
     api<ConsentRequest>(requestPath(handle))
-      .then((request) => live && setState({ kind: "ready", request }))
+      .then((request) => {
+        if (!live) return;
+        shown.current = request;
+        setState({ kind: "ready", request });
+      })
       .catch((e: unknown) => live && setState(consentFailure(e)));
     return () => {
       live = false;
@@ -94,8 +115,12 @@ export function useConsent(handle: string, go: (url: string) => void) {
           method: "POST",
           body: {},
         });
-        go(redirect_to);
-        return; // leaving the page: stay disabled
+        const target = shown.current ? safeRedirect(redirect_to, shown.current) : null;
+        if (target) {
+          go(target);
+          return; // leaving the page: stay disabled
+        }
+        setAnswerError(UNEXPECTED_REDIRECT);
       } catch (e) {
         const failure = consentFailure(e);
         if (failure.kind === "error") setAnswerError(failure.message);

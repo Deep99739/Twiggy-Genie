@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { capabilityList, consentFailure, destinationText } from "./consent";
+import { capabilityList, consentFailure, destinationText, safeRedirect } from "./consent";
 
 const CLAUDE = {
   client_name: "Claude",
@@ -50,5 +50,27 @@ describe("consentFailure", () => {
     expect(consentFailure(new ApiError(401, "unauthorized", "x"))).toEqual({ kind: "signed_out" });
     expect(consentFailure(new ApiError(0, "network_error", "Offline."))).toEqual({ kind: "error", message: "Offline." });
     expect(consentFailure(new Error("boom"))).toEqual({ kind: "error", message: "Couldn't reach Twiggy. Try again." });
+  });
+});
+
+describe("safeRedirect", () => {
+  const local = { ...CLAUDE, redirect_uri: "http://127.0.0.1:53682/callback", redirect_host: "127.0.0.1", loopback: true };
+
+  it("follows only http(s) to the host the page showed", () => {
+    expect(safeRedirect("https://claude.ai/api/mcp/auth_callback?code=c&state=s", CLAUDE)).toBe(
+      "https://claude.ai/api/mcp/auth_callback?code=c&state=s",
+    );
+    expect(safeRedirect("http://127.0.0.1:53682/callback?code=c", local)).toBe("http://127.0.0.1:53682/callback?code=c");
+  });
+
+  it("refuses another host, another scheme, or something that is not a URL", () => {
+    expect(safeRedirect("https://evil.example/cb?code=c", CLAUDE)).toBeNull();
+    expect(safeRedirect("https://claude.ai.evil.example/cb", CLAUDE)).toBeNull();
+    expect(safeRedirect("javascript:alert(1)//claude.ai", CLAUDE)).toBeNull();
+    expect(safeRedirect("data:text/html,claude.ai", CLAUDE)).toBeNull();
+    expect(safeRedirect("http://localhost:53682/callback", local)).toBeNull();
+    expect(safeRedirect("/relative", CLAUDE)).toBeNull();
+    expect(safeRedirect("", CLAUDE)).toBeNull();
+    expect(safeRedirect(42, CLAUDE)).toBeNull();
   });
 });

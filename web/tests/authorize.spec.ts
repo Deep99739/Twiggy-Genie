@@ -103,6 +103,21 @@ test("approving sends the app a code and its state", async ({ page }) => {
   expect((await token.json()).access_token).toMatch(/^twg_/);
 });
 
+test("a double click on Approve sends one answer", async ({ page }) => {
+  await signUp(page, "consent-double");
+  const flow = await newFlow(page.request);
+  await catchRedirect(page);
+  let answers = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/api\/oauth\/requests\/[^/]+\/approve$/.test(new URL(r.url()).pathname)) answers++;
+  });
+  await page.goto(flow.url);
+  await approve(page).dblclick();
+  const back = await landedAt(page);
+  expect(back.searchParams.get("code")).not.toBeNull();
+  expect(answers).toBe(1);
+});
+
 test("denying tells the app no", async ({ page }) => {
   await signUp(page, "consent-deny");
   const flow = await newFlow(page.request);

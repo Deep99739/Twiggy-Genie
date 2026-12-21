@@ -3,25 +3,28 @@ import { ORDER, orderDosa, script, signUp } from "./support";
 
 // The chips an empty chat opens with: the usual first, then up to three suggestions for
 // the time of day (the UI test server runs with the weather lookup off). The headlines
-// are read from GET /api/v1/suggestions, since they depend on the hour.
+// are read from the page's own GET /api/v1/suggestions response, since they depend on the hour.
 
 test.describe.configure({ timeout: 120_000 });
 
 const chips = (page: Page) => page.getByRole("group", { name: "Ways to start" }).getByRole("button");
 
-async function headlines(page: Page): Promise<string[]> {
-  const r = await page.request.get("/api/v1/suggestions");
-  expect(r.status(), await r.text()).toBe(200);
-  const body = (await r.json()) as { suggestions: { headline: string }[] };
+/** Open the chat and return the headlines from the very response the page rendered, so a
+ * meal slot changing between two requests cannot make the test disagree with itself. */
+async function openChat(page: Page): Promise<string[]> {
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/suggestions"),
+    page.goto("/chat"),
+  ]);
+  expect(response.status()).toBe(200);
+  const body = (await response.json()) as { suggestions: { headline: string }[] };
   return body.suggestions.map((s) => s.headline).slice(0, 3);
 }
 
 test("opening chips appear and clicking one starts a search", async ({ page }) => {
   await signUp(page, "suggest");
-  const expected = await headlines(page);
+  const expected = await openChat(page);
   expect(expected.length).toBeGreaterThan(0);
-
-  await page.goto("/chat");
   await expect(chips(page)).toHaveText(expected);
 
   await script(page, { intent: ORDER, steps: [{ text: "Here are a few picks." }] });
@@ -36,9 +39,7 @@ test("the usual comes first and sends just 'my usual'", async ({ page }) => {
   await signUp(page, "suggest-usual");
   await orderDosa(page);
   await orderDosa(page);
-  const expected = await headlines(page);
-
-  await page.goto("/chat");
+  const expected = await openChat(page);
   await expect(chips(page)).toHaveText(["Your usual from Chaat Hub 1 · ₹343", ...expected]);
 
   await script(page, { intent: ORDER, steps: [{ text: "Your usual, coming up." }] });

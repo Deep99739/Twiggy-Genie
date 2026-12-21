@@ -35,8 +35,9 @@ export function returnPath(area: Area, to: string, pathname: string, search: str
   return pathname + search;
 }
 
+/** A path on this site: "/x", never "//host" or "/\\host" (browsers read both as another host). */
 function ours(from: unknown): from is string {
-  return typeof from === "string" && from.startsWith("/") && !from.startsWith("//");
+  return typeof from === "string" && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/\\");
 }
 
 /** Where to go after signing in: back to the page that sent you here, if it was ours. A

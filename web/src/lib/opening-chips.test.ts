@@ -60,6 +60,11 @@ describe("suggestionChips", () => {
     ]);
   });
 
+  it("skips headlines that are not strings instead of failing", () => {
+    const odd = [{ headline: 5 }, { headline: null }, {}, suggestion("Quick lunch")] as never[];
+    expect(suggestionChips(odd).map((c) => c.label)).toEqual(["Quick lunch"]);
+  });
+
   it("skips blank headlines", () => {
     expect(suggestionChips([suggestion("  "), suggestion("Dinner favourites")]).map((c) => c.message)).toEqual([
       "Show me Dinner favourites",
