@@ -148,6 +148,7 @@ async def test_the_2000_line(agent: OpenAgent, catalogue: Catalogue, target: int
     async with agent(diet="nonveg", city="Bengaluru") as a:
         await _cart_totalling(a, catalogue["Bengaluru"], target)
         preview = await a.ok("preview_order")
+        assert preview["order_preview"]["bill"]["total"] == target
         assert preview["requires_acknowledgment"] is needs_ack
         assert preview["acknowledgment_reasons"] == (["above_2000"] if needs_ack else [])
         if needs_ack:

@@ -126,6 +126,7 @@ async def test_closed_restaurant(agent: OpenAgent):
     async with agent(diet="nonveg", allergens=[], city="Bengaluru") as a:
         menu = await a.ok("get_menu", restaurant_id="R013")
         assert menu["restaurant"]["is_open"] is False
+        assert len(menu["dishes"]) == 25
         assert any(m["code"] == "restaurant_closed" for m in menu["messages"])
         for dish in menu["dishes"][:5]:
             for dish_id in (dish["id"], dish["id"].lower()):

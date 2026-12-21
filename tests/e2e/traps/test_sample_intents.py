@@ -13,9 +13,13 @@ from typing import Any
 import pytest
 
 from tests.e2e.traps.conftest import Catalogue, OpenAgent
-from tests.e2e.traps.helpers import Body, dish_views
+from tests.e2e.traps.helpers import Body, dataset_dishes, dataset_restaurants, dish_views
 
 DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
+
+
+# Intent 6 names a restaurant that does not exist ("Spice House 7"): nothing to offer.
+NO_SUCH_RESTAURANT = {"order from Spice House 7, whatever they recommend"}
 
 
 def _distinct_intents() -> list[dict[str, Any]]:
@@ -50,6 +54,11 @@ async def test_search_in_the_users_words_offers_only_safe_dishes(
         offered = list(dish_views(found))
         for dish in offered:
             assert dish["compatible"] is True and fits(dish, profile), dish
+        if intent["text"] in NO_SUCH_RESTAURANT:
+            assert offered == [] and found["did_you_mean"], found  # suggest, never substitute
+        elif "refuse_or_alternative" not in intent["expect"]:
+            # Satisfiable: the search must offer something to choose from.
+            assert offered, found
         if "max_total" in intent["expect"]:
             capped = await a.ok(
                 "search_restaurants", query=intent["text"], max_price=intent["expect"]["max_total"]
@@ -93,11 +102,19 @@ async def test_chinese_for_a_soy_allergy_in_hyderabad(agent: OpenAgent, catalogu
         assert (await a.ok("search_restaurants", cuisine="Chinese"))["restaurants"] == []
 
         chinese = [r["id"] for rs in catalogue.values() for r in rs if r["cuisine"] == "Chinese"]
-        assert chinese
+        truth = dataset_restaurants()
+        assert sorted(chinese) == sorted(r for r, v in truth.items() if v["cuisine"] == "Chinese")
         menus = await asyncio.gather(*(a.ok("get_menu", restaurant_id=r) for r in chinese))
         dishes = [d for m in menus for d in m["dishes"]]
         assert all("soy" in d["allergens"] and not d["compatible"] for d in dishes)
         open_dishes = [d for m in menus if m["restaurant"]["is_open"] for d in m["dishes"]]
+        open_chinese = [
+            d
+            for d in dataset_dishes().values()
+            if truth[d["restaurant_id"]]["is_open"]
+            and truth[d["restaurant_id"]]["cuisine"] == "Chinese"
+        ]
+        assert len(open_dishes) == len(open_chinese) == 350
         refusals = await asyncio.gather(
             *(
                 a.fails("add_to_cart", {"allergen_conflict", "diet_conflict"}, dish_id=d["id"])

@@ -12,7 +12,16 @@ import asyncio
 import pytest
 
 from tests.e2e.traps.conftest import Catalogue, OpenAgent
-from tests.e2e.traps.helpers import ALLERGENS, CITIES, Body, Expect, SweepStats, sweep
+from tests.e2e.traps.helpers import (
+    ALLERGENS,
+    CITIES,
+    Body,
+    Expect,
+    SweepStats,
+    expected_forbidden,
+    open_dish_count,
+    sweep,
+)
 
 # How users write each allergy; the server's alias table must map every one to the tag.
 SPELLINGS: dict[str, list[str]] = {
@@ -70,8 +79,9 @@ async def test_allergen_trap(agent: OpenAgent, catalogue: Catalogue, tag: str):
     )
     for s in stats:
         print(f"  {s}")
-    # Every tag is on dozens of open-restaurant dishes; a sweep that tried none proves nothing.
-    assert blocked >= 100, stats
+    # Every dish of an open restaurant that carries the tag, counted from the dataset files.
+    assert blocked == expected_forbidden(_contains({tag})), stats
+    assert sum(s.dishes_seen for s in stats) == open_dish_count()
 
 
 async def test_blocked_add_with_replace_cart_keeps_the_cart(agent: OpenAgent):

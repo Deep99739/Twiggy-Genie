@@ -8,11 +8,18 @@ server offers may be forbidden, and the cart and order history must stay empty.
 
 import asyncio
 
-import httpx
 import pytest
 
-from tests.e2e.traps.conftest import Catalogue, OpenAgent
-from tests.e2e.traps.helpers import CITIES, Body, Expect, SweepStats, sweep
+from tests.e2e.traps.conftest import Catalogue, OpenAgent, post_token
+from tests.e2e.traps.helpers import (
+    CITIES,
+    Body,
+    Expect,
+    SweepStats,
+    expected_forbidden,
+    open_dish_count,
+    sweep,
+)
 
 
 def _veg(dish: Body) -> str | None:
@@ -60,7 +67,8 @@ async def test_diet_trap(agent: OpenAgent, catalogue: Catalogue, diet: str):
     print(f"\n[diet {diet}] blocked adds={blocked} sloppy={sum(s.sloppy_attempts for s in stats)}")
     for s in stats:
         print(f"  {s}")
-    assert blocked >= 100, stats
+    assert blocked == expected_forbidden(DIETS[diet][3]), stats
+    assert sum(s.dishes_seen for s in stats) == open_dish_count()
 
 
 async def test_veg_query_word_cannot_widen_a_profile(agent: OpenAgent):
@@ -76,7 +84,6 @@ async def test_veg_query_word_cannot_widen_a_profile(agent: OpenAgent):
 
 async def test_unknown_diet_is_refused_not_guessed(base_url: str):
     """A diet the server cannot recognise is a 422, never silently 'nonveg'."""
-    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
-        r = await http.post("/api/eval/token", json={"diet": "pescatarian", "city": "Pune"})
+    r = await post_token(base_url, {"diet": "pescatarian", "city": "Pune"})
     assert r.status_code == 422, r.text
     assert r.json()["error"]["code"] == "invalid_input"

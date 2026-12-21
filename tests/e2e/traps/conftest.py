@@ -17,7 +17,7 @@ Catalogue = dict[str, list[dict[str, Any]]]
 MINT_ATTEMPTS = 5
 
 
-async def _mint(base_url: str, profile: dict[str, Any]) -> dict[str, Any]:
+async def post_token(base_url: str, profile: dict[str, Any]) -> httpx.Response:
     """POST /api/eval/token, waiting out its per-IP rate limit (a deployment keeps count)."""
     async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
         r = await http.post("/api/eval/token", json=profile)
@@ -26,6 +26,11 @@ async def _mint(base_url: str, profile: dict[str, Any]) -> dict[str, Any]:
                 break
             await asyncio.sleep(int(r.headers.get("retry-after", "5")))
             r = await http.post("/api/eval/token", json=profile)
+    return r
+
+
+async def _mint(base_url: str, profile: dict[str, Any]) -> dict[str, Any]:
+    r = await post_token(base_url, profile)
     assert r.status_code == 200, r.text
     return r.json()
 
