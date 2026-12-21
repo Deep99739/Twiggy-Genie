@@ -297,6 +297,76 @@ class RateLimit(Base):
     count: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
+class OAuthClient(Base):
+    """An MCP client registered through dynamic client registration (RFC 7591).
+
+    Always a public client: no secret, PKCE instead. `redirect_uris` are checked against
+    the allow-list (Claude's callback and loopback) when the client registers.
+    """
+
+    __tablename__ = "oauth_clients"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    redirect_uris: Mapped[list[str]] = mapped_column(TextArray)
+    created_at: Mapped[datetime] = mapped_column(Timestamp)
+
+
+class OAuthRequest(Base):
+    """An authorization request waiting on the user's consent. Keyed by the hash of the
+    handle the consent page carries in its URL."""
+
+    __tablename__ = "oauth_requests"
+
+    handle_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    client_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True
+    )
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    code_challenge: Mapped[str] = mapped_column(Text)
+    state: Mapped[str | None] = mapped_column(Text)
+    resource: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(Timestamp)
+    expires_at: Mapped[datetime] = mapped_column(Timestamp)
+
+
+class OAuthCode(Base):
+    """A single-use authorization code, stored as its SHA-256 only."""
+
+    __tablename__ = "oauth_codes"
+
+    code_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    client_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    code_challenge: Mapped[str] = mapped_column(Text)
+    resource: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(Timestamp)
+    expires_at: Mapped[datetime] = mapped_column(Timestamp)
+
+
+class OAuthToken(Base):
+    """Marks an `api_tokens` row as issued through OAuth, bound to one resource (audience).
+
+    The token itself is an ordinary personal token, so Settings lists and revokes it. A
+    client with tokens is never pruned (no cascade from `oauth_clients`), so this row,
+    which keeps the token off every other resource, cannot vanish under a live token.
+    """
+
+    __tablename__ = "oauth_tokens"
+
+    api_token_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("api_tokens.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_id: Mapped[str] = mapped_column(Text, ForeignKey("oauth_clients.id"), index=True)
+    resource: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(Timestamp)
+
+
 class ChatTurn(Base):
     """One Genie turn: what the user typed, what the stream showed, what the model saw.
 

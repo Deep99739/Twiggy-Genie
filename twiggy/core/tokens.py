@@ -3,6 +3,10 @@
 API tokens are random; only their SHA-256 hash is stored. Internal tokens are not stored:
 `twi_<user_id>.<expiry_unix>.<hmac>`, signed with INTERNAL_TOKEN_SECRET. Verification
 never raises on bad input; anything it cannot accept returns None.
+
+A personal token issued through OAuth (see `twiggy.core.oauth`) is bound to one resource,
+its audience: it verifies only when the caller names that resource. Every other token
+ignores `resource`, so existing callers that name none refuse OAuth tokens by default.
 """
 
 import hashlib
@@ -17,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.config import get_settings
 from twiggy.core.constants import EVAL_TOKEN_TTL_DAYS
-from twiggy.db.models import ApiToken, User
+from twiggy.db.models import ApiToken, OAuthToken, User
 
 API_TOKEN_PREFIX = "twg_"
 LAST_USED_RESOLUTION = timedelta(seconds=60)
@@ -43,10 +47,15 @@ async def mint_api_token(
     kind: Literal["eval", "personal"],
     label: str,
     now: datetime,
+    *,
+    ttl: timedelta | None = None,
 ) -> str:
-    """Create a stored API token and return it. Eval tokens expire; personal ones do not."""
+    """Create a stored API token and return it. Eval tokens expire after
+    EVAL_TOKEN_TTL_DAYS; personal ones after `ttl`, or never without one."""
     token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
-    expires_at = now + timedelta(days=EVAL_TOKEN_TTL_DAYS) if kind == "eval" else None
+    if kind == "eval":
+        ttl = timedelta(days=EVAL_TOKEN_TTL_DAYS)
+    expires_at = now + ttl if ttl is not None else None
     session.add(
         ApiToken(
             id=new_id("tok"),
@@ -85,10 +94,23 @@ def mint_internal_token(user_id: str, now: datetime, ttl_seconds: int = 300) -> 
     return f"{INTERNAL_TOKEN_PREFIX}{user_id}.{expiry}.{_sign(secret, user_id, expiry)}"
 
 
-async def _verify_api_token(session: AsyncSession, token: str, now: datetime) -> str | None:
+async def _verify_api_token(
+    session: AsyncSession, token: str, now: datetime, resource: str | None
+) -> str | None:
     token_hash = hash_token(token)
-    row = await session.scalar(select(ApiToken).where(ApiToken.token_hash == token_hash))
-    if row is None or not hmac.compare_digest(row.token_hash, token_hash):
+    found = (
+        await session.execute(
+            select(ApiToken, OAuthToken.resource)
+            .outerjoin(OAuthToken, OAuthToken.api_token_id == ApiToken.id)
+            .where(ApiToken.token_hash == token_hash)
+        )
+    ).first()
+    if found is None:
+        return None
+    row, audience = found
+    if not hmac.compare_digest(row.token_hash, token_hash):
+        return None
+    if audience is not None and audience != resource:
         return None
     if row.revoked_at is not None:
         return None
@@ -118,12 +140,18 @@ def _verify_internal_token(token: str, now: datetime) -> str | None:
     return user_id
 
 
-async def verify_bearer(session: AsyncSession, token: str, now: datetime) -> str | None:
-    """Return the user id a bearer token belongs to, or None if it is not valid."""
+async def verify_bearer(
+    session: AsyncSession, token: str, now: datetime, *, resource: str | None = None
+) -> str | None:
+    """Return the user id a bearer token belongs to, or None if it is not valid.
+
+    `resource` is the URL the token is presented to; a token issued through OAuth is
+    valid only there.
+    """
     if not isinstance(token, str):
         return None
     if _API_TOKEN_RE.fullmatch(token):
-        return await _verify_api_token(session, token, now)
+        return await _verify_api_token(session, token, now, resource)
     if token.startswith(INTERNAL_TOKEN_PREFIX):
         user_id = _verify_internal_token(token, now)
         if user_id is None:
