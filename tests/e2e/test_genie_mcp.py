@@ -33,6 +33,7 @@ ALL_TOOLS = {
     "cancel_order",
     "list_orders",
     "get_profile",
+    "get_suggestions",
 }
 
 
