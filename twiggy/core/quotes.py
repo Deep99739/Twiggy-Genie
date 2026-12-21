@@ -135,7 +135,7 @@ def _check_max_total(max_total: object) -> None:
         )
 
 
-def _conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError | None:
+def profile_conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError | None:
     """The cart lines that no longer fit the caller's current profile, as one error."""
     conflicts = [
         (line, dish, reasons)
@@ -166,7 +166,7 @@ def _conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError | None:
     )
 
 
-def _ack_reasons(total: int, budget: int | None) -> list[AckReason]:
+def ack_reasons_for(total: int, budget: int | None) -> list[AckReason]:
     reasons: list[AckReason] = []
     if total > REASK_THRESHOLD_INR:
         reasons.append("above_2000")
@@ -217,7 +217,7 @@ async def preview_order(
             details={"restaurant_id": restaurant.id},
         )
     profile = await get_profile(ctx)
-    if (conflict := _conflict_error(loaded, profile)) is not None:
+    if (conflict := profile_conflict_error(loaded, profile)) is not None:
         raise conflict
     address = await resolve_address(ctx, address_id)
 
@@ -244,7 +244,7 @@ async def preview_order(
         .where(Quote.user_id == ctx.user_id, Quote.status == "active")
         .values(status="superseded")
     )
-    reasons = _ack_reasons(total, profile.budget)
+    reasons = ack_reasons_for(total, profile.budget)
     expires_at = now.astimezone(UTC) + timedelta(seconds=CONFIRMATION_TTL_SECONDS)
     quote = Quote(
         id=f"cnf_{secrets.token_hex(16)}",

@@ -8,13 +8,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.util import identity_key
 
 from twiggy.core.policy import check_dish
 from twiggy.core.types import Ctx
-from twiggy.db.models import Dish, Profile, Restaurant
+from twiggy.db.models import Dish, Order, Profile, Restaurant
 
 
 class Clock:
@@ -28,6 +28,11 @@ class Clock:
 
     def advance(self, seconds: int) -> None:
         self._now += timedelta(seconds=seconds)
+
+
+async def count_orders(db: AsyncSession) -> int:
+    """Every order row `db` can see, committed or pending in its own transaction."""
+    return await db.scalar(select(func.count()).select_from(Order)) or 0
 
 
 async def find_dish(

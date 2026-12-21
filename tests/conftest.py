@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from tests.support import Clock
 from twiggy.api.app import create_app
 from twiggy.api.deps import get_clock
 from twiggy.config import get_settings
+from twiggy.core.cart import add_to_cart
+from twiggy.core.quotes import PreviewResult, preview_order
 from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user
 from twiggy.db.models import Base
@@ -113,6 +116,44 @@ def make_user(db: AsyncSession, clock: Clock) -> MakeUser:
 @pytest_asyncio.fixture
 async def veg(make_user: MakeUser) -> Ctx:
     return await make_user(diet="veg", allergens=["peanut"], city="Bengaluru")
+
+
+@pytest_asyncio.fixture
+async def previewed(veg: Ctx) -> PreviewResult:
+    """`veg` with one D0001 (₹343, R001 Bengaluru) in the cart and a fresh preview."""
+    await add_to_cart(veg, dish_id="D0001")
+    return await preview_order(veg)
+
+
+@dataclass(frozen=True)
+class CommittedPreview:
+    user_id: str
+    confirmation_id: str
+
+
+@pytest_asyncio.fixture
+async def committed_preview(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+) -> CommittedPreview:
+    """Like `previewed`, but committed, so separate sessions can see it."""
+    async with sessionmaker() as s:
+        raw = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+        user_id = (await create_eval_user(s, raw, clock.now())).user_id
+        ctx = Ctx(session=s, user_id=user_id, now=clock.now)
+        await add_to_cart(ctx, dish_id="D0001")
+        p = await preview_order(ctx)
+        await s.commit()
+    return CommittedPreview(user_id=user_id, confirmation_id=p.confirmation_id)
+
+
+@pytest_asyncio.fixture
+async def big_cart(make_user: MakeUser) -> tuple[Ctx, str, int]:
+    """A user with no budget and a previewed cart above ₹2,000: (ctx, confirmation id, total)."""
+    ctx = await make_user(diet="veg", allergens=["peanut"])
+    await add_to_cart(ctx, dish_id="D0001", quantity=6)  # 6 × 343 = 2058
+    p = await preview_order(ctx)
+    assert p.acknowledgment_reasons == ["above_2000"]
+    return ctx, p.confirmation_id, p.order_preview.bill.total
 
 
 @pytest_asyncio.fixture
