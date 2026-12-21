@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type OpeningChip, openingChips, usualChip } from "./opening-chips";
+import { type OpeningChip, openingChips, suggestionChips, usualChip } from "./opening-chips";
 import type { Usual } from "./types";
 
 const USUAL: Usual = {
@@ -13,11 +13,11 @@ const USUAL: Usual = {
 };
 
 describe("usualChip", () => {
-  it("names the restaurant and today's total, and sends 'my usual from …'", () => {
+  it("names the restaurant and today's total, and sends just 'my usual'", () => {
     expect(usualChip(USUAL)).toEqual({
       key: "usual",
       label: "Your usual from Chaat Hub 1 · ₹1,343",
-      message: "my usual from Chaat Hub 1",
+      message: "my usual",
     });
   });
 
@@ -37,5 +37,32 @@ describe("openingChips", () => {
   it("is just the others without a usual, and empty with neither", () => {
     expect(openingChips(null, [other])).toEqual([other]);
     expect(openingChips(null)).toEqual([]);
+  });
+});
+
+describe("suggestionChips", () => {
+  const suggestion = (headline: string) => ({ headline, reason: "r", dishes: [] });
+
+  it("shows each headline and sends 'Show me <headline>'", () => {
+    expect(suggestionChips([suggestion("Quick lunch")])).toEqual([
+      { key: "suggestion-0", label: "Quick lunch", message: "Show me Quick lunch" },
+    ]);
+  });
+
+  it("keeps at most three, after the usual", () => {
+    const four = ["A", "B", "C", "D"].map(suggestion);
+    expect(suggestionChips(four).map((c) => c.label)).toEqual(["A", "B", "C"]);
+    expect(openingChips(USUAL, suggestionChips(four)).map((c) => c.label)).toEqual([
+      "Your usual from Chaat Hub 1 · ₹1,343",
+      "A",
+      "B",
+      "C",
+    ]);
+  });
+
+  it("skips blank headlines", () => {
+    expect(suggestionChips([suggestion("  "), suggestion("Dinner favourites")]).map((c) => c.message)).toEqual([
+      "Show me Dinner favourites",
+    ]);
   });
 });

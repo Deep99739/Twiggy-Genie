@@ -79,7 +79,7 @@ test("usual chip → preview → Confirm places the same basket", async ({ page 
   await page.goto("/chat");
 
   await usualChip(page).click();
-  await expect(page.getByTestId("user-message").last()).toHaveText("my usual from Chaat Hub 1");
+  await expect(page.getByTestId("user-message").last()).toHaveText("my usual");
   await expect(page.getByRole("region", { name: "Confirm your order" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Your usual is ready to confirm.")).toBeVisible();
   // The chips belong to an empty chat only.

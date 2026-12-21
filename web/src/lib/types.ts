@@ -41,6 +41,8 @@ export interface Profile {
   city: City | null;
   default_address: Address | null;
   memory_enabled: boolean;
+  /** Per-order ceiling on what an agent may preview, in rupees; null is no limit. */
+  agent_spend_limit: number | null;
 }
 
 export interface ProfileEnvelope {
@@ -108,4 +110,46 @@ export interface MintedToken {
   token: string;
   label: string;
   created_at: string;
+}
+
+/** One of GET /api/v1/suggestions' picks for right now (twiggy/core/suggest.py). */
+export interface Suggestion {
+  headline: string;
+  reason: string;
+  dishes: unknown[];
+}
+
+export interface SuggestionsEnvelope {
+  ok: true;
+  context: { meal_slot: string; weather: string | null };
+  suggestions: Suggestion[];
+  messages: Message[];
+}
+
+/** GET /api/v1/safety (twiggy/core/safety.py). `removed_text` comes only to a session. */
+export interface FlaggedRestaurant {
+  id: string;
+  name: string;
+  city: string;
+  reasons: string[];
+  removed_text?: string[];
+}
+
+export interface BlockedAttempt {
+  at: string;
+  tool: string;
+  code: string;
+  detail: string;
+}
+
+export interface SafetyTotals {
+  blocked_by_code: Record<string, number>;
+}
+
+export interface SafetyEnvelope {
+  ok: true;
+  flagged_restaurants: FlaggedRestaurant[];
+  blocked: BlockedAttempt[];
+  totals: SafetyTotals;
+  messages: Message[];
 }

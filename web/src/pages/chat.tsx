@@ -8,10 +8,11 @@ import { FormError } from "../components/ui/notice";
 import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { Order } from "../lib/genie-types";
-import { openingChips } from "../lib/opening-chips";
+import { openingChips, suggestionChips } from "../lib/opening-chips";
 import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
 import { useLive } from "../lib/use-live";
 import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
+import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
 
 export function ChatPage() {
@@ -28,7 +29,8 @@ export function ChatPage() {
   const status = useStatusLines(user?.user_id ?? "", chat.turns, chat.loading, live.orders);
   const liveOrders = useMemo(() => new Map(live.orders.map((o) => [o.order_id, o])), [live.orders]);
   const { usual } = useUsual();
-  const opening = useMemo(() => openingChips(usual), [usual]);
+  const suggestions = useSuggestions();
+  const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
