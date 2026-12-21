@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeading } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
 import { TurnView } from "../components/chat/message";
@@ -8,6 +8,7 @@ import { ApiError } from "../lib/api";
 import type { Order } from "../lib/genie-types";
 import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
 import { useLive } from "../lib/use-live";
+import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
 
 export function ChatPage() {
   const chat = useGenieChat();
@@ -19,10 +20,12 @@ export function ChatPage() {
   const end = useRef<HTMLDivElement>(null);
   const { send, append, streaming } = chat;
   const blocked = streaming || chat.loading;
+  const status = useStatusLines(chat.turns, chat.loading, live.orders);
+  const liveOrders = useMemo(() => new Map(live.orders.map((o) => [o.order_id, o])), [live.orders]);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [chat.turns]);
+  }, [chat.turns, status.lines.length]);
 
   // Back to the box once a reply finishes (it is disabled while one streams).
   const wasStreaming = useRef(false);
@@ -59,6 +62,7 @@ export function ChatPage() {
     setResetError(null);
     try {
       await chat.reset();
+      status.clear();
     } catch (e) {
       setResetError(e instanceof ApiError ? e.message : "Couldn't clear the chat.");
     } finally {
@@ -68,6 +72,15 @@ export function ChatPage() {
 
   const preview = activePreview(chat.turns);
   const lastIndex = chat.turns.length - 1;
+  /** Status lines sit after the turns there were when they arrived. */
+  const linesAfter = (count: number) =>
+    status.lines
+      .filter((l) => Math.min(l.after, chat.turns.length) === count)
+      .map((l) => (
+        <li key={`${l.order_id}-${l.status}`} data-testid="status-line" className="text-sm text-muted">
+          {l.text}
+        </li>
+      ));
 
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
@@ -92,18 +105,23 @@ export function ChatPage() {
         )}
 
         <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
-          {chat.turns.map((turn, i) => (
-            <TurnView
-              key={turn.key}
-              turn={turn}
-              latest={i === lastIndex}
-              live={streaming && i === lastIndex}
-              streaming={streaming}
-              activePreview={preview}
-              onSend={submit}
-              onPlaced={onPlaced}
-            />
-          ))}
+          <LiveOrders value={liveOrders}>
+            {linesAfter(0)}
+            {chat.turns.map((turn, i) => (
+              <Fragment key={turn.key}>
+                <TurnView
+                  turn={turn}
+                  latest={i === lastIndex}
+                  live={streaming && i === lastIndex}
+                  streaming={streaming}
+                  activePreview={preview}
+                  onSend={submit}
+                  onPlaced={onPlaced}
+                />
+                {linesAfter(i + 1)}
+              </Fragment>
+            ))}
+          </LiveOrders>
         </ol>
         <div ref={end} />
 

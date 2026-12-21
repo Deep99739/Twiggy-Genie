@@ -1,8 +1,8 @@
-import { useState } from "react";
-import { ApiError, api } from "../../lib/api";
 import type { Order } from "../../lib/genie-types";
 import { formatRupees } from "../../lib/profile";
-import { Button } from "../ui/button";
+import { laterOrder } from "../../lib/status-lines";
+import { useCancelOrder, useLiveOrder } from "../../lib/use-order-tracking";
+import { TrackerCard } from "./tracker-card";
 
 const STATUS: Record<Order["status"], string> = {
   PLACED: "Placed",
@@ -13,25 +13,12 @@ const STATUS: Record<Order["status"], string> = {
   CANCELLED: "Cancelled",
 };
 
-/** An order the server placed, as the server reported it. Can be cancelled from here. */
+/** An order the server placed, kept up to date from the live stream. Can be cancelled from here. */
 export function OrderCard({ order: placed }: { order: Order }) {
-  const [order, setOrder] = useState(placed);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const cancel = useCancelOrder(placed.order_id);
+  const order = laterOrder(useLiveOrder(placed), cancel.result);
   const cancelled = order.status === "CANCELLED";
   const headingId = `order-${order.order_id}`;
-
-  async function cancel() {
-    setBusy(true);
-    setError(null);
-    try {
-      setOrder((await api<{ order: Order }>(`/api/v1/orders/${encodeURIComponent(order.order_id)}/cancel`, { method: "POST", body: {} })).order);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't cancel the order.");
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2 rounded-panel border border-line bg-surface p-4">
@@ -61,18 +48,7 @@ export function OrderCard({ order: placed }: { order: Order }) {
       <p className="text-xs text-muted">
         To {order.deliver_to.label}, {order.deliver_to.line} · about {order.eta_minutes} min
       </p>
-      {order.cancellable && !cancelled && (
-        <div>
-          <Button variant="secondary" busy={busy} onClick={cancel}>
-            Cancel order
-          </Button>
-        </div>
-      )}
-      {error && (
-        <p role="alert" className="text-sm text-danger">
-          {error}
-        </p>
-      )}
+      <TrackerCard order={order} cancel={cancel} />
     </section>
   );
 }
