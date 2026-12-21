@@ -74,6 +74,7 @@ FILLER: frozenset[str] = frozenset(
         *("bhejo", "thoda", "zara", "bahut", "zyada", "jyada", "yaar", "bhai", "andar"),
         *("tak", "sirf", "abhi", "jo", "acha", "accha", "achha", "wo", "woh", "ye", "yeh"),
         *("dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"),
+        *("batao", "bata", "batana", "dikhao", "dikha", "na"),
     }
 )
 
@@ -86,7 +87,7 @@ _CLAUSE_END = frozenset(
 )
 
 # Trailing negations: "anda nahi", "jhinga mat (dalna)".
-_TRAILING_NO = frozenset({"nahi", "nahin", "nahii", "nhi", "nai", "na", "mat"})
+_TRAILING_NO = frozenset({"nahi", "nahin", "nahii", "nhi", "nai", "mat"})
 
 # Hindi connectives in the parser's words. "bina" is handled with the negations below.
 _CONNECTIVES: dict[str, str] = {
@@ -151,7 +152,7 @@ def _read(tokens: list[str]) -> list[_Token]:
             out.append(_Trailing("allergic", "to"))
             i += 2
             continue
-        if t in _TRAILING_NO:
+        if t in _TRAILING_NO or (t == "na" and _na_negates(out, after)):
             out.append(_Trailing("no"))
         elif t in ("allergy", "allergies"):
             out.append(_Trailing("allergic", "to"))
@@ -170,6 +171,22 @@ def _read(tokens: list[str]) -> list[_Token]:
 
 def _is_allergen(words: list[str]) -> bool:
     return allergen_tags(" ".join(words)) is not None
+
+
+def _na_negates(before: list["_Token"], after: str | None) -> bool:
+    """Whether "na" is "no" here, not the tag particle ("dal makhani na yaar").
+
+    Only right after an allergen word ("anda na", "tree nut na") or before a clause-end
+    verb ("anda na dalna"); anywhere else it is filler.
+    """
+    if after in _CLAUSE_END:
+        return True
+    last = [w for w in before[-2:] if isinstance(w, str)]
+    return (
+        bool(last)
+        and isinstance(before[-1], str)
+        and (_is_allergen(last[-1:]) or (len(last) == 2 and _is_allergen(last)))
+    )
 
 
 def _item(words: list[_Token], end: int) -> tuple[int, bool] | None:

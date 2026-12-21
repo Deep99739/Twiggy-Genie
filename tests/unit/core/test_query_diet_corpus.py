@@ -215,6 +215,16 @@ HINGLISH_CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = 
     ("anda nhi", {"egg"}, False, False, [], []),
     ("anda nai", {"egg"}, False, False, [], []),
     ("anda na", {"egg"}, False, False, [], []),
+    # ...but "na" is also a tag particle ("please", "right?"): a negation only right after an
+    # allergen word or before a clause-end verb, filler anywhere else
+    ("dal makhani na yaar", set(), False, False, ["dal", "makhani"], []),
+    ("paneer tikka na", set(), False, False, ["paneer", "tikka"], []),
+    ("kuch spicy batao na", set(), False, False, ["spicy"], []),
+    ("anda na dalna", {"egg"}, False, False, [], []),
+    ("jhinga na", {"shellfish"}, False, False, [], []),
+    ("tree nut na", {"tree_nut"}, False, False, [], []),
+    ("biryani mangwa do na", set(), False, False, ["biryani"], []),
+    ("chicken na dalna", set(), False, False, [], ["no chicken"]),
     ("jhinga mat", {"shellfish"}, False, False, [], []),
     ("anda mat dalna", {"egg"}, False, False, [], []),
     ("anda nahi chahiye lekin biryani do", {"egg"}, False, False, ["biryani"], []),
