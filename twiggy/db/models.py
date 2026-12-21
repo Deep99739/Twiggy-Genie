@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -23,6 +24,20 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Allowed values of the status-like columns, enforced by CHECK constraints. They mirror the
+# code's vocabularies (`Diet`, `Outcome`, ...); tests/unit/db/test_schema.py keeps them equal.
+CART_STATUSES = ("active", "ordered")
+QUOTE_STATUSES = ("active", "superseded", "consumed")
+DIETS = ("veg", "jain", "eggetarian", "nonveg")
+TOKEN_KINDS = ("eval", "personal")
+AUDIT_OUTCOMES = ("ok", "blocked", "error")
+
+
+def one_of(column: str, values: tuple[str, ...]) -> str:
+    """SQL for `column IN (...)`; NULL still passes, as for any CHECK."""
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -67,6 +82,7 @@ class Session(Base):
 
 class Profile(Base):
     __tablename__ = "profiles"
+    __table_args__ = (CheckConstraint(one_of("diet", DIETS), name="diet"),)
 
     user_id: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
@@ -106,6 +122,7 @@ class Address(Base):
 
 class ApiToken(Base):
     __tablename__ = "api_tokens"
+    __table_args__ = (CheckConstraint(one_of("kind", TOKEN_KINDS), name="kind"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -165,6 +182,7 @@ class Cart(Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        CheckConstraint(one_of("status", CART_STATUSES), name="status"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -200,6 +218,7 @@ class Quote(Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        CheckConstraint(one_of("status", QUOTE_STATUSES), name="status"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -244,6 +263,7 @@ class Order(Base):
 
 class AuditEvent(Base):
     __tablename__ = "audit_events"
+    __table_args__ = (CheckConstraint(one_of("outcome", AUDIT_OUTCOMES), name="outcome"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     # Nullable: some events (for example a rejected token) have no known user.

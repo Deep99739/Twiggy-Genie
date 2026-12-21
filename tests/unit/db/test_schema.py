@@ -1,10 +1,15 @@
 from datetime import timedelta
+from typing import get_args
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support import Clock
+from twiggy.core.audit import Outcome
+from twiggy.core.types import Diet
+from twiggy.db import models
 from twiggy.db.models import (
     Address,
     ApiToken,
@@ -12,6 +17,7 @@ from twiggy.db.models import (
     CartLine,
     Dish,
     Order,
+    Profile,
     Quote,
     Restaurant,
     User,
@@ -229,5 +235,55 @@ async def test_one_default_address_per_user(db: AsyncSession):
     db.add_all([address(1, "u1", True), address(2, "u1", False), address(3, "u2", True)])
     await db.flush()
     db.add(address(4, "u1", True))
+    with pytest.raises(IntegrityError):
+        await db.flush()
+
+
+# --- status-like columns are checked by the database --------------------------------------------
+
+
+def test_check_vocabularies_match_the_code():
+    assert set(models.DIETS) == set(get_args(Diet))
+    assert set(models.AUDIT_OUTCOMES) == set(get_args(Outcome))
+    assert set(models.TOKEN_KINDS) == {"eval", "personal"}
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "good"),
+    [
+        ("carts", "status", models.CART_STATUSES),
+        ("quotes", "status", models.QUOTE_STATUSES),
+        ("profiles", "diet", models.DIETS),
+        ("api_tokens", "kind", models.TOKEN_KINDS),
+        ("audit_events", "outcome", models.AUDIT_OUTCOMES),
+    ],
+)
+async def test_status_columns_refuse_unknown_values(
+    db: AsyncSession, table: str, column: str, good: tuple[str, ...]
+):
+    constraint = await db.scalar(
+        text(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conname = :name AND contype = 'c'"
+        ),
+        {"name": f"ck_{table}_{column}"},
+    )
+    assert constraint is not None
+    assert all(f"'{value}'" in constraint for value in good), constraint
+
+
+async def test_a_typo_in_a_status_is_refused(db: AsyncSession):
+    await _user(db)
+    db.add(Cart(id="c1", user_id="u1", status="actve", version=1))
+    with pytest.raises(IntegrityError) as e:
+        await db.flush()
+    assert "ck_carts_status" in str(e.value)
+
+
+async def test_null_diet_passes_and_an_unknown_token_kind_does_not(db: AsyncSession):
+    await _user(db)
+    db.add(Profile(user_id="u1", diet=None))
+    await db.flush()
+    db.add(ApiToken(id="t1", user_id="u1", token_hash="h", kind="admin", label="x"))
     with pytest.raises(IntegrityError):
         await db.flush()

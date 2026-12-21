@@ -1,4 +1,5 @@
 import asyncio
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import Connection, MetaData, text
+from sqlalchemy import URL, Connection, MetaData, make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.support import Clock
@@ -30,6 +31,33 @@ ROOT = Path(__file__).resolve().parent.parent
 KEEP_TABLES = {"restaurants", "dishes"}
 
 
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+ALLOW_REMOTE_TEST_DB = "TWIGGY_ALLOW_REMOTE_TEST_DB"
+
+
+def unsafe_test_database(test_url: str, app_url: str, allow_remote: bool = False) -> str | None:
+    """Why the suite must not drop `test_url`, or None if it may.
+
+    The suite drops every table in TEST_DATABASE_URL. It refuses when that is the app's own
+    DATABASE_URL, or (unless explicitly allowed) a database on another machine. The reason
+    names the settings only; URLs can carry passwords.
+    """
+    test, app = make_url(test_url), make_url(app_url)
+
+    def where(url: URL) -> tuple[str, int, str | None]:
+        host = url.host or "localhost"  # no host: the local unix socket
+        return ("localhost" if host in LOCAL_HOSTS else host, url.port or 5432, url.database)
+
+    if where(test) == where(app):
+        return "TEST_DATABASE_URL names the same database as DATABASE_URL; refusing to drop it."
+    if not allow_remote and (test.host or "localhost") not in LOCAL_HOSTS:
+        return (
+            "TEST_DATABASE_URL is not on localhost; refusing to drop it. Set "
+            f"{ALLOW_REMOTE_TEST_DB}=1 if that database really is a disposable test database."
+        )
+    return None
+
+
 def _drop_everything(conn: Connection) -> None:
     # Reflect rather than use Base.metadata so stale tables and alembic_version go too.
     metadata = MetaData()
@@ -46,7 +74,11 @@ def _upgrade_head(url: str) -> None:
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    url = get_settings().TEST_DATABASE_URL
+    settings = get_settings()
+    url = settings.TEST_DATABASE_URL
+    allow_remote = os.environ.get(ALLOW_REMOTE_TEST_DB) == "1"
+    if reason := unsafe_test_database(url, settings.DATABASE_URL, allow_remote):
+        pytest.exit(reason, returncode=pytest.ExitCode.USAGE_ERROR)
     engine = make_engine(url)
     async with engine.begin() as conn:
         await conn.run_sync(_drop_everything)
