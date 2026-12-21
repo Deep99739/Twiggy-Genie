@@ -12,6 +12,7 @@ from starlette.routing import Route
 from twiggy.api import auth as auth_routes
 from twiggy.api import chat as chat_routes
 from twiggy.api import eval as eval_routes
+from twiggy.api import events as events_routes
 from twiggy.api import v1 as v1_routes
 from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
 from twiggy.api.web import mount_web_app
@@ -89,6 +90,7 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     app.include_router(auth_routes.router)
     app.include_router(v1_routes.router)
     app.include_router(chat_routes.router)
+    app.include_router(events_routes.router)
     # A route, not a mount: a mount at /mcp would redirect POST /mcp to /mcp/, and some
     # clients do not follow redirects on POST. First, so no route added later (a
     # catch-all for the web app, say) can shadow it.

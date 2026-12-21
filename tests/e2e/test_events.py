@@ -1,0 +1,157 @@
+"""GET /api/events end to end: the live cart and order stream on a real server.
+
+The server moves orders at one simulated minute per second, so status changes arrive
+within a few seconds. Each stream is read with httpx; events are `event:` and `data:`
+lines ended by a blank line, and `:` lines are pings.
+"""
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+
+from tests.e2e.conftest import MintToken, wait_until
+
+VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+STATUS_ORDER = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+class Stream:
+    """One open /api/events response, read event by event."""
+
+    def __init__(self, response: httpx.Response) -> None:
+        self.response = response
+        self._lines = response.aiter_lines()
+
+    async def next(self, *, within: float = 5.0) -> tuple[str, dict[str, Any]]:
+        """The next event as (name, data), skipping pings."""
+        name, data = "message", []
+        async with asyncio.timeout(within):
+            async for line in self._lines:
+                if line == "":
+                    if data:
+                        return name, json.loads("\n".join(data))
+                    name = "message"
+                elif line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data.append(line[5:].strip())
+        raise AssertionError("the stream ended")
+
+    async def until(self, name: str, test: Any, *, within: float) -> dict[str, Any]:
+        """The first `name` event whose data passes `test`, within `within` seconds."""
+        deadline = time.monotonic() + within
+        while (left := deadline - time.monotonic()) > 0:
+            got, data = await self.next(within=left)
+            if got == name and test(data):
+                return data
+        raise AssertionError(f"no matching {name!r} event within {within} s")
+
+
+@asynccontextmanager
+async def open_stream(base_url: str, token: str) -> AsyncIterator[Stream]:
+    async with (
+        httpx.AsyncClient(base_url=base_url, timeout=30) as http,
+        http.stream("GET", "/api/events", headers=bearer(token)) as r,
+    ):
+        assert r.status_code == 200, await r.aread()
+        yield Stream(r)
+
+
+async def test_stream_sends_cart_then_updates(base_url: str, mint_token: MintToken) -> None:
+    token = await mint_token(**VEG)
+    async with open_stream(base_url, token) as stream:
+        assert stream.response.headers["content-type"].startswith("text/event-stream")
+        assert stream.response.headers["cache-control"] == "no-cache"
+        assert stream.response.headers["x-accel-buffering"] == "no"
+        name, cart = await stream.next()
+        assert name == "cart" and cart["lines"] == [] and cart["item_count"] == 0
+
+        async with httpx.AsyncClient(base_url=base_url, headers=bearer(token)) as http:
+            added = await http.post("/api/v1/cart/items", json={"dish_id": "D0001"})
+            assert added.status_code == 200, added.text
+        cart = await stream.until("cart", lambda c: len(c["lines"]) == 1, within=3)
+        assert cart["lines"][0]["dish_id"] == "D0001"
+        assert cart["restaurant"]["name"] and cart["bill"]["total"] >= 343
+
+
+async def test_stream_sends_order_status_changes(base_url: str, mint_token: MintToken) -> None:
+    token = await mint_token(**VEG)
+    async with httpx.AsyncClient(base_url=base_url, headers=bearer(token), timeout=30) as http:
+        assert (await http.post("/api/v1/cart/items", json={"dish_id": "D0001"})).status_code == 200
+        preview = await http.post("/api/v1/orders/preview")
+        assert preview.status_code == 200, preview.text
+        placed = await http.post(
+            "/api/v1/orders", json={"confirmation_id": preview.json()["confirmation_id"]}
+        )
+        assert placed.status_code == 200, placed.text
+        order_id = placed.json()["order"]["order_id"]
+
+    async with open_stream(base_url, token) as stream:
+        seen: list[str] = []
+        deadline = time.monotonic() + 8
+        while "PREPARING" not in seen and time.monotonic() < deadline:
+            name, data = await stream.next(within=deadline - time.monotonic())
+            if name == "order":
+                assert data["order_id"] == order_id
+                assert data["restaurant"]["name"] and data["lines"]
+                seen.append(data["status"])
+        # Each status once, in lifecycle order.
+        assert "PREPARING" in seen, seen
+        assert seen == sorted(set(seen), key=STATUS_ORDER.index), seen
+
+
+async def test_stream_requires_auth(base_url: str) -> None:
+    async with httpx.AsyncClient(base_url=base_url) as http:
+        r = await http.get("/api/events")
+        assert r.status_code == 401
+        assert r.json()["error"]["code"] == "unauthorized"
+        r = await http.get("/api/events", headers=bearer("twg_not-a-token"))
+        assert r.status_code == 401
+
+
+async def test_stream_count_is_bounded_per_user(base_url: str, mint_token: MintToken) -> None:
+    token, other = await mint_token(**VEG), await mint_token(**VEG)
+    async with (
+        open_stream(base_url, token),
+        open_stream(base_url, token),
+        open_stream(base_url, token),
+    ):
+        async with httpx.AsyncClient(base_url=base_url) as http:
+            extra = await http.get("/api/events", headers=bearer(token))
+            assert extra.status_code == 429
+            assert extra.json()["error"]["code"] == "too_many_streams"
+            assert int(extra.headers["retry-after"]) > 0
+        # Another user is not affected.
+        async with open_stream(base_url, other) as stream:
+            assert (await stream.next())[0] == "cart"
+
+
+async def test_closing_a_stream_frees_it(base_url: str, mint_token: MintToken) -> None:
+    token = await mint_token(**VEG)
+    for _ in range(10):
+        async with open_stream(base_url, token) as stream:
+            assert (await stream.next())[0] == "cart"
+
+    # All ten were released when the client went away, so three can open again at once.
+    async def three_open() -> bool:
+        async with (
+            httpx.AsyncClient(base_url=base_url, timeout=10) as http,
+            http.stream("GET", "/api/events", headers=bearer(token)) as a,
+            http.stream("GET", "/api/events", headers=bearer(token)) as b,
+            http.stream("GET", "/api/events", headers=bearer(token)) as c,
+        ):
+            return {a.status_code, b.status_code, c.status_code} == {200}
+
+    assert await wait_until(three_open, within=3, interval=0.2)
+    async with httpx.AsyncClient(base_url=base_url, headers=bearer(token)) as http:
+        assert (await http.get("/api/health", params={"db": 1})).status_code == 200
+        assert (await http.get("/api/v1/cart")).status_code == 200
