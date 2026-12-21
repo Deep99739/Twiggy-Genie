@@ -51,10 +51,13 @@ async def mint_api_token(
     ttl: timedelta | None = None,
 ) -> str:
     """Create a stored API token and return it. Eval tokens expire after
-    EVAL_TOKEN_TTL_DAYS; personal ones after `ttl`, or never without one."""
-    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    EVAL_TOKEN_TTL_DAYS, always (a `ttl` for one is a mistake and raises ValueError);
+    personal ones after `ttl`, or never without one."""
     if kind == "eval":
+        if ttl is not None:
+            raise ValueError("eval tokens always last EVAL_TOKEN_TTL_DAYS; do not pass a ttl")
         ttl = timedelta(days=EVAL_TOKEN_TTL_DAYS)
+    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
     expires_at = now + ttl if ttl is not None else None
     session.add(
         ApiToken(

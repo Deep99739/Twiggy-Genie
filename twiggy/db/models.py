@@ -314,7 +314,8 @@ class OAuthClient(Base):
 
 class OAuthRequest(Base):
     """An authorization request waiting on the user's consent. Keyed by the hash of the
-    handle the consent page carries in its URL."""
+    handle the consent page carries in its URL; `browser_hash` is the hash of the nonce in
+    the consent cookie of the browser that started it, the only one that may answer."""
 
     __tablename__ = "oauth_requests"
 
@@ -326,6 +327,7 @@ class OAuthRequest(Base):
     code_challenge: Mapped[str] = mapped_column(Text)
     state: Mapped[str | None] = mapped_column(Text)
     resource: Mapped[str] = mapped_column(Text)
+    browser_hash: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(Timestamp)
     expires_at: Mapped[datetime] = mapped_column(Timestamp)
 
@@ -353,8 +355,10 @@ class OAuthToken(Base):
     """Marks an `api_tokens` row as issued through OAuth, bound to one resource (audience).
 
     The token itself is an ordinary personal token, so Settings lists and revokes it. A
-    client with tokens is never pruned (no cascade from `oauth_clients`), so this row,
-    which keeps the token off every other resource, cannot vanish under a live token.
+    client is pruned only once all its tokens are revoked or expired, and only after these
+    rows go (no cascade from `oauth_clients`), so the row that keeps a token off every
+    other resource cannot vanish under a live token. `code_hash` is the hash of the code
+    the token was issued for: a replayed code revokes it.
     """
 
     __tablename__ = "oauth_tokens"
@@ -364,6 +368,7 @@ class OAuthToken(Base):
     )
     client_id: Mapped[str] = mapped_column(Text, ForeignKey("oauth_clients.id"), index=True)
     resource: Mapped[str] = mapped_column(Text)
+    code_hash: Mapped[str] = mapped_column(Text, unique=True)
     created_at: Mapped[datetime] = mapped_column(Timestamp)
 
 

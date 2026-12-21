@@ -196,3 +196,14 @@ async def test_internal_token_signature_is_domain_separated(
     assert await verify_bearer(db, mint_internal_token(user_id, clock.now()), clock.now()) == (
         user_id
     )
+
+
+async def test_an_eval_token_refuses_a_ttl_of_its_own(db: AsyncSession, clock: Clock):
+    u = await create_eval_user(db, {}, clock.now())
+    with pytest.raises(ValueError):
+        await mint_api_token(db, u.user_id, "eval", "x", clock.now(), ttl=timedelta(days=1))
+    personal = await mint_api_token(
+        db, u.user_id, "personal", "x", clock.now(), ttl=timedelta(days=1)
+    )
+    assert await verify_bearer(db, personal, clock.now() + timedelta(hours=23)) == u.user_id
+    assert await verify_bearer(db, personal, clock.now() + timedelta(days=1)) is None

@@ -37,6 +37,7 @@ def upgrade() -> None:
         sa.Column("code_challenge", sa.Text(), nullable=False),
         sa.Column("state", sa.Text(), nullable=True),
         sa.Column("resource", sa.Text(), nullable=False),
+        sa.Column("browser_hash", sa.Text(), nullable=False),
         sa.Column("created_at", TS, nullable=False),
         sa.Column("expires_at", TS, nullable=False),
         sa.ForeignKeyConstraint(
@@ -78,6 +79,7 @@ def upgrade() -> None:
         sa.Column("api_token_id", sa.Text(), nullable=False),
         sa.Column("client_id", sa.Text(), nullable=False),
         sa.Column("resource", sa.Text(), nullable=False),
+        sa.Column("code_hash", sa.Text(), nullable=False),
         sa.Column("created_at", TS, nullable=False),
         sa.ForeignKeyConstraint(
             ["api_token_id"],
@@ -92,6 +94,7 @@ def upgrade() -> None:
             name=op.f("fk_oauth_tokens_client_id_oauth_clients"),
         ),
         sa.PrimaryKeyConstraint("api_token_id", name=op.f("pk_oauth_tokens")),
+        sa.UniqueConstraint("code_hash", name=op.f("uq_oauth_tokens_code_hash")),
     )
     op.create_index(op.f("ix_oauth_tokens_client_id"), "oauth_tokens", ["client_id"], unique=False)
 
