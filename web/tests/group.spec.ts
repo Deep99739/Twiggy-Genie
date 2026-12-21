@@ -9,6 +9,7 @@ test.describe.configure({ timeout: 120_000 });
 
 const DOSA = "D0001"; // Mysore Masala Dosa, veg, ₹343
 const CHICKEN = "D0002"; // Chettinad Chicken, non-veg
+const LEMON_RICE = "D0010"; // Lemon Rice (Regular), veg, peanut, ₹228
 const LOCK_TEXT = "lock the group order and show me the total";
 
 const groupCard = (page: Page) => page.getByRole("region", { name: "Group order" });
@@ -113,7 +114,10 @@ test("host locks, reviews the split by person, confirms twice above ₹2,000, an
     await join(ravi.page, "Ravi");
     await join(asha.page, "Asha", "Vegetarian");
     await addDosas(ravi.page, 4); // ₹1,372
-    await addDosas(asha.page, 3); // ₹1,029: ₹2,401 in all
+    // Lemon Rice has peanut: fine for Ravi, but the host is allergic, so the host is warned.
+    await dishRow(ravi.page, LEMON_RICE).getByRole("button", { name: "Add Lemon Rice (Regular)" }).click();
+    await expect(ravi.page.getByRole("region", { name: "Your dishes" })).toContainText("1 × Lemon Rice (Regular)");
+    await addDosas(asha.page, 3); // ₹1,029: ₹2,629 in all
   } finally {
     await ravi.context.close();
     await asha.context.close();
@@ -138,8 +142,13 @@ test("host locks, reviews the split by person, confirms twice above ₹2,000, an
   await expect(card).toContainText("for Ravi");
   await expect(card).toContainText("for Asha");
   const split = card.getByRole("list", { name: "Split by person" });
-  await expect(split.getByRole("listitem").filter({ hasText: "Ravi" })).toContainText("₹1,372");
+  await expect(split.getByRole("listitem").filter({ hasText: "Ravi" })).toContainText("₹1,600");
   await expect(split.getByRole("listitem").filter({ hasText: "Asha" })).toContainText("₹1,029");
+  // The server's warning, in its own words, at lock and on the card.
+  await expect(card.getByRole("alert")).toContainText("Lemon Rice (Regular) is for a group member");
+  await expect(card.getByRole("alert")).toContainText("does not fit your own profile");
+  await expect(card.getByRole("alert")).not.toContainText("Ravi");
+  await expect(page.getByRole("alert").filter({ hasText: "Lemon Rice" })).toHaveCount(2); // lock, then preview
   // The live cart panel labels the group lines too.
   await expect(page.getByRole("complementary", { name: "Your cart" })).toContainText("for Ravi");
 
@@ -172,7 +181,7 @@ test("a guest sees which dishes do not fit their diet and cannot add them", asyn
     await expect(row).toContainText("Not for you");
     await expect(row).toContainText(chicken?.blocked_reasons[0]?.detail ?? "missing");
     await expect(row.getByRole("button")).toHaveCount(0);
-    await expect(dishRow(guest.page, "D0010").getByRole("button")).toHaveCount(0); // Lemon Rice: peanut
+    await expect(dishRow(guest.page, LEMON_RICE).getByRole("button")).toHaveCount(0); // peanut
     await expect(dishRow(guest.page, DOSA).getByRole("button", { name: "Add Mysore Masala Dosa" })).toBeEnabled();
 
     // The server refuses it too, whatever the page shows.

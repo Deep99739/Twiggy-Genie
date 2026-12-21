@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib/genie-types";
+import { groupFromResult, outsideProfileWarnings } from "../../lib/group";
 import { NOT_PLACED_WARNING, claimsUnplacedOrder } from "../../lib/use-genie-chat";
 import { ClarifyChips } from "./clarify-chips";
 import { ConfirmCard } from "./confirm-card";
 import { DishList } from "./dish-card";
+import { GroupCard } from "./group-card";
 import { ChatNotice } from "./notice";
 import { OrderCard } from "./order-card";
 import { RestaurantList } from "./restaurant-card";
@@ -28,8 +30,32 @@ function list<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-/** Cards for what a tool returned: restaurants, menu dishes, a blocked dish's alternatives. */
-function ResultCards({ name, result }: { name: string; result: Envelope }) {
+interface ResultCardsProps {
+  name: string;
+  result: Envelope;
+  /** A turn is streaming: cards that send wait for it. */
+  streaming: boolean;
+  onSend: (text: string) => void;
+}
+
+/** Cards for what a tool returned: restaurants, menu dishes, a blocked dish's alternatives,
+ * a group order and the server's warnings about it. */
+function ResultCards({ name, result, streaming, onSend }: ResultCardsProps) {
+  if (name === "start_group_order" || name === "get_group_order") {
+    const group = groupFromResult(result);
+    if (group) return <GroupCard key={group.code} initial={group} disabled={streaming} onSend={onSend} />;
+  }
+  if (name === "lock_group_order" && result.ok) {
+    return (
+      <>
+        {outsideProfileWarnings(result.messages).map((m, i) => (
+          <ChatNotice key={i} tone="warning">
+            {m.content}
+          </ChatNotice>
+        ))}
+      </>
+    );
+  }
   if (name === "search_restaurants" && result.ok) {
     return <RestaurantList restaurants={list<RestaurantHit>(result.restaurants)} />;
   }
@@ -83,7 +109,7 @@ export function TurnView({ turn, latest, live, streaming, activePreview, onSend,
         return <ToolTrace key={i} call={call} />;
       }
       case "tool_end":
-        return <ResultCards key={i} name={part.name} result={part.result} />;
+        return <ResultCards key={i} name={part.name} result={part.result} streaming={streaming} onSend={onSend} />;
       case "clarify":
         return latest && !live ? (
           <ClarifyChips key={i} chips={part.chips} disabled={streaming} onPick={onSend} />

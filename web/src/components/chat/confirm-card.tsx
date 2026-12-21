@@ -1,7 +1,9 @@
 import type { Order, PreviewData, PreviewLimit, PreviewStage } from "../../lib/genie-types";
+import { lineFor, outsideProfileWarnings, splitByPerson } from "../../lib/group";
 import { formatRupees } from "../../lib/profile";
 import { usePlaceOrder } from "../../lib/use-place-order";
 import { Button } from "../ui/button";
+import { ChatNotice } from "./notice";
 
 interface ConfirmCardProps {
   preview: PreviewData;
@@ -22,6 +24,8 @@ export function ConfirmCard({ preview, stage, limit, active, disabled, onPlaced,
   const p = preview.order_preview;
   const live = active && step.kind !== "placed";
   const total = formatRupees(step.kind === "acknowledge" ? step.total : p.bill.total);
+  const split = splitByPerson(p.lines);
+  const warnings = outsideProfileWarnings(preview.messages);
 
   return (
     <section
@@ -34,11 +38,31 @@ export function ConfirmCard({ preview, stage, limit, active, disabled, onPlaced,
           <li key={l.line_id} className="flex justify-between gap-3">
             <span>
               {l.quantity} × {l.name}
+              {/* A guest's name: plain text only. */}
+              {lineFor(l) !== null && <span className="text-muted"> for {lineFor(l)}</span>}
             </span>
             <span className="tabular">{formatRupees(l.line_total)}</span>
           </li>
         ))}
       </ul>
+      {split.length > 0 && (
+        <div className="border-t border-line pt-2 text-sm">
+          <p className="font-semibold">Split by person</p>
+          <ul aria-label="Split by person">
+            {split.map((share, i) => (
+              <li key={i} className="flex justify-between gap-3">
+                <span>{share.who ?? "You"}</span>
+                <span className="tabular">{formatRupees(share.subtotal)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {warnings.map((m, i) => (
+        <ChatNotice key={i} tone="warning">
+          {m.content}
+        </ChatNotice>
+      ))}
       <dl className="grid grid-cols-[1fr_auto] gap-x-3 border-t border-line pt-2 text-sm">
         <dt>Items</dt>
         <dd className="tabular">{formatRupees(p.bill.subtotal)}</dd>

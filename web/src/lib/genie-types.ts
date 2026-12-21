@@ -2,7 +2,7 @@
 // renders (twiggy/mcp/tools.py). Everything here is server data: the cards render it,
 // never text the model wrote.
 
-import type { CartLine, OrderStatus } from "./types";
+import type { CartLine, Message, OrderStatus } from "./types";
 
 export interface ToolError {
   code: string;
@@ -71,6 +71,8 @@ export interface PreviewData {
   order_preview: OrderPreview;
   requires_acknowledgment: boolean;
   acknowledgment_reasons: AckReason[];
+  /** The server's notes on this preview (a group line outside your profile, say). */
+  messages?: Message[];
 }
 
 export type PreviewStage = "confirm" | "confirm_again";

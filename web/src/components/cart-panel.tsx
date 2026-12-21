@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiError, api } from "../lib/api";
+import { lineFor } from "../lib/group";
 import type { Order } from "../lib/genie-types";
 import { formatRupees } from "../lib/profile";
 import type { CartLine } from "../lib/types";
@@ -63,27 +64,33 @@ export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
           <ul className="flex flex-col gap-2">
             {cart.lines.map((line) => {
               const busy = pending.has(line.line_id);
+              const forWhom = lineFor(line);
+              const label = forWhom === null ? line.name : `${line.name} for ${forWhom}`;
               return (
                 <li key={line.line_id} className="flex flex-col gap-1">
                   <div className="flex justify-between gap-2">
-                    <span>{line.name}</span>
+                    <span>
+                      {line.name}
+                      {/* A guest's name: plain text only. */}
+                      {forWhom !== null && <span className="text-muted"> for {forWhom}</span>}
+                    </span>
                     <span className="tabular">{formatRupees(line.line_total)}</span>
                   </div>
                   <div className="flex items-center gap-2" aria-busy={busy || undefined}>
                     <Button
                       variant="secondary"
-                      aria-label={`Decrease ${line.name}`}
+                      aria-label={`Decrease ${label}`}
                       disabled={busy || line.quantity <= 1}
                       onClick={() => setQuantity(line, line.quantity - 1)}
                     >
                       −
                     </Button>
-                    <output aria-label={`Quantity of ${line.name}`} className="tabular min-w-6 text-center">
+                    <output aria-label={`Quantity of ${label}`} className="tabular min-w-6 text-center">
                       {line.quantity}
                     </output>
                     <Button
                       variant="secondary"
-                      aria-label={`Increase ${line.name}`}
+                      aria-label={`Increase ${label}`}
                       disabled={busy || line.quantity >= MAX_QTY_PER_LINE}
                       onClick={() => setQuantity(line, line.quantity + 1)}
                     >
@@ -91,7 +98,7 @@ export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
                     </Button>
                     <Button
                       variant="quiet"
-                      aria-label={`Remove ${line.name}`}
+                      aria-label={`Remove ${label}`}
                       disabled={busy}
                       onClick={() => setQuantity(line, 0)}
                     >
