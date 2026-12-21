@@ -29,8 +29,13 @@ The turn, in order (see `_Turn.play`):
 6. Ask or act (`decide`). Asking is one question, and stops the turn.
 7. Run the model with the system prompt, the last turns as history, the toolset (no
    ordering tools; a preview's confirmation id is removed from what it sees) and a cap
-   of MODEL_CALL_LIMIT model calls.
+   of MODEL_CALL_LIMIT model calls. Tool calls the model makes in one step run one at a
+   time, in its order (they share one cart).
 8. Emit `usage`, store the turn, emit `done`.
+
+The models are GENIE_INTENT_MODEL and GENIE_MODEL, each backed by its fallback setting
+(see twiggy.genie.models): a provider error on the first is retried on the fallback before
+anything has streamed. `usage.model` names the model that answered the turn's last call.
 
 An exception anywhere ends the turn with a generic `error` (the details go to the log);
 the turn is still stored and `done` still comes last.
@@ -71,7 +76,6 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from twiggy.config import get_settings
 from twiggy.core.constants import REASK_THRESHOLD_INR
 from twiggy.core.policy import normalize_allergens
 from twiggy.core.quotes import PendingQuote, get_pending_quote, get_quote_outcome
@@ -86,7 +90,7 @@ from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import TurnState, decide
 from twiggy.genie.intent import parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
-from twiggy.genie.models import resolve_model
+from twiggy.genie.models import genie_intent_model, genie_model, served_models
 from twiggy.genie.prompt import build_system_prompt
 from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 
@@ -277,6 +281,17 @@ class _Tools(WrapperToolset[Any]):
         default_factory=dict[str, tuple[dict[str, Any], int]], kw_only=True
     )
 
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
+        """Every tool as a `sequential` barrier, so one step's calls run one at a time in the
+        model's order (pydantic-ai runs them in parallel otherwise, racing on the cart)."""
+        tools = await super().get_tools(ctx)
+        return {
+            name: dataclasses.replace(
+                tool, tool_def=dataclasses.replace(tool.tool_def, sequential=True)
+            )
+            for name, tool in tools.items()
+        }
+
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
     ) -> Any:
@@ -316,6 +331,8 @@ class _Turn:
         self.usage = RunUsage()
         self.tool_names: list[str] = []
         self.model_name: str | None = None
+        self.served: list[str] = []  # models that answered, in order (see `served_models`)
+        self._served_from = 0  # where `served` starts for `model_name`
         self.model_messages: list[ModelMessage] | None = None  # set when the model ran clean
         self.history: list[ModelMessage] = []
         self.started = time.perf_counter()
@@ -329,10 +346,22 @@ class _Turn:
         self.events.append(event)
         return event
 
+    def use_model(self, model: Model) -> None:
+        self.model_name = model.model_name
+        self._served_from = len(self.served)
+
+    @property
+    def serving_model(self) -> str | None:
+        """The model that answered the last call: under a fallback chain, the one that
+        actually served it."""
+        if len(self.served) > self._served_from:
+            return self.served[-1]
+        return self.model_name
+
     def usage_event(self) -> dict[str, Any]:
         return {
             "type": "usage",
-            "model": self.model_name,
+            "model": self.serving_model,
             "input_tokens": self.usage.input_tokens,
             "output_tokens": self.usage.output_tokens,
             "cached_input_tokens": self.usage.cache_read_tokens,
@@ -414,8 +443,8 @@ class _Turn:
             hint = STALE_HINT
             snap = await self._snapshot(tw)  # the model sees the cart as it is now
         else:
-            intent_model = self.intent_model or resolve_model(get_settings().GENIE_INTENT_MODEL)
-            self.model_name = intent_model.model_name
+            intent_model = self.intent_model or genie_intent_model()
+            self.use_model(intent_model)
             intent = await parse_intent(
                 intent_model,
                 self.message,
@@ -539,8 +568,8 @@ class _Turn:
     async def _run_model(
         self, tw: TwiggyConnection, snap: _Snapshot, hint: str | None
     ) -> AsyncIterator[dict[str, Any]]:
-        model = self.model or resolve_model(get_settings().GENIE_MODEL)
-        self.model_name = model.model_name
+        model = self.model or genie_model()
+        self.use_model(model)
         prompt = build_system_prompt(
             profile=snap.profile,
             cart=snap.cart,
@@ -644,12 +673,15 @@ async def _drive(
     """
     try:
         try:
-            async with connect_twiggy(turn.user_id, turn.now) as tw:
-                async for event in turn.play(tw):
-                    emit(turn.record(event))
+            with served_models(turn.served):
+                async with connect_twiggy(turn.user_id, turn.now) as tw:
+                    async for event in turn.play(tw):
+                        emit(turn.record(event))
         except Exception:
             logger.exception("a Genie turn failed")
             emit(turn.record(ev.error(GENERIC_ERROR)))
+        if turn.serving_model is not None:
+            logger.info("a Genie turn was served by %s", turn.serving_model)
         emit(turn.record(turn.usage_event()))
         try:
             await turn.save()
@@ -681,8 +713,8 @@ async def run_turn(
 
     The turn runs in its own task, so a client that disconnects mid-stream does not cut
     it short: an order being placed is placed, and the turn is stored either way.
-    `model` and `intent_model` default to the GENIE_MODEL and GENIE_INTENT_MODEL settings;
-    `sessionmaker` to DATABASE_URL's.
+    `model` and `intent_model` default to the GENIE_MODEL and GENIE_INTENT_MODEL settings,
+    each with its fallback; `sessionmaker` to DATABASE_URL's.
     """
     turn = _Turn(
         user_id=user_id,
