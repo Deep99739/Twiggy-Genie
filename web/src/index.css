@@ -1,7 +1,8 @@
 @import "@fontsource-variable/bricolage-grotesque/opsz.css";
 @import "tailwindcss";
 
-/* Tokens: see docs/design-notes.md. One family (Bricolage Grotesque), set by optical size. */
+/* Design tokens. One family (Bricolage Grotesque), set by optical size: display text at
+   opsz 96, body text at opsz 14. */
 @theme {
   --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
