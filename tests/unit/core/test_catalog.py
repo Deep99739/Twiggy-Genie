@@ -8,8 +8,10 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from tests.conftest import MakeUser
+from tests.unit.core.test_query_diet_corpus import CORPUS
 from twiggy.core.catalog import get_menu, search_restaurants, word_matches
 from twiggy.core.errors import DomainError
+from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.types import Ctx
 
 
@@ -716,3 +718,39 @@ async def test_filler_between_negation_and_allergen(make_user: MakeUser):
     assert out.restaurants and "filter_not_applied" not in _codes(out)
     assert all(not {"peanut", "tree_nut"} & set(d.allergens) for d in _all_dishes(out))
     assert "peanut" in _applied(out)
+
+
+async def test_allergic_to_alone_narrows_the_whole_city(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query="allergic to soy", limit=20)
+    assert out.restaurants and out.scope == "city"
+    assert all("soy" not in d.allergens for d in _all_dishes(out))
+    assert "soy" in _applied(out) and "ignored_words" not in _codes(out)
+
+
+@pytest.mark.parametrize(
+    ("query", "named"),
+    [("no egg and no peanuts", {"egg", "peanut"}), ("no egg, no dairy", {"egg", "dairy"})],
+)
+async def test_repeated_negations_exclude_every_allergen(
+    make_user: MakeUser, query: str, named: set[str]
+):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query=query, limit=20)
+    assert out.restaurants
+    assert all(not named & set(d.allergens) for d in _all_dishes(out))
+    applied = _applied(out)
+    assert all(tag in applied for tag in named)
+    assert "filter_not_applied" not in _codes(out) and "ignored_words" not in _codes(out)
+
+
+@pytest.mark.parametrize("query", sorted({row[0] for row in CORPUS if row[0]}))
+async def test_query_words_never_widen_the_profile(veg: Ctx, query: str):
+    """Over the whole corpus: no returned dish breaks the profile or a query exclusion."""
+    parsed = parse_query_diet(query)
+    out = await search_restaurants(veg, query=query, limit=20)
+    for d in _all_dishes(out):
+        assert d.compatible and d.veg_type == "veg" and "peanut" not in d.allergens
+        assert not set(parsed.exclude) & set(d.allergens)
+        assert d.jain_friendly or not parsed.jain_only
+    assert out.applied.allergens == ["peanut"] and out.applied.diet == "veg"
