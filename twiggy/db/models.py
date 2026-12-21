@@ -182,6 +182,15 @@ class CartLine(Base):
 
 class Quote(Base):
     __tablename__ = "quotes"
+    __table_args__ = (
+        # At most one live confirmation per user; a new preview supersedes the old first.
+        Index(
+            "uq_quotes_user_id_active",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(

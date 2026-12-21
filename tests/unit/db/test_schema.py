@@ -152,6 +152,47 @@ async def test_one_order_per_quote(db: AsyncSession, clock: Clock):
         await db.flush()
 
 
+async def test_one_active_quote_per_user(db: AsyncSession, clock: Clock):
+    for user_id in ("u1", "u2"):
+        await _user(db, user_id)
+        db.add(Cart(id=f"c_{user_id}", user_id=user_id, status="active", version=1))
+        db.add(
+            Address(
+                id=f"adr_{user_id}",
+                user_id=user_id,
+                label="Home",
+                line="1 MG Road",
+                city="Bengaluru",
+                lat=12.97,
+                lng=77.6,
+                is_default=True,
+            )
+        )
+    await db.flush()
+
+    def quote(n: int, status: str, user_id: str = "u1") -> Quote:
+        return Quote(
+            id=f"cnf_{n:032x}",
+            user_id=user_id,
+            cart_id=f"c_{user_id}",
+            cart_version=1,
+            quote_hash="h",
+            address_id=f"adr_{user_id}",
+            total=150,
+            requires_ack=False,
+            ack_reasons=[],
+            status=status,
+            expires_at=clock.now() + timedelta(minutes=10),
+        )
+
+    db.add_all([quote(1, "superseded"), quote(2, "consumed"), quote(3, "active")])
+    db.add(quote(4, "active", user_id="u2"))  # another user's active quote is fine
+    await db.flush()
+    db.add(quote(5, "active"))
+    with pytest.raises(IntegrityError):
+        await db.flush()
+
+
 async def test_token_hash_unique(db: AsyncSession):
     await _user(db)
     db.add(ApiToken(id="t1", user_id="u1", token_hash="same", kind="personal", label="cli"))
