@@ -120,6 +120,25 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("no groundnuts", {"peanut"}, False, False, [], []),
     ("no cheese pizza", {"dairy"}, False, False, ["pizza"], []),
     ("butter chicken", set(), False, False, ["butter", "chicken"], []),
+    ("no dairies", {"dairy"}, False, False, [], []),
+    ("cashew nut free", {"tree_nut"}, False, False, [], []),
+    # --- a dish word that is also a dairy alias is not swept into another allergen's run ------
+    ("ice cream, nut free", NUTS, False, False, ["ice", "cream"], []),
+    ("cheese gluten free pizza", {"gluten"}, False, False, ["cheese", "pizza"], []),
+    ("garlic butter gluten free", {"gluten"}, False, False, ["garlic", "butter"], []),
+    ("paneer tikka, egg free", {"egg"}, False, False, ["paneer", "tikka"], []),
+    ("milk, nut free", NUTS, False, False, ["milk"], []),
+    ("ghee roast gluten free", {"gluten"}, False, False, ["ghee", "roast"], []),
+    ("nut, cheese, gluten free", {"gluten", *NUTS}, False, False, ["cheese"], []),
+    # ...but it still counts beside its own marker or negation, or with its own allergen
+    ("paneer free", {"dairy"}, False, False, [], []),
+    ("cheese free pizza", {"dairy"}, False, False, ["pizza"], []),
+    ("cheese and butter free", {"dairy"}, False, False, [], []),
+    ("cheese, dairy free", {"dairy"}, False, False, [], []),
+    ("egg and cheese free", {"egg", "dairy"}, False, False, [], []),
+    ("butterless naan", {"dairy"}, False, False, ["naan"], []),
+    ("no paneer", {"dairy"}, False, False, [], []),
+    ("no nuts or cream", {"dairy", *NUTS}, False, False, [], []),
 ]
 
 

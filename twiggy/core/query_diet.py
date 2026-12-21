@@ -18,13 +18,18 @@ and read left to right by a small state machine:
 An item is an allergen (excluded) or a food word, which cannot be filtered: it is
 dropped and reported as not applied ("no chicken"). A negation, a diet word or a marker
 always ends a list unconsumed, so "no egg, veg" is veg-only and excludes egg.
+
+Some dairy aliases are dishes in their own right ("cream", "cheese", "butter"). In a
+marker run they count only for the allergen the run ends on: "cheese free" and "cheese
+and butter free" exclude dairy, but in "ice cream, nut free" or "cheese gluten free
+pizza" the dish word stays a food word and only the marked allergen is excluded.
 """
 
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from twiggy.core.policy import normalize_allergens
+from twiggy.core.policy import allergen_tags
 from twiggy.core.types import Allergen
 
 FILLER_WORDS = frozenset(
@@ -42,6 +47,10 @@ _MARKERS = frozenset({"free", "less"})
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 # "paneer less spicy" asks for milder food, not for no dairy.
 _TASTE_WORDS = frozenset({"spicy", "spice", "oil", "oily", "sweet", "salt", "salty", "sugar"})
+# Allergen aliases that are also dish words; see the module docstring.
+_DISH_WORDS = frozenset(
+    {"milk", "cheese", "butter", "ghee", "cream", "curd", "paneer", "yogurt", "yoghurt"}
+)
 
 
 @dataclass(frozen=True)
@@ -79,8 +88,7 @@ def _allergen(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
         if i + length <= len(tokens):
             term = " ".join(tokens[i : i + length])
             for candidate in (term, f"{term}s"):
-                tags, _ = normalize_allergens([candidate])
-                if tags:
+                if tags := allergen_tags(candidate):
                     return tags, length
     return None
 
@@ -116,20 +124,47 @@ def _is_marker(tokens: list[str], i: int, terms: int) -> bool:
     return tokens[i] == "free" or after not in _TASTE_WORDS or terms > 1
 
 
-def _marked_run(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
-    """Allergens from tokens[i] up to a marker, joined or adjacent; tags and the end."""
-    tags: list[Allergen] = []
-    terms, j = 0, i
+def _is_dish_word(words: list[str]) -> bool:
+    return len(words) == 1 and (words[0] in _DISH_WORDS or words[0][:-1] in _DISH_WORDS)
+
+
+@dataclass(frozen=True)
+class _Run:
+    exclude: list[Allergen]
+    food_words: list[str]
+    end: int
+
+
+def _marked_run(tokens: list[str], i: int) -> _Run | None:
+    """Allergens from tokens[i] up to a marker, joined or adjacent, or None.
+
+    A dish word whose tags are not all the marked allergen's (the one right before the
+    marker) is kept as a food word instead of being excluded.
+    """
+    terms: list[tuple[list[Allergen], list[str]]] = []
+    j = i
     while found := _allergen(tokens, j):
-        tags += found[0]
-        terms, j = terms + 1, j + found[1]
+        terms.append((found[0], tokens[j : j + found[1]]))
+        j += found[1]
         k = j
         while k < len(tokens) and tokens[k] in _JOINERS:
             k += 1
         if not _allergen(tokens, k):
             break
         j = k
-    return (tags, j + 1) if terms and _is_marker(tokens, j, terms) else None
+    if not terms:
+        return None
+    marked = set(terms[-1][0])
+    exclude: list[Allergen] = []
+    food: list[str] = []
+    kept = 0
+    for tags, words in terms:
+        if _is_dish_word(words) and not set(tags) <= marked:
+            food += words
+        else:
+            exclude += tags
+            kept += 1
+    return _Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None
 
 
 def _suffix_less(token: str) -> list[Allergen] | None:
@@ -183,8 +218,9 @@ def parse_query_diet(query: str | None) -> QueryDiet:
                 exclude.update(("dairy", "egg"))
             i += n
         elif run := _marked_run(tokens, i):
-            exclude.update(run[0])
-            i = run[1]
+            exclude.update(run.exclude)
+            words += run.food_words
+            i = run.end
         elif tags := _suffix_less(t):
             exclude.update(tags)
             i += 1

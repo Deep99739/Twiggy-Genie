@@ -29,7 +29,7 @@ _DAIRY: list[Allergen] = ["dairy"]
 _GLUTEN: list[Allergen] = ["gluten"]
 
 # Keys are folded (lower case, "-" and "_" as spaces, single spaces) and singular; plurals
-# are found by `_allergen_tags` stripping "es" or "s". A plural is listed only where the
+# are found by `allergen_tags` stripping "ies", "es" or "s". A plural is listed only where the
 # stripped form would be wrong or ambiguous.
 _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
     "nut": ["tree_nut", "peanut"],
@@ -41,6 +41,12 @@ _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
     "walnut": _TREE_NUT,
     "pistachio": _TREE_NUT,
     "hazelnut": _TREE_NUT,
+    "pecan": _TREE_NUT,
+    "macadamia": _TREE_NUT,
+    "cashew nut": _TREE_NUT,
+    "pine nut": _TREE_NUT,
+    "brazil nut": _TREE_NUT,
+    "macadamia nut": _TREE_NUT,
     "groundnut": _PEANUT,
     "ground nut": _PEANUT,
     "crab": _SHELLFISH,
@@ -110,16 +116,20 @@ def _lookup(key: str) -> list[Allergen] | None:
     )
 
 
-def _allergen_tags(name: str) -> list[Allergen] | None:
-    """Tracked tags for an allergen name, or None if it maps to nothing.
+def allergen_tags(name: str) -> list[Allergen] | None:
+    """Tracked tags for one allergen name as a whole, or None if it maps to nothing.
 
     The folded name is tried as written, then in singular form ("cashews", "crabs",
-    "tree nuts", "groundnuts"): first without a trailing "es", then without a trailing "s".
+    "tree nuts", "groundnuts", "dairies"): without a trailing "ies" plus "y", without a
+    trailing "es", then without a trailing "s". Exact: a phrase is never read word by
+    word here, which is what the search-query parser needs ("cheese gluten" is no name).
     """
     key = _fold(name)
     if not key:
         return None
     candidates = [key]
+    if key.endswith("ies"):
+        candidates.append(f"{key[:-3]}y")
     if key.endswith("es"):
         candidates.append(key[:-2])
     if key.endswith("s"):
@@ -130,21 +140,71 @@ def _allergen_tags(name: str) -> list[Allergen] | None:
     return None
 
 
+# Words that say how someone reacts, not what to; they are skipped when a phrase is read
+# word by word ("peanut allergy", "lactose intolerance", "allergic to nuts").
+_PHRASE_FILLER = frozenset(
+    {
+        *("allergy", "allergies", "allergic", "allergen", "allergens", "intolerance"),
+        *("intolerant", "sensitivity", "sensitive", "to", "and", "or", "of", "with", "free"),
+    }
+)
+
+
+def _phrase_tags(name: str) -> tuple[list[Allergen], bool] | None:
+    """Tags for a multi-word name no whole-name lookup knows, read word by word.
+
+    Two-word names are tried before single words ("tree nut allergy" is tree_nut, not
+    "nut"). Returns the union of every tag found and whether a word other than filler was
+    left unread, or None when no word maps. Any mapped word counts, so this fails closed:
+    "peanut butter" is peanut and dairy.
+    """
+    words = _fold(name).split()
+    if len(words) < 2:
+        return None
+    tags: set[Allergen] = set()
+    unread = False
+    i = 0
+    while i < len(words):
+        pair = allergen_tags(" ".join(words[i : i + 2])) if i + 1 < len(words) else None
+        if pair:
+            tags.update(pair)
+            i += 2
+            continue
+        if found := allergen_tags(words[i]):
+            tags.update(found)
+        elif words[i] not in _PHRASE_FILLER:
+            unread = True
+        i += 1
+    return (sorted(tags), unread) if tags else None
+
+
+def _tags_for(name: str) -> tuple[list[Allergen], bool] | None:
+    """Tags for a name, whole first and then word by word, with whether part of it was
+    left unread; None when nothing in it is tracked."""
+    if tags := allergen_tags(name):
+        return tags, False
+    return _phrase_tags(name)
+
+
 def _canonical_allergens(values: Iterable[str]) -> set[str]:
     """Tracked tags for every name, keeping untracked names as their cleaned string."""
     out: set[str] = set()
     for value in values:
         key = _fold(value)
         if key:
-            out.update(_allergen_tags(key) or [key])
+            found = _tags_for(key)
+            out.update(found[0] if found else [key])
     return out
 
 
 def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str]]:
     """Split allergen names into tracked tags (sorted, unique) and untracked names.
 
-    Untracked names keep their first-seen order, lower-cased and de-duplicated; the
-    caller must warn that they cannot be checked.
+    A name is looked up whole, then word by word ("cashew nuts", "peanut allergy"). A
+    phrase only partly understood ("sesame and peanut") gives its tags and also stays
+    untracked, so the user is still warned about the rest. Untracked names keep their
+    first-seen order, lower-cased and de-duplicated; the caller must warn that they
+    cannot be checked.
     """
     tracked: set[Allergen] = set()
     untracked: list[str] = []
@@ -152,10 +212,10 @@ def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str
         key = _clean(value)
         if not key:
             continue
-        tags = _allergen_tags(value)
-        if tags:
-            tracked.update(tags)
-        elif key not in untracked:
+        found = _tags_for(value)
+        if found:
+            tracked.update(found[0])
+        if (not found or found[1]) and key not in untracked:
             untracked.append(key)
     return sorted(tracked), untracked
 

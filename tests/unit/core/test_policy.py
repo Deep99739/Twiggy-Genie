@@ -1,7 +1,7 @@
 import pytest
 
 from twiggy.core.errors import DomainError
-from twiggy.core.policy import check_dish, normalize_allergens, normalize_diet
+from twiggy.core.policy import allergen_tags, check_dish, normalize_allergens, normalize_diet
 from twiggy.core.types import Diet
 
 
@@ -284,3 +284,85 @@ def test_check_dish_canonicalises_allergen_aliases(profile: list[str], dish: lis
 
 def test_tree_nut_with_a_space_is_tracked():
     assert normalize_allergens(["Tree Nut"]) == (["tree_nut"], [])
+
+
+# --- multi-word spellings: whole phrase first, then word by word ------------------------------
+
+
+@pytest.mark.parametrize(
+    "value,tags",
+    [
+        ("cashew nuts", ["tree_nut"]),
+        ("Cashew-Nut", ["tree_nut"]),
+        ("pine nuts", ["tree_nut"]),
+        ("brazil nuts", ["tree_nut"]),
+        ("macadamia nuts", ["tree_nut"]),
+        ("pecans", ["tree_nut"]),
+        ("peanut allergy", ["peanut"]),
+        ("allergic to peanuts", ["peanut"]),
+        ("nut allergy", ["peanut", "tree_nut"]),
+        ("tree nut allergy", ["tree_nut"]),  # "tree nut" is read as one name, not "nut"
+        ("soy bean allergy", ["soy"]),
+        ("lactose intolerance", ["dairy"]),
+        ("lactose intolerant", ["dairy"]),
+        ("dairies", ["dairy"]),
+        ("dairy allergies", ["dairy"]),
+        ("egg allergy", ["egg"]),
+        ("shellfish allergy", ["shellfish"]),
+        # Every word that maps counts: this fails closed (peanut butter is read as dairy too).
+        ("peanut butter", ["dairy", "peanut"]),
+        ("milk and eggs", ["dairy", "egg"]),
+    ],
+)
+def test_multi_word_spellings_are_tracked(value: str, tags: list[str]):
+    assert normalize_allergens([value]) == (tags, [])
+
+
+@pytest.mark.parametrize(
+    "value,tags",
+    [
+        # A word that names nothing we track (and is not filler) keeps the phrase untracked
+        # too, so the user is still told part of it cannot be checked.
+        ("sesame and peanut", ["peanut"]),
+        ("coconut milk", ["dairy"]),
+    ],
+)
+def test_partly_tracked_phrases_stay_untracked_too(value: str, tags: list[str]):
+    assert normalize_allergens([value]) == (tags, [value])
+
+
+@pytest.mark.parametrize("value", ["sesame allergy", "mustard seeds", "allergic to kiwi"])
+def test_phrases_with_no_tracked_word_stay_untracked(value: str):
+    assert normalize_allergens([value]) == ([], [value])
+
+
+@pytest.mark.parametrize("value", ["allergy", "allergies", "intolerance", "allergic to"])
+def test_filler_alone_is_untracked(value: str):
+    assert normalize_allergens([value]) == ([], [value])
+
+
+def test_check_dish_blocks_multi_word_profile_spellings():
+    ok, reasons = check_dish(
+        veg_type="veg",
+        jain_friendly=True,
+        allergens=["peanut"],
+        diet="veg",
+        profile_allergens=["peanut allergy"],
+    )
+    assert not ok and [r.code for r in reasons] == ["allergen_conflict"]
+
+
+@pytest.mark.parametrize(
+    "value,tags",
+    [
+        ("cream", ["dairy"]),
+        ("tree nuts", ["tree_nut"]),
+        ("dairies", ["dairy"]),
+        ("cheese gluten", None),  # exact: never read word by word
+        ("peanut butter", None),
+        ("ice cream", None),
+        ("sesame", None),
+    ],
+)
+def test_allergen_tags_is_exact(value: str, tags: list[str] | None):
+    assert allergen_tags(value) == tags
