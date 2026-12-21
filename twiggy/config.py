@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_HOPS: int = 0
     ORDER_SIM_SECONDS_PER_MINUTE: float = 3
     COOKIE_SECURE: bool = False
+    # The built web app (`npm run build` in web/). Unset: the repo's web/dist. A missing
+    # directory is fine: the API and /mcp run without the web app.
+    WEB_DIST_DIR: str | None = None
     MCP_RATE_PER_MINUTE: int = Field(
         default=600, ge=1
     )  # requests per user (all tokens), per process

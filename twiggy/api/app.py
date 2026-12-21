@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -13,9 +14,11 @@ from twiggy.api import chat as chat_routes
 from twiggy.api import eval as eval_routes
 from twiggy.api import v1 as v1_routes
 from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
+from twiggy.api.web import mount_web_app
 from twiggy.config import Settings, get_settings
 from twiggy.mcp.server import MCP_PATH, build_mcp_app
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 HEALTH_DB_TIMEOUT_SECONDS = 5
 
@@ -48,6 +51,11 @@ async def _database_answers(request: Request) -> bool:
         logger.warning("health check: database unreachable (%s)", type(e).__name__)
         return False
     return True
+
+
+def default_web_dist() -> Path:
+    """Where `npm run build` puts the web app: web/dist at the repository root."""
+    return REPO_ROOT / "web" / "dist"
 
 
 def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> FastAPI:
@@ -85,4 +93,8 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     # clients do not follow redirects on POST. First, so no route added later (a
     # catch-all for the web app, say) can shadow it.
     app.router.routes.insert(0, Route(MCP_PATH, endpoint=mcp.app))
+    # Last, and only for requests no route took (see twiggy.api.web).
+    dist = Path(settings.WEB_DIST_DIR) if settings.WEB_DIST_DIR else default_web_dist()
+    if not mount_web_app(app, dist):
+        logger.info("no web app build at %s; serving the API only", dist)
     return app
