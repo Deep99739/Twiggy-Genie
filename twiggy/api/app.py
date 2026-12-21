@@ -1,12 +1,16 @@
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.routing import Route
 
 from twiggy.api import eval as eval_routes
+from twiggy.mcp.server import MCP_PATH, build_mcp_app
 
 
 def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> FastAPI:
     """Build the app. `sessionmaker` defaults to the one for DATABASE_URL."""
-    app = FastAPI(title="Twiggy")
+    mcp_app = build_mcp_app(sessionmaker)
+    # FastMCP's lifespan starts its session manager; without it /mcp cannot answer.
+    app = FastAPI(title="Twiggy", lifespan=mcp_app.lifespan)
     app.state.sessionmaker = sessionmaker
 
     @app.get("/api/health")
@@ -14,4 +18,7 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
         return {"ok": True}
 
     app.include_router(eval_routes.router)
+    # A route, not a mount: a mount at /mcp would redirect POST /mcp to /mcp/, and some
+    # clients do not follow redirects on POST. The MCP app's own router serves MCP_PATH.
+    app.router.routes.append(Route(MCP_PATH, endpoint=mcp_app))
     return app
