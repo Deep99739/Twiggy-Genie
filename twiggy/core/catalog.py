@@ -6,6 +6,10 @@ restaurant in the searched area sells matching food, and only for a strong match
 The server never substitutes a different restaurant; with no match anywhere it
 offers `did_you_mean` suggestions instead.
 
+Queries are normalised first (`lexicon.normalize_query`: Hinglish and misspellings to the
+dataset's spelling), then read for diet words. Spelling help only finds more of what the
+profile already allows; every diet and allergen check runs on dish tags, never on names.
+
 Restaurant descriptions reach callers only through `get_menu`'s `untrusted_content`,
 and only the cleaned text. Nothing here commits.
 
@@ -28,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from twiggy.core.constants import FAR_DISTANCE_KM
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
+from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import check_dish
 from twiggy.core.query_diet import FILLER_WORDS, parse_query_diet
 from twiggy.core.types import CartRestaurantRef, Ctx, DishView, LatLng, Message, Profile
@@ -484,7 +489,8 @@ async def search_restaurants(
 
     caller = await _caller(ctx)
     profile = caller.profile
-    query_diet = parse_query_diet(query)
+    # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
+    query_diet = parse_query_diet(normalize_query(query or ""))
     # Every remaining word: used for name matches and suggestions.
     words = list(query_diet.words)
     cuisine_words = _split(cuisine or "")
@@ -701,7 +707,7 @@ async def get_menu(
         )
     caller = await _caller(ctx)
     km, travel = _distance(caller, restaurant)
-    words = query_words(query)
+    words = query_words(normalize_query(query or ""))
     filters = _DishFilters(veg_only, max_price, min_spice_level, max_spice_level)
 
     rows = await ctx.session.scalars(

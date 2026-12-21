@@ -6,6 +6,7 @@ The parser only narrows a search; the saved profile always applies on top of it.
 
 import pytest
 
+from twiggy.core.lexicon import normalize_query
 from twiggy.core.query_diet import parse_query_diet
 
 NUTS = {"peanut", "tree_nut"}
@@ -180,6 +181,30 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("no egg plus naan", {"egg"}, False, False, [], ["no naan"]),
 ]
 
+# Hinglish phrasings, read the way search reads them: normalised first, then parsed.
+HINGLISH_CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
+    ("bina anda", {"egg"}, False, False, [], []),
+    ("bina anda biryani", {"egg"}, False, False, ["biryani"], []),
+    ("anda ke bina biryani", {"egg"}, False, False, ["biryani"], []),
+    ("anda nahi chahiye", {"egg"}, False, False, [], []),
+    ("mujhe biryani chahiye, anda nahi", {"egg"}, False, False, ["biryani"], []),
+    ("bina anda aur jhinga", {"egg", "shellfish"}, False, False, [], []),
+    ("bina anda n nuts", {"egg", *NUTS}, False, False, [], []),
+    ("anda ya dahi ke bina", {"egg", "dairy"}, False, False, [], []),
+    ("jhinga se allergy hai", {"shellfish"}, False, False, [], []),
+    ("mujhe moongphali se allergy hai, kuch meetha do", {"peanut"}, False, False, ["dessert"], []),
+    ("bina chicken biryani", set(), False, False, ["biryani"], ["without chicken"]),
+    ("chicken nahi", set(), False, False, [], ["no chicken"]),
+    ("kuch teekha veg khana 300 ke andar", set(), True, False, ["spicy", "300"], []),
+    ("kam teekha paneer", set(), False, False, ["less", "spicy", "paneer"], []),
+    ("shakahari thali", set(), True, False, ["thali"], []),
+    ("ek chicken biryani mangwa do", set(), False, False, ["chicken", "biryani"], []),
+    ("chiken biriyani", set(), False, False, ["chicken", "biryani"], []),
+    ("jhinga kari", set(), False, False, ["prawn", "curry"], []),
+    ("anda free biryani", {"egg"}, False, False, ["biryani"], []),
+    ("panner tikka bina anda", {"egg"}, False, False, ["paneer", "tikka"], []),
+]
+
 
 @pytest.mark.parametrize(
     ("query", "exclude", "veg_only", "jain_only", "words", "not_applied"),
@@ -195,6 +220,26 @@ def test_corpus(
     not_applied: list[str],
 ):
     parsed = parse_query_diet(query)
+    assert set(parsed.exclude) == exclude
+    assert (parsed.veg_only, parsed.jain_only) == (veg_only, jain_only)
+    assert list(parsed.words) == words
+    assert list(parsed.not_applied) == not_applied
+
+
+@pytest.mark.parametrize(
+    ("query", "exclude", "veg_only", "jain_only", "words", "not_applied"),
+    HINGLISH_CORPUS,
+    ids=[row[0] for row in HINGLISH_CORPUS],
+)
+def test_hinglish_corpus(
+    query: str,
+    exclude: set[str],
+    veg_only: bool,
+    jain_only: bool,
+    words: list[str],
+    not_applied: list[str],
+):
+    parsed = parse_query_diet(normalize_query(query))
     assert set(parsed.exclude) == exclude
     assert (parsed.veg_only, parsed.jain_only) == (veg_only, jain_only)
     assert list(parsed.words) == words
@@ -217,3 +262,5 @@ def test_exclusions_are_sorted_and_unique():
 def test_corpus_queries_are_unique():
     queries = [row[0] for row in CORPUS]
     assert len(queries) == len(set(queries))
+    hinglish = [row[0] for row in HINGLISH_CORPUS]
+    assert len(hinglish) == len(set(hinglish))

@@ -1,0 +1,215 @@
+"""Hinglish and misspelt food words, rewritten to the dataset's spelling before search.
+
+`normalize_query` runs before the diet parser (`query_diet.parse_query_diet`) and speaks
+its language: it tokenises the same way (lower-case words plus "," "&" "/" "+") and
+returns the tokens joined by single spaces, so for plain English the parser reads exactly
+what it read before. On the way it:
+
+- maps spelling variants and Hindi food words to the dataset's spelling (`FOOD_SYNONYMS`:
+  "biriyani" -> "biryani", "anda" -> "egg", "jhinga" -> "prawn");
+- maps Hindi connectives to the parser's words ("bina" -> "without", "aur" -> "and",
+  "ya" -> "or", "kam teekha" -> "less spicy");
+- drops filler words (`FILLER`: "mujhe", "chahiye", "ek", "do"...). Search ignores
+  quantity, and "do" ("two", or "please do") is a prefix of "dosa", so it must go. The
+  intent parser never sees this text, so "do" still means two there;
+- turns a trailing negation ("anda nahi", "anda ke bina", "jhinga se allergy") into the
+  parser's leading one, moved to the end of the query so it cannot swallow the words that
+  followed it: "anda ke bina biryani" -> "biryani without egg".
+
+A trailing negation covers the word before it, any words joined to it by "and", "or",
+"n", "plus", "nor", "&", "/" or "+", and any allergen joined by a comma or written right
+next to it. Adjacent items are joined with commas, so every one is negated: allergens are
+excluded, other words are reported as not applied. Words before the list that are not
+allergens stay search words ("chicken anda nahi" -> "chicken no egg"). With nothing
+before it, a negation stays where it is and negates what follows ("nahi anda" -> "no egg").
+
+Spelling help only ever finds more of what the profile already allows: every allergen and
+diet check runs on dish tags, never on names.
+"""
+
+import re
+
+from twiggy.core.policy import allergen_tags
+
+FOOD_SYNONYMS: dict[str, str] = {
+    **dict.fromkeys(("biriyani", "briyani", "biryanee", "biriani", "biryaani"), "biryani"),
+    **dict.fromkeys(("panner", "paner", "panir", "paneeer"), "paneer"),
+    **dict.fromkeys(("dosai", "dosha", "dossa", "dosaa"), "dosa"),
+    **dict.fromkeys(("chiken", "chikken", "chicken", "chikan", "murgh", "murg"), "chicken"),
+    **dict.fromkeys(("jhinga", "jheenga", "jhinge", "jhingha"), "prawn"),
+    **dict.fromkeys(("kekda", "kekra"), "crab"),
+    **dict.fromkeys(("anda", "ande", "anday", "andey", "andaa"), "egg"),
+    **dict.fromkeys(("machli", "machhli", "machi", "macchi", "machhi"), "fish"),
+    **dict.fromkeys(("chawal", "chaawal", "chaval"), "rice"),
+    **dict.fromkeys(("meetha", "mitha", "mithai"), "dessert"),
+    **dict.fromkeys(("roti", "chapati", "chapatti", "phulka"), "roti"),
+    **dict.fromkeys(("kari", "curri"), "curry"),
+    **dict.fromkeys(("gosht", "gosh"), "mutton"),
+    **dict.fromkeys(("idly", "iddli"), "idli"),
+    **dict.fromkeys(("sambhar",), "sambar"),
+    **dict.fromkeys(("parantha", "prantha", "parotha"), "paratha"),
+    **dict.fromkeys(("chhole", "cholle"), "chole"),
+    **dict.fromkeys(("bhatura", "bhatoore"), "bhature"),
+    **dict.fromkeys(("khichri", "khichadi", "khichdee"), "khichdi"),
+    **dict.fromkeys(("szechuan", "schezuan", "sichuan"), "schezwan"),
+    # Allergen words, so "bina dahi" excludes dairy.
+    "dahi": "curd",
+    "doodh": "milk",
+    **dict.fromkeys(("makhan", "makkhan"), "butter"),
+    **dict.fromkeys(("moongphali", "mungfali", "moongfali"), "peanut"),
+    "kaju": "cashew",
+    "badam": "almond",
+    **dict.fromkeys(("gehun", "gehu"), "wheat"),
+}
+
+FILLER: frozenset[str] = frozenset(
+    {
+        *("mujhe", "muje", "chahiye", "chahie", "chaiye", "chahiya", "do", "dedo", "de"),
+        *("dena", "ek", "please", "plz", "pls", "wala", "wali", "wale", "kuch", "kuchh"),
+        *("khana", "ke", "ki", "ka", "hai", "hain", "ho", "hoon", "hu", "mein", "me", "se"),
+        *("bhi", "koi", "kar", "karo", "kardo", "mangwa", "mangwao", "mangao", "mangwado"),
+        *("bhejo", "thoda", "zara", "bahut", "zyada", "jyada", "yaar", "bhai", "andar"),
+        *("tak", "sirf", "abhi", "jo", "acha", "accha", "achha", "wo", "woh", "ye", "yeh"),
+    }
+)
+
+# Fillers that end a clause ("biryani chahiye, anda nahi"): a trailing negation never
+# reaches back past one of them.
+_CLAUSE_END = frozenset(
+    {"chahiye", "chahie", "chaiye", "chahiya", "do", "dedo", "de", "dena", "hai", "hain"}
+    | {"ho", "hoon", "hu", "mangwa", "mangwao", "mangao", "mangwado", "bhejo", "kardo"}
+)
+
+# Hindi connectives in the parser's words. "bina" is handled with the negations below.
+_CONNECTIVES: dict[str, str] = {
+    "aur": "and",
+    "ya": "or",
+    **dict.fromkeys(("teekha", "teekhi", "teekhe", "tikha", "tikhi", "theekha"), "spicy"),
+    **dict.fromkeys(("shakahari", "shaakahari"), "vegetarian"),
+    **dict.fromkeys(("mansahari", "maansahari"), "nonveg"),
+}
+
+# "kam teekha" = less spicy. Two-word phrases, read before single words.
+_PHRASES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("kam", w): ("less", "spicy") for w in ("teekha", "teekhi", "tikha", "spicy", "mirch")
+}
+
+_TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
+_PUNCTUATION = frozenset({",", "&", "/", "+"})
+# Joiners that make an explicit list; a comma joins allergens only (see the docstring).
+_LIST_JOINERS = frozenset({"&", "/", "+", "and", "or", "n", "plus", "nor"})
+_NEGATIONS = frozenset({"no", "not", "without", "allergic", "neither", "to"})
+_MARKERS = frozenset({"free", "less"})
+
+
+class _Trailing:
+    """A trailing negation ("nahi"), not yet moved in front of what it negates."""
+
+    def __init__(self, *words: str) -> None:
+        self.words = words
+
+
+class _Stop:
+    """A dropped clause-ending filler: a trailing negation never reaches past it."""
+
+
+_STOP = _Stop()
+type _Token = str | _Trailing | _Stop
+
+
+def _read(tokens: list[str]) -> list[_Token]:
+    """Phrases, synonyms, connectives and negations; fillers dropped or kept as stops."""
+    out: list[_Token] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
+        if after is not None and (phrase := _PHRASES.get((t, after))):
+            out += phrase
+            i += 2
+            continue
+        if t in ("ke", "ki", "ka") and after == "bina":
+            out.append(_Trailing("without"))
+            i += 2
+            continue
+        if t == "se" and after in ("allergy", "allergies", "allergic"):
+            out.append(_Trailing("allergic", "to"))
+            i += 2
+            continue
+        if t in ("nahi", "nahin", "nahii"):
+            out.append(_Trailing("no"))
+        elif t in ("allergy", "allergies"):
+            out.append(_Trailing("allergic", "to"))
+        elif t == "bina":
+            # "bina anda" leads; "anda bina" (then only fillers, a comma or the end) trails.
+            rest = [w for w in tokens[i + 1 :] if w not in FILLER]
+            out.append("without" if rest and rest[0] not in _PUNCTUATION else _Trailing("without"))
+        elif t in _CLAUSE_END:
+            out.append(_STOP)
+        elif t not in FILLER:
+            out.append(FOOD_SYNONYMS.get(t) or _CONNECTIVES.get(t) or t)
+        i += 1
+    return out
+
+
+def _is_allergen(words: list[str]) -> bool:
+    return allergen_tags(" ".join(words)) is not None
+
+
+def _item(words: list[_Token], end: int) -> tuple[int, bool] | None:
+    """The item ending just before `end`: (its start, whether it is an allergen)."""
+    if end < 1:
+        return None
+    last = words[end - 1]
+    if not isinstance(last, str) or last in _PUNCTUATION | _LIST_JOINERS | _NEGATIONS | _MARKERS:
+        return None
+    pair = [w for w in words[end - 2 : end] if isinstance(w, str)]
+    if len(pair) == 2 and _is_allergen(pair):  # "tree nut", "shell fish"
+        return end - 2, True
+    return end - 1, _is_allergen([last])
+
+
+def _negated_list(words: list[_Token]) -> list[list[str]] | None:
+    """The trailing list a trailing negation covers, removed from `words`, or None.
+
+    Returned as items, each with the joiner that came after it (none for the last).
+    """
+    found = _item(words, len(words))
+    if found is None:
+        return None
+    start = found[0]
+    items: list[list[str]] = [[str(w) for w in words[start:]]]
+    while start > 0:
+        before = words[start - 1]
+        if isinstance(before, str) and before in _LIST_JOINERS | {","}:
+            prev = _item(words, start - 1)
+            if prev is None or (before == "," and not prev[1]):
+                break
+            items.insert(0, [*(str(w) for w in words[prev[0] : start - 1]), before])
+            start = prev[0]
+        elif (prev := _item(words, start)) is not None and prev[1]:
+            items.insert(0, [*(str(w) for w in words[prev[0] : start]), ","])
+            start = prev[0]
+        else:
+            break
+    del words[start:]
+    return items
+
+
+def normalize_query(text: str) -> str:
+    """The query in the dataset's spelling and the diet parser's words (see the docstring)."""
+    out: list[_Token] = []
+    moved: list[str] = []
+    for token in _read(_TOKEN.findall(text.lower())):
+        if not isinstance(token, _Trailing):
+            out.append(token)
+        elif (items := _negated_list(out)) is not None:
+            moved += [*token.words, *(w for item in items for w in item)]
+        else:
+            out += token.words  # nothing before it: it negates what follows
+    words = [w for w in out if isinstance(w, str)] + moved
+    while words and words[0] in _PUNCTUATION:
+        words.pop(0)
+    while words and words[-1] in _PUNCTUATION:
+        words.pop()
+    return " ".join(words)
