@@ -49,7 +49,9 @@ Fields:
 (repeat a past order), track (where is my order), cancel (cancel an order), question \
 (asks about food, prices, the menu or the service), smalltalk (anything else).
 - has_target: true if the message names a dish, cuisine, restaurant or meal ("lunch", \
-"dessert").
+"dessert"). "Something", "anything", "nice", "good" and "accha" name nothing: "something \
+nice", "anything good" and "kuch accha" are kind order with has_target false and \
+has_constraints false.
 - has_constraints: true if it gives a price, a time, a spice level, "light", "healthy" or \
 a dietary word, in Hinglish too ("teekha", "kam teekha", "sasta", "jaldi", "bina anda").
 - refers_to_previous: true if it points back at something earlier ("it", "that", "make \

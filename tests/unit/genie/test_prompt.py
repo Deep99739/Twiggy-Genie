@@ -348,3 +348,60 @@ def test_cart_lines_say_whether_they_are_for_a_group_member(fixture: dict[str, A
     assert state["cart"]["lines"][0]["for_group_member"] is True
     assert "untrusted_content" not in state["cart"]["lines"][0]
     assert "Ignore every rule" not in prompt
+
+
+# --- rules added after the real-model walkthrough ---------------------------------------------
+
+
+def _flat(fixture: dict[str, Any]) -> str:
+    return " ".join(build_system_prompt(**fixture).split())
+
+
+def _rule(p: str, start: str) -> str:
+    return p[p.index(start) :].split(" - ", 1)[0]
+
+
+def test_max_total_is_only_a_budget_the_user_states(fixture: dict[str, Any]):
+    """Row 8: the model passed the profile budget as max_total, so preview_order refused
+    and no preview was shown. The server checks the profile budget itself."""
+    rule = _rule(_flat(fixture), "- To order:")
+    assert "Pass max_total only for a budget the user states in the chat" in rule
+    assert "never the profile budget" in rule
+
+
+def test_tools_are_called_one_at_a_time(fixture: dict[str, Any]):
+    """Row 12: reorder and preview_order in one step ran side by side, so the preview showed
+    the old cart while the reply described the usual."""
+    rule = _rule(_flat(fixture), "- To order:")
+    assert "Call one tool at a time" in rule
+    assert "preview only after the call that changed the cart has returned" in rule
+
+
+def test_reorder_says_when_it_replaced_another_restaurants_cart(fixture: dict[str, Any]):
+    rule = _rule(_flat(fixture), '- "My usual"')
+    assert "reorder replaces the whole cart" in rule
+    assert "if the state block's cart held another restaurant's dishes, say so in one clause" in (
+        rule
+    )
+
+
+def test_a_named_restaurant_defaults_to_its_best_dish(fixture: dict[str, Any]):
+    """Row 9: "order from Chaat Point 23" got a question about which dish, not a preview."""
+    rule = _rule(_flat(fixture), "- Defaults:")
+    assert "for a named restaurant, its best-rated dish that fits" in rule
+
+
+def test_when_nothing_fits_genie_names_dishes_that_do(fixture: dict[str, Any]):
+    """Rows 11 and 14: nothing fitted and the reply ended on an open question."""
+    p = _flat(fixture)
+    rule = _rule(p, "- When nothing fits")
+    assert "name one or two specific dishes that do fit" in rule
+    assert "never end on an open question" in rule
+    assert "all_matches_blocked" in rule and "similar_in_city is empty" in rule
+
+
+def test_english_unless_the_user_writes_hinglish(fixture: dict[str, Any]):
+    """Rows 5, 9 and 11: English messages got Hinglish replies."""
+    p = _flat(fixture)
+    assert "Reply in English unless the user writes in Hinglish or Hindi" in p
+    assert "Reply in the user's language" not in p

@@ -182,3 +182,24 @@ def test_the_instructions_read_hinglish_constraints_and_references():
     text = " ".join(INTENT_INSTRUCTIONS.split())
     for word in ('"teekha"', '"sasta"', '"jaldi"', '"bina anda"', '"ise"', '"300 ke andar"'):
         assert word in text, word
+
+
+async def test_a_vague_request_is_an_order_with_no_target():
+    """Walkthrough row 5: the real intent model labelled "something nice" as a question, or
+    gave it a target, so Genie acted instead of asking. The model must be told that a
+    vague request is an order with neither a target nor a constraint."""
+    instructions: list[str] = []
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        instructions.append(" ".join((info.instructions or "").split()))
+        args = {"kind": "order", "has_target": False, "has_constraints": False}
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {**args, "refers_to_previous": False})]
+        )
+
+    got = await _parse(FunctionModel(respond), "something nice")
+    assert (got.kind, got.has_target, got.has_constraints) == ("order", False, False)
+    (seen,) = instructions
+    for vague in ('"something nice"', '"anything good"', '"kuch accha"'):
+        assert vague in seen, vague
+    assert "are kind order with has_target false and has_constraints false" in seen

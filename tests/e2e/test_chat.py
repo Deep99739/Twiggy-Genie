@@ -836,6 +836,44 @@ async def test_my_usual_reorders_and_stops_at_a_preview(
     assert len(placed.of("order")) == 1 and len(await orders(token)) == 3
 
 
+async def test_the_usual_replaces_a_cart_from_another_restaurant(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    """Walkthrough extra row: "my usual" with a cart at another restaurant. reorder, then
+    preview_order once it has returned: the preview is the usual, not the old cart."""
+    for _ in range(2):
+        await previewed(chat, token)
+        assert len((await chat(token, "yes")).of("order")) == 1
+    usual = await _usual(rest, token)
+    added = await rest(token, "POST", "/api/v1/cart/items", json={"dish_id": "D0606"})
+    assert added.status_code == 200, added.text
+    assert added.json()["cart"]["restaurant"]["id"] == "R025"  # Jeera Rice, Dosa Co 25
+
+    t = await chat(
+        token,
+        "my usual",
+        mock={
+            "intent": REORDER,
+            "steps": [
+                {"tool_calls": [{"name": "reorder", "args": {"order_id": usual["order_id"]}}]},
+                {"tool_calls": [{"name": "preview_order", "args": {}}]},
+                {"text": "Your usual replaces the Jeera Rice in your cart."},
+            ],
+        },
+    )
+    assert t.tool_calls == ["reorder", "preview_order"]
+    (preview,) = t.of("preview")
+    shown = preview["preview"]["order_preview"]
+    assert shown["restaurant"]["id"] == "R001"
+    assert [(line["dish_id"], line["quantity"]) for line in shown["lines"]] == [("D0001", 1)]
+    cart = (await rest(token, "GET", "/api/v1/cart")).json()["cart"]
+    assert [line["dish_id"] for line in cart["lines"]] == ["D0001"]  # the old line is gone
+
+    placed = await chat(token, "yes")
+    (order,) = placed.of("order")
+    assert order["order"]["restaurant"]["id"] == "R001" and len(await orders(token)) == 3
+
+
 # --- voice ------------------------------------------------------------------------------------
 
 
