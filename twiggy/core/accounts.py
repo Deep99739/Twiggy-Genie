@@ -1,0 +1,341 @@
+"""Web accounts: email sign-up, password login, cookie sessions and onboarding.
+
+Passwords are hashed with argon2 (pwdlib's recommended settings) off the event loop, since
+one hash is deliberately slow. A login creates a random session token; only its SHA-256 is
+stored, so a database leak does not hand out live sessions. Eval users have no password and
+can never log in. Nothing here commits, and no error message repeats an email or password.
+"""
+
+import asyncio
+import math
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import cache
+from typing import Any
+
+from pwdlib import PasswordHash
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
+from twiggy.core.errors import DomainError
+from twiggy.core.geo import haversine_km, normalize_city
+from twiggy.core.tokens import hash_token, new_id
+from twiggy.core.types import AddressView, Ctx, LatLng, Message, Profile
+from twiggy.core.users import (
+    ALLOWED_CITIES,
+    DEFAULT_CITY,
+    DEFAULT_DIET,
+    UNSET,
+    add_address,
+    update_profile,
+)
+from twiggy.db.models import Address, Session, User
+from twiggy.db.models import Profile as ProfileRow
+
+MIN_PASSWORD_CHARS = 8
+MAX_PASSWORD_CHARS = 128  # bounds the work one login request can ask the hasher to do
+MAX_NAME_CHARS = 80
+MAX_EMAIL_CHARS = 254
+MAX_ADDRESS_LABEL_CHARS = 40
+MAX_ADDRESS_LINE_CHARS = 200
+ADDRESS_MAX_KM_FROM_CENTROID = 40.0  # farther coordinates are not believed; the centroid is used
+
+# Deliberately simple: one @, no spaces, a dot in the domain. Real validation is a mail.
+_EMAIL_RE = re.compile(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+")
+_SESSION_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32)
+
+_hasher = PasswordHash.recommended()
+
+
+@cache
+def _dummy_hash() -> str:
+    """A hash to verify against when there is no real one, so timing does not reveal why."""
+    return _hasher.hash(secrets.token_urlsafe(16))
+
+
+async def _hash_password(password: str) -> str:
+    return await asyncio.to_thread(_hasher.hash, password)
+
+
+async def _verify_password(password: str, password_hash: str) -> tuple[bool, str | None]:
+    """(valid, a rehash to store if the hasher's settings changed since it was made)."""
+    return await asyncio.to_thread(_hasher.verify_and_update, password, password_hash)
+
+
+async def _burn_a_verification() -> None:
+    await _verify_password("not-the-password", await asyncio.to_thread(_dummy_hash))
+
+
+def _invalid(field_name: str, message: str, **details: Any) -> DomainError:
+    return DomainError("invalid_input", message, details={"field": field_name, **details})
+
+
+def normalize_email(email: object) -> str | None:
+    """The stored form of an email (trimmed, lower-case), or None if it is not plausible."""
+    if not isinstance(email, str):
+        return None
+    normalized = email.strip().lower()
+    if len(normalized) > MAX_EMAIL_CHARS or not _EMAIL_RE.fullmatch(normalized):
+        return None
+    return normalized
+
+
+def _parse_password(password: object) -> str:
+    if not isinstance(password, str) or not (
+        MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS
+    ):
+        raise _invalid(
+            "password",
+            f"Password must be {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters.",
+        )
+    return password
+
+
+def _parse_text(value: object, field_name: str, max_chars: int, what: str) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > max_chars or not text.isprintable():
+        raise _invalid(field_name, f"{what} must be 1 to {max_chars} printable characters.")
+    return text
+
+
+async def _user_id_for_email(session: AsyncSession, email: str) -> str | None:
+    return await session.scalar(select(User.id).where(func.lower(User.email) == email))
+
+
+# --- sign-up, login and sessions ----------------------------------------------------------------
+
+
+async def sign_up(
+    session: AsyncSession, *, email: str, password: str, name: str, now: datetime
+) -> str:
+    """Create a web account with a default profile and address; return the user id.
+
+    Raises `invalid_input` for a malformed email, a password outside 8–128 characters, a
+    blank or overlong name, or an email already registered (in any case). The duplicate is
+    looked up first, so the unique index (whose error text would carry the email) is only
+    hit by a concurrent sign-up for the same address.
+    """
+    normalized = normalize_email(email)
+    if normalized is None:
+        raise _invalid("email", "Enter a valid email address.")
+    checked_password = _parse_password(password)
+    checked_name = _parse_text(name, "name", MAX_NAME_CHARS, "Name")
+    duplicate = _invalid("email", "An account with this email already exists. Log in instead.")
+    if await _user_id_for_email(session, normalized) is not None:
+        raise duplicate
+
+    password_hash = await _hash_password(checked_password)
+    user_id = new_id("usr")
+    try:
+        async with session.begin_nested():
+            session.add(
+                User(
+                    id=user_id,
+                    email=normalized,
+                    password_hash=password_hash,
+                    name=checked_name,
+                    created_at=now,
+                )
+            )
+            await session.flush()
+    except IntegrityError:
+        raise duplicate from None  # the database error names the email; drop it
+
+    centroid = CITY_CENTROIDS[DEFAULT_CITY]
+    session.add(
+        ProfileRow(
+            user_id=user_id,
+            diet=DEFAULT_DIET,
+            allergens=[],
+            allergens_untracked=[],
+            budget=None,
+            city=DEFAULT_CITY,
+            is_eval=False,
+            onboarded=False,
+        )
+    )
+    session.add(
+        Address(
+            id=new_id("adr"),
+            user_id=user_id,
+            label="Home",
+            line=f"{DEFAULT_CITY} city centre",
+            city=DEFAULT_CITY,
+            lat=centroid.lat,
+            lng=centroid.lng,
+            is_default=True,
+        )
+    )
+    await session.flush()
+    return user_id
+
+
+async def start_session(session: AsyncSession, user_id: str, now: datetime) -> str:
+    """Create a login session for `user_id`; return its token (stored only as a hash)."""
+    token = secrets.token_urlsafe(32)
+    session.add(
+        Session(
+            id=new_id("ses"),
+            user_id=user_id,
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(days=SESSION_TTL_DAYS),
+        )
+    )
+    await session.flush()
+    return token
+
+
+async def log_in(session: AsyncSession, *, email: str, password: str, now: datetime) -> str | None:
+    """A new session token if the email and password match a web account, else None.
+
+    Unknown emails, eval users (no password) and malformed input still pay for one
+    password verification, so the answer takes about as long either way.
+    """
+    normalized = normalize_email(email)
+    usable = isinstance(password, str) and len(password) <= MAX_PASSWORD_CHARS
+    user = None
+    if normalized is not None and usable:
+        user = await session.scalar(select(User).where(func.lower(User.email) == normalized))
+    if user is None or user.password_hash is None:
+        await _burn_a_verification()
+        return None
+
+    valid, rehashed = await _verify_password(password, user.password_hash)
+    if not valid:
+        return None
+    if rehashed is not None:
+        user.password_hash = rehashed
+    # Housekeeping: this user's dead sessions go when they next log in.
+    await session.execute(
+        delete(Session).where(Session.user_id == user.id, Session.expires_at <= now)
+    )
+    return await start_session(session, user.id, now)
+
+
+async def session_user(session: AsyncSession, token: str, now: datetime) -> str | None:
+    """The user a session token belongs to, or None if it is unknown or expired."""
+    if not isinstance(token, str) or not _SESSION_TOKEN_RE.fullmatch(token):
+        return None
+    return await session.scalar(
+        select(Session.user_id).where(
+            Session.token_hash == hash_token(token), Session.expires_at > now
+        )
+    )
+
+
+async def log_out(session: AsyncSession, token: str) -> None:
+    """End the session with this token, if there is one."""
+    if isinstance(token, str) and _SESSION_TOKEN_RE.fullmatch(token):
+        await session.execute(delete(Session).where(Session.token_hash == hash_token(token)))
+
+
+@dataclass(frozen=True)
+class Account:
+    user_id: str
+    email: str
+    name: str
+    onboarded: bool
+
+
+async def account_info(session: AsyncSession, user_id: str) -> Account:
+    row = (
+        await session.execute(
+            select(User.email, User.name, ProfileRow.onboarded)
+            .outerjoin(ProfileRow, ProfileRow.user_id == User.id)
+            .where(User.id == user_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise DomainError("not_found", "No such account.")
+    email, name, onboarded = row
+    return Account(user_id=user_id, email=email, name=name, onboarded=bool(onboarded))
+
+
+# --- onboarding and addresses -------------------------------------------------------------------
+
+
+async def update_web_profile(ctx: Ctx, raw: dict[str, Any]) -> tuple[Profile, list[Message]]:
+    """Apply a profile edit from the web app and mark the account onboarded.
+
+    Values are normalised exactly as for eval users (aliases, canonical diet, implied
+    allergens). A missing key leaves that field alone; `budget: null` clears the budget.
+    """
+    if not isinstance(raw, dict):
+        raise _invalid("(body)", "The request body must be a JSON object.")
+    profile = await update_profile(
+        ctx,
+        diet=raw.get("diet"),
+        allergens=raw.get("allergens"),
+        city=raw.get("city"),
+        budget=raw.get("budget", UNSET),
+    )
+    row = await ctx.session.get(ProfileRow, ctx.user_id)
+    if row is not None:
+        row.onboarded = True
+        await ctx.session.flush()
+    messages = []
+    if profile.allergens_untracked:
+        messages.append(
+            Message(
+                code="allergens_untracked",
+                severity="info",
+                content="These allergens are not tracked in the menu data and cannot be "
+                f"checked: {', '.join(profile.allergens_untracked)}.",
+                path="allergens",
+            )
+        )
+    return profile, messages
+
+
+def _coordinate(value: object, field_name: str, limit: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise _invalid(field_name, f"{field_name} must be a number.")
+    number = float(value)
+    if not math.isfinite(number) or abs(number) > limit:
+        raise _invalid(field_name, f"{field_name} must be between -{limit:g} and {limit:g}.")
+    return number
+
+
+async def add_web_address(ctx: Ctx, raw: dict[str, Any]) -> tuple[AddressView, list[Message]]:
+    """Add an address from the web app.
+
+    Coordinates are optional but must come as a pair; they are kept only within
+    ADDRESS_MAX_KM_FROM_CENTROID of the named city's centre, otherwise the centre is used
+    and a message says so. A city outside the six served ones is `invalid_input`.
+    """
+    if not isinstance(raw, dict):
+        raise _invalid("(body)", "The request body must be a JSON object.")
+    label = _parse_text(raw.get("label"), "label", MAX_ADDRESS_LABEL_CHARS, "Label")
+    line = _parse_text(raw.get("line"), "line", MAX_ADDRESS_LINE_CHARS, "Address line")
+    city_raw = raw.get("city")
+    city = normalize_city(city_raw) if isinstance(city_raw, str) else None
+    if city is None:
+        raise _invalid("city", "We deliver only in these cities.", allowed=ALLOWED_CITIES)
+
+    lat_raw, lng_raw = raw.get("lat"), raw.get("lng")
+    if (lat_raw is None) != (lng_raw is None):
+        raise _invalid("lat", "Give both lat and lng, or neither.")
+    centroid = CITY_CENTROIDS[city]
+    messages: list[Message] = []
+    lat, lng = centroid.lat, centroid.lng
+    if lat_raw is not None:
+        point = LatLng(lat=_coordinate(lat_raw, "lat", 90), lng=_coordinate(lng_raw, "lng", 180))
+        if haversine_km(point, centroid) <= ADDRESS_MAX_KM_FROM_CENTROID:
+            lat, lng = point.lat, point.lng
+        else:
+            messages.append(
+                Message(
+                    code="address_moved_to_city_centre",
+                    severity="info",
+                    content=f"Those coordinates are more than "
+                    f"{ADDRESS_MAX_KM_FROM_CENTROID:g} km from {city}, so the address was "
+                    f"placed at the {city} city centre.",
+                    path="lat",
+                )
+            )
+    view = await add_address(ctx, label=label, line=line, city=city, lat=lat, lng=lng)
+    return view, messages

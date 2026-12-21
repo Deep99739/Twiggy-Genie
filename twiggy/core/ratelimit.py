@@ -1,5 +1,6 @@
 """Fixed one-minute-window rate limiting, counted in the `rate_limits` table."""
 
+import math
 from datetime import datetime, timedelta
 
 from sqlalchemy.dialects.postgresql import insert
@@ -27,3 +28,8 @@ async def hit_rate_limit(session: AsyncSession, key: str, limit: int, now: datet
     ).returning(RateLimit.count)
     count = (await session.execute(stmt)).scalar_one()
     return count > limit
+
+
+def retry_after_seconds(now: datetime) -> int:
+    """Whole seconds until the current window ends, at least 1: the Retry-After value."""
+    return max(1, math.ceil((window_start(now) + WINDOW - now).total_seconds()))

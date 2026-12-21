@@ -1,0 +1,260 @@
+"""Web accounts: sign-up, login sessions, onboarding and addresses."""
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from tests.support import Clock
+from twiggy.core.accounts import (
+    ADDRESS_MAX_KM_FROM_CENTROID,
+    account_info,
+    add_web_address,
+    log_in,
+    log_out,
+    session_user,
+    sign_up,
+    update_web_profile,
+)
+from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
+from twiggy.core.errors import DomainError
+from twiggy.core.tokens import hash_token
+from twiggy.core.types import Ctx
+from twiggy.core.users import create_eval_user, list_addresses
+from twiggy.db.models import Address, Session, User
+from twiggy.db.models import Profile as ProfileRow
+
+PASSWORD = "correct horse"
+
+
+async def _sign_up(db: AsyncSession, clock: Clock, email: str = "asha@example.in") -> str:
+    return await sign_up(db, email=email, password=PASSWORD, name="Asha", now=clock.now())
+
+
+# --- sign-up and login --------------------------------------------------------------------------
+
+
+async def test_sign_up_and_log_in(db: AsyncSession, clock: Clock):
+    uid = await sign_up(
+        db, email="Asha@Example.in", password=PASSWORD, name="Asha", now=clock.now()
+    )
+    token = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
+    assert token is not None
+    assert await session_user(db, token, clock.now()) == uid
+    assert await log_in(db, email="asha@example.in", password="wrong", now=clock.now()) is None
+    assert await session_user(db, token, clock.now() + timedelta(days=31)) is None
+    row = (await db.execute(text("select password_hash from users"))).scalar_one()
+    assert row.startswith("$argon2") and PASSWORD not in row
+
+
+async def test_email_is_normalised_and_login_ignores_case(db: AsyncSession, clock: Clock):
+    uid = await sign_up(
+        db, email="  Asha@Example.IN ", password=PASSWORD, name=" Asha ", now=clock.now()
+    )
+    user = await db.get(User, uid)
+    assert user is not None and user.email == "asha@example.in" and user.name == "Asha"
+    assert await log_in(db, email=" ASHA@example.in", password=PASSWORD, now=clock.now())
+
+
+@pytest.mark.parametrize(
+    ("email", "password", "name", "field"),
+    [
+        ("asha@example.in", "short", "Asha", "password"),
+        ("asha@example.in", "x" * 129, "Asha", "password"),
+        ("not-an-email", PASSWORD, "Asha", "email"),
+        ("a@b", PASSWORD, "Asha", "email"),
+        ("two@@example.in", PASSWORD, "Asha", "email"),
+        ("sp ace@example.in", PASSWORD, "Asha", "email"),
+        ("x" * 250 + "@example.in", PASSWORD, "Asha", "email"),
+        ("asha@example.in", PASSWORD, "", "name"),
+        ("asha@example.in", PASSWORD, "   ", "name"),
+        ("asha@example.in", PASSWORD, "x" * 81, "name"),
+    ],
+)
+async def test_sign_up_rejections(
+    db: AsyncSession, clock: Clock, email: str, password: str, name: str, field: str
+):
+    with pytest.raises(DomainError) as e:
+        await sign_up(db, email=email, password=password, name=name, now=clock.now())
+    assert e.value.code == "invalid_input"
+    assert e.value.details == {"field": field}
+    assert password not in e.value.message and email not in e.value.message
+    assert await db.scalar(select(func.count()).select_from(User)) == 0
+
+
+async def test_duplicate_email_any_case_is_rejected(db: AsyncSession, clock: Clock):
+    await _sign_up(db, clock, "asha@example.in")
+    with pytest.raises(DomainError) as e:
+        await _sign_up(db, clock, "ASHA@Example.in")
+    assert e.value.code == "invalid_input"
+    assert e.value.details == {"field": "email"}
+    assert await db.scalar(select(func.count()).select_from(User)) == 1
+
+
+async def test_new_account_gets_a_default_profile_and_address(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    profile = await db.get(ProfileRow, uid)
+    assert profile is not None
+    assert (profile.diet, profile.allergens, profile.city) == ("nonveg", [], "Bengaluru")
+    assert profile.onboarded is False and profile.is_eval is False
+    address = (await db.scalars(select(Address).where(Address.user_id == uid))).one()
+    centroid = CITY_CENTROIDS["Bengaluru"]
+    assert address.is_default and (address.lat, address.lng) == (centroid.lat, centroid.lng)
+    info = await account_info(db, uid)
+    assert info.email == "asha@example.in" and info.name == "Asha" and info.onboarded is False
+
+
+async def test_eval_users_cannot_log_in(db: AsyncSession, clock: Clock):
+    u = await create_eval_user(db, {}, clock.now())
+    user = await db.get(User, u.user_id)
+    assert user is not None and user.password_hash is None
+    for password in ("", PASSWORD, "None"):
+        assert await log_in(db, email=user.email, password=password, now=clock.now()) is None
+
+
+async def test_unknown_email_and_bad_input_just_fail(db: AsyncSession, clock: Clock):
+    # The dummy verification path for unknown emails must not raise.
+    assert await log_in(db, email="nobody@example.in", password=PASSWORD, now=clock.now()) is None
+    assert await log_in(db, email="not an email", password=PASSWORD, now=clock.now()) is None
+    await _sign_up(db, clock)
+    huge = "x" * 10_000
+    assert await log_in(db, email="asha@example.in", password=huge, now=clock.now()) is None
+
+
+async def test_session_token_is_stored_hashed_and_expires(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    token = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
+    assert token is not None
+    row = (await db.scalars(select(Session).where(Session.user_id == uid))).one()
+    assert row.token_hash == hash_token(token) and token not in row.token_hash
+    assert row.expires_at == clock.now() + timedelta(days=SESSION_TTL_DAYS)
+    almost = clock.now() + timedelta(days=SESSION_TTL_DAYS) - timedelta(seconds=1)
+    assert await session_user(db, token, almost) == uid
+    assert await session_user(db, token, row.expires_at) is None
+
+
+async def test_session_user_rejects_junk(db: AsyncSession, clock: Clock):
+    for junk in ("", "x", "a" * 5000, None, 42):
+        assert await session_user(db, junk, clock.now()) is None  # type: ignore[arg-type]
+
+
+async def test_log_out_deletes_only_that_session(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    first = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
+    second = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
+    assert first and second and first != second
+    await log_out(db, first)
+    assert await session_user(db, first, clock.now()) is None
+    assert await session_user(db, second, clock.now()) == uid
+    await log_out(db, "never-issued")  # harmless
+
+
+async def test_log_in_clears_the_users_expired_sessions(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
+    later = clock.now() + timedelta(days=SESSION_TTL_DAYS + 1)
+    await log_in(db, email="asha@example.in", password=PASSWORD, now=later)
+    rows = (await db.scalars(select(Session).where(Session.user_id == uid))).all()
+    assert len(rows) == 1 and rows[0].expires_at > later
+
+
+# --- onboarding and addresses -------------------------------------------------------------------
+
+
+async def _ctx(db: AsyncSession, clock: Clock) -> Ctx:
+    return Ctx(session=db, user_id=await _sign_up(db, clock), now=clock.now)
+
+
+async def test_update_web_profile_normalises_and_onboards(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    profile, messages = await update_web_profile(
+        ctx, {"diet": "Vegan", "allergens": ["Peanuts", "kiwi"], "city": "bombay", "budget": "500"}
+    )
+    assert profile.diet == "veg" and profile.city == "Mumbai" and profile.budget == 500
+    assert "dairy" in profile.allergens and "peanut" in profile.allergens
+    assert profile.allergens_untracked == ["kiwi"]
+    assert [m.code for m in messages] == ["allergens_untracked"]
+    row = await db.get(ProfileRow, ctx.user_id)
+    assert row is not None and row.onboarded is True
+
+
+async def test_update_web_profile_leaves_missing_fields_alone(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    await update_web_profile(ctx, {"budget": 300})
+    profile, _ = await update_web_profile(ctx, {"city": "Pune"})
+    assert profile.budget == 300 and profile.diet == "nonveg" and profile.city == "Pune"
+    profile, _ = await update_web_profile(ctx, {"budget": None})
+    assert profile.budget is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [{"diet": "keto"}, {"city": "Paris"}, {"allergens": "peanut"}, {"budget": -1}, {"diet": 3}],
+)
+async def test_update_web_profile_rejects_bad_values(db: AsyncSession, clock: Clock, raw: dict):
+    ctx = await _ctx(db, clock)
+    with pytest.raises(DomainError) as e:
+        await update_web_profile(ctx, raw)
+    assert e.value.code == "invalid_input"
+    row = await db.get(ProfileRow, ctx.user_id)
+    assert row is not None and row.onboarded is False
+
+
+async def test_add_web_address_within_radius_keeps_coordinates(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    view, messages = await add_web_address(
+        ctx, {"label": "Work", "line": "MG Road", "city": "Bangalore", "lat": 12.97, "lng": 77.60}
+    )
+    assert view.city == "Bengaluru" and messages == []
+    row = await db.get(Address, view.address_id)
+    assert row is not None and (row.lat, row.lng) == (12.97, 77.60) and row.is_default is False
+
+
+async def test_add_web_address_far_away_uses_the_centroid(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    # Mumbai's coordinates, filed under Bengaluru: hundreds of km away.
+    view, messages = await add_web_address(
+        ctx, {"label": "Odd", "line": "Somewhere", "city": "Bengaluru", "lat": 19.06, "lng": 72.88}
+    )
+    row = await db.get(Address, view.address_id)
+    centroid = CITY_CENTROIDS["Bengaluru"]
+    assert row is not None and (row.lat, row.lng) == (centroid.lat, centroid.lng)
+    assert [m.code for m in messages] == ["address_moved_to_city_centre"]
+    assert f"{ADDRESS_MAX_KM_FROM_CENTROID:g} km" in messages[0].content
+
+
+async def test_add_web_address_without_coordinates_uses_the_centroid(
+    db: AsyncSession, clock: Clock
+):
+    ctx = await _ctx(db, clock)
+    view, messages = await add_web_address(ctx, {"label": "Flat", "line": "1 Lane", "city": "Pune"})
+    row = await db.get(Address, view.address_id)
+    centroid = CITY_CENTROIDS["Pune"]
+    assert row is not None and (row.lat, row.lng) == (centroid.lat, centroid.lng)
+    assert messages == []
+    assert len(await list_addresses(ctx)) == 2
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"label": "X", "line": "Y", "city": "Paris"},
+        {"label": "", "line": "Y", "city": "Pune"},
+        {"label": "X", "line": "", "city": "Pune"},
+        {"label": "X" * 41, "line": "Y", "city": "Pune"},
+        {"label": "X", "line": "Y" * 201, "city": "Pune"},
+        {"label": "X", "line": "Y", "city": "Pune", "lat": 18.5},
+        {"label": "X", "line": "Y", "city": "Pune", "lat": "north", "lng": 73.8},
+        {"label": "X", "line": "Y", "city": "Pune", "lat": True, "lng": 73.8},
+        {"label": "X", "line": "Y", "city": "Pune", "lat": 91, "lng": 73.8},
+        {"label": "X", "line": "Y", "city": "Pune", "lat": float("nan"), "lng": 73.8},
+        {"line": "Y", "city": "Pune"},
+    ],
+)
+async def test_add_web_address_rejects_bad_input(db: AsyncSession, clock: Clock, raw: dict):
+    ctx = await _ctx(db, clock)
+    with pytest.raises(DomainError) as e:
+        await add_web_address(ctx, raw)
+    assert e.value.code == "invalid_input"
+    assert len(await list_addresses(ctx)) == 1

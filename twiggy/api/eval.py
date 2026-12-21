@@ -1,43 +1,18 @@
 """POST /api/eval/token: the public endpoint graders use to get an MCP bearer token."""
 
 import json
-import math
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from twiggy.api.deps import ClientIpDep, ClockDep, SessionDep
+from twiggy.api.deps import BodyTooLarge, ClientIpDep, ClockDep, SessionDep, read_body
 from twiggy.core.constants import EVAL_TOKEN_RATE_PER_MINUTE
 from twiggy.core.errors import DomainError
-from twiggy.core.ratelimit import WINDOW, hit_rate_limit, window_start
+from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
 from twiggy.core.users import create_eval_user
 
 router = APIRouter()
-
-MAX_BODY_BYTES = 16 * 1024
-
-
-class _BodyTooLarge(Exception):
-    pass
-
-
-async def _read_body(request: Request) -> bytes:
-    """Read the body, giving up as soon as it exceeds MAX_BODY_BYTES."""
-    declared = request.headers.get("content-length", "").lstrip("0")
-    # Check the length of the text first so int() never parses an absurdly long value.
-    if (
-        declared.isascii()
-        and declared.isdigit()
-        and (len(declared) > len(str(MAX_BODY_BYTES)) or int(declared) > MAX_BODY_BYTES)
-    ):
-        raise _BodyTooLarge
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_BODY_BYTES:
-            raise _BodyTooLarge
-    return bytes(body)
 
 
 def _error(
@@ -56,17 +31,16 @@ async def eval_token(
     # Keep the count even if this request then fails validation.
     await session.commit()
     if limited:
-        retry_after = max(1, math.ceil((window_start(now) + WINDOW - now).total_seconds()))
         return _error(
             429,
             "rate_limited",
             "Too many token requests; retry later.",
-            headers={"Retry-After": str(retry_after)},
+            headers={"Retry-After": str(retry_after_seconds(now))},
         )
 
     try:
-        body = await _read_body(request)
-    except _BodyTooLarge:
+        body = await read_body(request)
+    except BodyTooLarge:
         return _error(413, "invalid_input", "Request body too large.")
     try:
         raw = json.loads(body) if body.strip() else {}
