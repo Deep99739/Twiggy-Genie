@@ -1,0 +1,87 @@
+"""What the user's message asks for, as a typed `Intent`, from one structured-output call.
+
+The intent feeds `decide`, which settles ask-or-act in plain code. If the model's output
+does not validate, `parse_intent` returns `FALLBACK_INTENT`, which makes the turn act rather
+than ask. Provider and transport errors (a 429 when every pooled key is cooling down, a
+timeout) are not swallowed: the chat route reports them.
+"""
+
+from typing import Literal
+
+from pydantic import BaseModel
+from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
+from pydantic_ai.models import Model
+
+IntentKind = Literal[
+    "order", "edit_cart", "checkout", "reorder", "track", "cancel", "question", "smalltalk"
+]
+
+
+class Intent(BaseModel):
+    kind: IntentKind
+    has_target: bool  # names a dish, cuisine, restaurant or meal ("lunch", "dessert")
+    has_constraints: bool  # price, time, spice, "light", "healthy", dietary words
+    refers_to_previous: bool  # "it", "that", "make it two", "one more", "the same"
+    quantity: int | None = None
+    max_total: int | None = None
+    max_eta_minutes: int | None = None
+    declared_allergens: list[str] = []  # allergies stated in this message
+
+
+FALLBACK_INTENT = Intent(
+    kind="question", has_target=True, has_constraints=False, refers_to_previous=False
+)
+
+INTENT_INSTRUCTIONS = """\
+You label one message from a user of a food-ordering assistant. Return the structured \
+result only; do not answer the user.
+
+Fields:
+- kind: order (wants food), edit_cart (change what is already in the cart, such as \
+"make it two" or "remove the coke"), checkout (wants to pay or place the cart), reorder \
+(repeat a past order), track (where is my order), cancel (cancel an order), question \
+(asks about food, prices, the menu or the service), smalltalk (anything else).
+- has_target: true if the message names a dish, cuisine, restaurant or meal ("lunch", \
+"dessert").
+- has_constraints: true if it gives a price, a time, a spice level, "light", "healthy" or \
+a dietary word.
+- refers_to_previous: true if it points back at something earlier ("it", "that", "make \
+it two", "one more", "the same").
+- quantity: how many, if the message says a number; otherwise null.
+- max_total: a budget in rupees, if the message gives one; otherwise null.
+- max_eta_minutes: a delivery-time limit in minutes, if the message gives one; otherwise \
+null.
+- declared_allergens: only allergies the user states in this message ("I'm allergic to \
+peanuts" -> ["peanut"]). Never guess, infer or invent an allergen from a dish, a cuisine, \
+the earlier assistant message or anything else. If none is stated, return [].
+
+The context below (cart size, the assistant's previous message) only helps you read \
+words like "it" or "two"; label the user's message, not the context.\
+"""
+
+# One call per turn: an output that does not validate goes straight to the fallback.
+_agent = Agent(output_type=Intent, instructions=INTENT_INSTRUCTIONS, retries={"output": 0})
+
+
+def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str) -> str:
+    previous = last_assistant_text.strip() or "(none)"
+    return (
+        f"Items in the cart: {cart_item_count}\n"
+        f"Assistant's previous message:\n<previous>\n{previous}\n</previous>\n\n"
+        f"User's message:\n<message>\n{text}\n</message>"
+    )
+
+
+async def parse_intent(
+    model: Model, text: str, *, cart_item_count: int, last_assistant_text: str
+) -> Intent:
+    """The intent of `text`, or `FALLBACK_INTENT` if the model's output does not validate."""
+    prompt = _prompt(text, cart_item_count=cart_item_count, last_assistant_text=last_assistant_text)
+    try:
+        result = await _agent.run(prompt, model=model)
+    except ModelAPIError:
+        raise  # provider or transport trouble is the caller's to report
+    except UnexpectedModelBehavior:
+        return FALLBACK_INTENT.model_copy(deep=True)
+    return result.output

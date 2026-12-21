@@ -1,0 +1,79 @@
+"""Ask or act: a pure function of the typed intent and server state.
+
+The model never decides whether to ask. The rules, in order:
+
+1. Genie asked last turn: act. It never asks twice in a row.
+2. The message edits the cart or points back at something ("make it two"), the cart is
+   empty and nothing was offered last turn: ask what it refers to.
+3. An order with no target and no constraints ("something nice"): ask what they want.
+4. Otherwise act.
+
+Genie never asks about quantity (default 1), spice, restaurant choice or address: it acts
+on a visible default instead.
+"""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from twiggy.genie.intent import Intent
+
+NUMBER_WORDS = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+}
+
+WHAT_QUESTION = "What are you in the mood for?"
+WHAT_CHIPS = ("Something spicy", "A light meal", "Dessert", "Surprise me under ₹300")
+REPEAT_CHIP = "Repeat my last order"
+
+
+@dataclass
+class TurnState:
+    cart_item_count: int
+    offered_dishes_last_turn: bool
+    asked_last_turn: bool
+    has_past_orders: bool
+
+
+@dataclass
+class Decision:
+    action: Literal["act", "ask"]
+    slot: Literal["what", "referent"] | None = None
+    question: str | None = None
+    chips: list[str] = field(default_factory=list[str])
+
+
+def _how_many(quantity: int | None) -> str:
+    if quantity is None or quantity < 1:
+        return "more"
+    return NUMBER_WORDS.get(quantity, str(quantity))
+
+
+def decide(intent: Intent, state: TurnState) -> Decision:
+    if state.asked_last_turn:
+        return Decision(action="act")
+    if (
+        (intent.kind == "edit_cart" or intent.refers_to_previous)
+        and state.cart_item_count == 0
+        and not state.offered_dishes_last_turn
+    ):
+        return Decision(
+            action="ask",
+            slot="referent",
+            question=(
+                f"What would you like {_how_many(intent.quantity)} of? "
+                "Tell me the dish or the restaurant."
+            ),
+            chips=[REPEAT_CHIP] if state.has_past_orders else [],
+        )
+    if intent.kind == "order" and not intent.has_target and not intent.has_constraints:
+        return Decision(action="ask", slot="what", question=WHAT_QUESTION, chips=list(WHAT_CHIPS))
+    return Decision(action="act")

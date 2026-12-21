@@ -1,0 +1,191 @@
+"""Ask-or-act: a pure function over the typed intent and server state."""
+
+from typing import Any
+
+import pytest
+
+from twiggy.genie.decide import Decision, TurnState, decide
+from twiggy.genie.intent import Intent
+
+BASE: dict[str, Any] = dict(
+    kind="order", has_target=True, has_constraints=False, refers_to_previous=False
+)
+EMPTY: dict[str, Any] = dict(
+    cart_item_count=0, offered_dishes_last_turn=False, asked_last_turn=False, has_past_orders=False
+)
+
+
+@pytest.mark.parametrize(
+    "name,intent,state,want",
+    [
+        ("something nice", {**BASE, "has_target": False}, EMPTY, "ask:what"),
+        (
+            "make it two, no cart",
+            {
+                **BASE,
+                "kind": "edit_cart",
+                "refers_to_previous": True,
+                "quantity": 2,
+                "has_target": False,
+            },
+            EMPTY,
+            "ask:referent",
+        ),
+        (
+            "make it two, cart has it",
+            {**BASE, "kind": "edit_cart", "refers_to_previous": True, "quantity": 2},
+            {**EMPTY, "cart_item_count": 1},
+            "act",
+        ),
+        (
+            "make it two, just offered",
+            {**BASE, "kind": "edit_cart", "refers_to_previous": True, "quantity": 2},
+            {**EMPTY, "offered_dishes_last_turn": True},
+            "act",
+        ),
+        ("chicken biryani for two", {**BASE, "quantity": 2}, EMPTY, "act"),
+        (
+            "something spicy under 300",
+            {**BASE, "has_target": False, "has_constraints": True, "max_total": 300},
+            EMPTY,
+            "act",
+        ),
+        ("light jain lunch", {**BASE, "has_constraints": True}, EMPTY, "act"),
+        (
+            "vague again after a question",
+            {**BASE, "has_target": False},
+            {**EMPTY, "asked_last_turn": True},
+            "act",
+        ),
+        ("track my order", {**BASE, "kind": "track", "has_target": False}, EMPTY, "act"),
+        # beyond the brief
+        (
+            "one more, no cart, after a question",
+            {**BASE, "kind": "edit_cart", "refers_to_previous": True, "has_target": False},
+            {**EMPTY, "asked_last_turn": True},
+            "act",
+        ),
+        (
+            "the same again, cart empty (order kind)",
+            {**BASE, "refers_to_previous": True, "has_target": False},
+            EMPTY,
+            "ask:referent",
+        ),
+        (
+            "edit_cart without a pronoun, cart empty",
+            {**BASE, "kind": "edit_cart", "has_target": False},
+            EMPTY,
+            "ask:referent",
+        ),
+        (
+            "vague order with a cart",
+            {**BASE, "has_target": False},
+            {**EMPTY, "cart_item_count": 2},
+            "ask:what",
+        ),
+        (
+            "a question with no target",
+            {**BASE, "kind": "question", "has_target": False},
+            EMPTY,
+            "act",
+        ),
+        ("smalltalk", {**BASE, "kind": "smalltalk", "has_target": False}, EMPTY, "act"),
+        ("reorder", {**BASE, "kind": "reorder", "has_target": False}, EMPTY, "act"),
+        ("checkout", {**BASE, "kind": "checkout", "has_target": False}, EMPTY, "act"),
+    ],
+)
+def test_decide(name: str, intent: dict[str, Any], state: dict[str, Any], want: str):
+    d = decide(Intent(**intent), TurnState(**state))
+    assert (f"ask:{d.slot}" if d.action == "ask" else "act") == want, name
+
+
+def test_an_ask_is_one_question_with_at_most_four_chips():
+    d = decide(Intent(**{**BASE, "has_target": False}), TurnState(**EMPTY))
+    assert d.question is not None
+    assert d.question.count("?") == 1 and d.question.endswith("?") and len(d.chips) <= 4
+
+
+def test_referent_question_uses_the_quantity():
+    d = decide(
+        Intent(
+            **{
+                **BASE,
+                "kind": "edit_cart",
+                "refers_to_previous": True,
+                "quantity": 2,
+                "has_target": False,
+            }
+        ),
+        TurnState(**EMPTY),
+    )
+    assert d.question == "What would you like two of? Tell me the dish or the restaurant."
+
+
+# ---------------------------------------------------------------- beyond the brief
+
+
+def _referent(quantity: int | None, *, has_past_orders: bool = False) -> Decision:
+    intent = Intent(
+        **{
+            **BASE,
+            "kind": "edit_cart",
+            "refers_to_previous": True,
+            "quantity": quantity,
+            "has_target": False,
+        }
+    )
+    return decide(intent, TurnState(**{**EMPTY, "has_past_orders": has_past_orders}))
+
+
+@pytest.mark.parametrize(
+    "quantity,word",
+    [
+        (None, "more"),
+        (1, "one"),
+        (3, "three"),
+        (10, "ten"),
+        (11, "11"),
+        (25, "25"),
+        (0, "more"),
+        (-2, "more"),
+    ],
+)
+def test_referent_question_quantity_words(quantity: int | None, word: str):
+    assert _referent(quantity).question == (
+        f"What would you like {word} of? Tell me the dish or the restaurant."
+    )
+
+
+def test_referent_chips_offer_a_repeat_only_with_past_orders():
+    assert _referent(2).chips == []
+    assert _referent(2, has_past_orders=True).chips == ["Repeat my last order"]
+
+
+def test_what_question_and_chips_are_fixed():
+    d = decide(Intent(**{**BASE, "has_target": False}), TurnState(**EMPTY))
+    assert d == Decision(
+        action="ask",
+        slot="what",
+        question="What are you in the mood for?",
+        chips=["Something spicy", "A light meal", "Dessert", "Surprise me under ₹300"],
+    )
+
+
+def test_act_carries_no_question_or_chips():
+    d = decide(Intent(**BASE), TurnState(**EMPTY))
+    assert d == Decision(action="act")
+    assert d.slot is None and d.question is None and d.chips == []
+
+
+def test_every_ask_is_a_single_question():
+    for d in (_referent(None), _referent(7, has_past_orders=True)):
+        assert d.action == "ask" and d.question is not None
+        assert d.question.count("?") == 1 and len(d.chips) <= 4
+
+
+def test_decisions_do_not_share_chip_lists():
+    a = decide(Intent(**{**BASE, "has_target": False}), TurnState(**EMPTY))
+    a.chips.append("mutated")
+    b = decide(Intent(**{**BASE, "has_target": False}), TurnState(**EMPTY))
+    assert "mutated" not in b.chips
+    assert Decision(action="act").chips is not Decision(action="act").chips

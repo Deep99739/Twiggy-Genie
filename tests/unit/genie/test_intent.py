@@ -1,0 +1,138 @@
+"""parse_intent: one structured-output call, a safe fallback on junk, provider errors raised."""
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from twiggy.config import get_settings
+from twiggy.genie.intent import FALLBACK_INTENT, INTENT_INSTRUCTIONS, Intent, parse_intent
+from twiggy.genie.models import MockStep, MockToolCall, mock_model
+
+FALLBACK = Intent(kind="question", has_target=True, has_constraints=False, refers_to_previous=False)
+
+
+@pytest.fixture
+def allow_mocks(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("ALLOW_MOCK_MODELS", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def _parse(model: Any, text: str = "something nice") -> Intent:
+    return await parse_intent(model, text, cart_item_count=0, last_assistant_text="")
+
+
+async def test_parse_intent_falls_back_on_bad_output(allow_mocks: None):
+    junk = mock_model(
+        [MockStep(tool_calls=[MockToolCall(name="final_result", args={"kind": "pizza"})])]
+    )
+    assert await _parse(junk) == FALLBACK
+
+
+def test_fallback_matches_the_brief():
+    assert FALLBACK_INTENT == FALLBACK
+
+
+async def test_plain_text_instead_of_structured_output_falls_back(allow_mocks: None):
+    # One step only: a retry would ask the mock for a second step and fail differently.
+    assert await _parse(mock_model([MockStep(text="I think they want biryani!")])) == FALLBACK
+
+
+async def test_missing_required_fields_fall_back(allow_mocks: None):
+    model = mock_model(
+        [MockStep(tool_calls=[MockToolCall(name="final_result", args={"kind": "order"})])]
+    )
+    assert await _parse(model) == FALLBACK
+
+
+async def test_the_fallback_is_a_fresh_object(allow_mocks: None):
+    model = mock_model([MockStep(text="junk")])
+    got = await _parse(model)
+    got.declared_allergens.append("peanut")
+    assert FALLBACK_INTENT.declared_allergens == []
+
+
+async def test_parse_intent_happy_path(allow_mocks: None):
+    args = {
+        "kind": "order",
+        "has_target": True,
+        "has_constraints": True,
+        "refers_to_previous": False,
+        "quantity": 2,
+        "max_total": 400,
+        "max_eta_minutes": 30,
+        "declared_allergens": ["peanut"],
+    }
+    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    got = await parse_intent(
+        model,
+        "two biryanis under 400 in 30 min, I'm allergic to peanuts",
+        cart_item_count=0,
+        last_assistant_text="",
+    )
+    assert got == Intent(**args)
+
+
+async def test_the_model_sees_the_message_and_its_context():
+    seen: list[list[ModelMessage]] = []
+    instructions: list[str | None] = []
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(messages)
+        instructions.append(info.instructions)
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {
+                        "kind": "edit_cart",
+                        "has_target": False,
+                        "has_constraints": False,
+                        "refers_to_previous": True,
+                        "quantity": 2,
+                    },
+                )
+            ]
+        )
+
+    got = await parse_intent(
+        FunctionModel(respond),
+        "make it two",
+        cart_item_count=3,
+        last_assistant_text="Here are three biryanis near you.",
+    )
+    assert got.kind == "edit_cart" and got.quantity == 2
+    assert len(seen) == 1  # one call
+    request = seen[0][-1]
+    assert isinstance(request, ModelRequest)
+    prompt = " ".join(str(p.content) for p in request.parts if isinstance(p, UserPromptPart))
+    assert "make it two" in prompt
+    assert "3" in prompt
+    assert "Here are three biryanis near you." in prompt
+    assert instructions[0] == INTENT_INSTRUCTIONS
+
+
+def test_the_instructions_forbid_inventing_allergens():
+    text = INTENT_INSTRUCTIONS.lower()
+    assert "declared_allergens" in text
+    assert "only" in text and "this message" in text
+    assert "never" in text and ("guess" in text or "invent" in text or "infer" in text)
+
+
+async def test_provider_errors_propagate():
+    async def rate_limited(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(429, "groq", {"error": {"message": "all keys cooling down"}})
+
+    with pytest.raises(ModelHTTPError):
+        await _parse(FunctionModel(rate_limited))
