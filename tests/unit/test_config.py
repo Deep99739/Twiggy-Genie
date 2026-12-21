@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from twiggy.api.app import create_app
-from twiggy.config import MIN_INTERNAL_SECRET_CHARS, Settings, get_settings
+from twiggy.config import MIN_INTERNAL_SECRET_CHARS, Settings, get_settings, model_spec_list
 from twiggy.genie.models import parse_spec
 
 SECRET = "s" * MIN_INTERNAL_SECRET_CHARS
@@ -97,6 +97,44 @@ def test_production_starts_with_the_default_models_and_with_no_fallbacks():
     assert bare.GENIE_FALLBACK_MODEL is None and bare.GENIE_INTENT_FALLBACK_MODEL is None
 
 
+@pytest.mark.parametrize("setting", ["GENIE_FALLBACK_MODEL", "GENIE_INTENT_FALLBACK_MODEL"])
+@pytest.mark.parametrize(
+    "specs",
+    [
+        "google:gemini-3.1-flash-lite,anthropic:claude",
+        "groq:openai/gpt-oss-120b, groq:",
+        "google:gemini-3.1-flash-lite,gemini-3-flash-preview",
+    ],
+)
+def test_production_refuses_a_fallback_list_with_a_bad_entry(setting: str, specs: str):
+    with pytest.raises(ValidationError) as e:
+        _settings(**{**PRODUCTION, setting: specs})
+    text = str(e.value)
+    assert setting in text and "comma-separated" in text and "groq or google" in text
+
+
+def test_production_refuses_a_list_as_a_primary_model():
+    with pytest.raises(ValidationError) as e:
+        _settings(
+            **PRODUCTION, GENIE_MODEL="google:gemini-3-flash-preview,groq:openai/gpt-oss-120b"
+        )
+    assert "GENIE_MODEL" in str(e.value)
+
+
+def test_a_fallback_setting_reads_as_a_list_in_order():
+    settings = _settings(
+        **PRODUCTION,
+        GENIE_FALLBACK_MODEL=" google:gemini-3.1-flash-lite , groq:openai/gpt-oss-120b,",
+        GENIE_INTENT_FALLBACK_MODEL="groq:openai/gpt-oss-20b",
+    )
+    assert model_spec_list(settings.GENIE_FALLBACK_MODEL) == [
+        "google:gemini-3.1-flash-lite",
+        "groq:openai/gpt-oss-120b",
+    ]
+    assert model_spec_list(settings.GENIE_INTENT_FALLBACK_MODEL) == ["groq:openai/gpt-oss-20b"]
+    assert model_spec_list(None) == [] and model_spec_list(" , ") == []
+
+
 @pytest.mark.parametrize("blank", ["", "   "])
 def test_a_blank_fallback_means_no_fallback(blank: str):
     settings = _settings(GENIE_FALLBACK_MODEL=blank, GENIE_INTENT_FALLBACK_MODEL=blank)
@@ -139,7 +177,9 @@ def test_env_example_has_no_anthropic_settings_and_parses_as_groq_or_google():
     assert "anthropic" not in text.lower()
     values = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", text, flags=re.MULTILINE))
     for name in (*MODEL_SETTINGS, "EVAL_JUDGE_MODEL"):
-        assert parse_spec(values[name])[0] in ("groq", "google")
+        for spec in model_spec_list(values[name]):
+            assert parse_spec(spec)[0] in ("groq", "google")
+    assert values["EVAL_JUDGE_MODEL"] == Settings.model_fields["EVAL_JUDGE_MODEL"].default
     # The example shows the defaults: Gemini first, Groq behind it.
     for name in MODEL_SETTINGS:
         assert values[name] == Settings.model_fields[name].default, name

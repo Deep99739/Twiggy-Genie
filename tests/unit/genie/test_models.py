@@ -16,7 +16,9 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import (
     FallbackExceptionGroup,
     ModelConnectionError,
+    ModelEmptyResponseError,
     ModelHTTPError,
+    ModelInvalidResponseError,
     ModelQuotaExceededError,
     ModelRequestRejectedError,
     ModelRequestTimeout,
@@ -162,9 +164,10 @@ def test_default_models_are_gemini_with_groq_fallbacks():
     settings = Settings.model_construct()  # defaults only, no .env or environment
     assert settings.GENIE_MODEL == "google:gemini-3-flash-preview"
     assert settings.GENIE_INTENT_MODEL == "google:gemini-3.1-flash-lite"
-    assert settings.GENIE_FALLBACK_MODEL == "groq:openai/gpt-oss-120b"
+    # Another Gemini model first: Groq's 8,000 TPM is below one Genie request.
+    assert settings.GENIE_FALLBACK_MODEL == "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
     assert settings.GENIE_INTENT_FALLBACK_MODEL == "groq:openai/gpt-oss-20b"
-    assert settings.EVAL_JUDGE_MODEL.startswith("groq:")
+    assert settings.EVAL_JUDGE_MODEL == "google:gemini-3-flash-preview"
 
 
 def test_settings_never_show_keys(settings_env: pytest.MonkeyPatch):
@@ -638,6 +641,10 @@ def category_error(category: Any, status: int) -> ModelHTTPError:
         (ModelConnectionError("primary", "connection refused"), True),
         (ModelTimeoutError("primary", "read timed out"), True),
         (ModelRequestTimeout("primary", 45, setting="first_event_timeout"), True),
+        # A response with nothing in it, or one that does not fit the API: ModelAPIErrors
+        # (and UnexpectedModelBehaviors), which another model may well answer.
+        (ModelEmptyResponseError("primary", "no choices"), True),
+        (ModelInvalidResponseError("primary", "not the API's schema"), True),
         # A request the provider refuses as invalid fails the same way on the fallback.
         (ModelHTTPError(400, "primary"), False),
         (ModelHTTPError(422, "primary"), False),
@@ -748,6 +755,20 @@ async def test_when_both_fail_the_run_fails():
     assert calls == ["primary", "primary"]
 
 
+async def test_the_chain_tries_each_fallback_in_order():
+    calls: list[str] = []
+    model = with_fallback(_failing(503, calls), _failing(429, calls), _serving(calls))
+    assert isinstance(model, FallbackModel) and len(model.models) == 3
+    agent, pinged = _ping_agent(model)
+    with served_models() as served:
+        result = await agent.run("ping it")
+    assert result.output == "pong, from the fallback"
+    assert pinged == [True]
+    # Each request: the first two fail, the third serves.
+    assert calls == ["primary", "primary", "fallback"] * 2
+    assert served == ["fallback", "fallback"]
+
+
 async def test_a_primary_with_no_first_event_in_time_falls_back():
     calls: list[str] = []
 
@@ -804,6 +825,21 @@ def test_resolve_with_fallback(settings_env: pytest.MonkeyPatch):
     )
 
 
+def test_resolve_with_a_fallback_chain(settings_env: pytest.MonkeyPatch):
+    settings_env.setenv("GROQ_API_KEYS", ",".join(FAKE_KEYS))
+    settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
+    chain = "google:gemini-3.1-flash-lite, groq:openai/gpt-oss-120b"
+    model = resolve_with_fallback("google:gemini-3-flash-preview", chain)
+    assert isinstance(model, FallbackModel)
+    assert [m.model_name for m in model.models] == [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+        "openai/gpt-oss-120b",
+    ]
+    same = ["google:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b"]
+    assert resolve_with_fallback("google:gemini-3-flash-preview", same) is model
+
+
 def test_a_fallback_without_keys_is_skipped_with_a_warning(
     settings_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
@@ -814,16 +850,39 @@ def test_a_fallback_without_keys_is_skipped_with_a_warning(
     assert "GROQ_API_KEYS" in caplog.text
 
 
+def test_a_chain_keeps_the_fallbacks_that_have_keys(
+    settings_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
+    settings_env.setenv("GROQ_API_KEYS", "")
+    model = resolve_with_fallback(
+        "google:gemini-3-flash-preview",
+        "groq:openai/gpt-oss-120b,google:gemini-3.1-flash-lite",
+    )
+    assert isinstance(model, FallbackModel)
+    assert [m.model_name for m in model.models] == [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+    ]
+    assert "GROQ_API_KEYS" in caplog.text and "AIza_fake_a" not in caplog.text
+
+
 def test_genie_and_intent_models_come_from_the_settings(settings_env: pytest.MonkeyPatch):
     settings_env.setenv("GROQ_API_KEYS", ",".join(FAKE_KEYS))
     settings_env.setenv("GEMINI_API_KEYS", "AIza_fake_a")
     settings_env.setenv("GENIE_MODEL", "google:gemini-3-flash-preview")
-    settings_env.setenv("GENIE_FALLBACK_MODEL", "groq:openai/gpt-oss-120b")
+    settings_env.setenv(
+        "GENIE_FALLBACK_MODEL", "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
+    )
     settings_env.setenv("GENIE_INTENT_MODEL", "google:gemini-3.1-flash-lite")
     settings_env.setenv("GENIE_INTENT_FALLBACK_MODEL", "")
     genie = genie_model()
     assert isinstance(genie, FallbackModel)
-    assert [m.model_name for m in genie.models] == ["gemini-3-flash-preview", "openai/gpt-oss-120b"]
+    assert [m.model_name for m in genie.models] == [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+        "openai/gpt-oss-120b",
+    ]
     intent = genie_intent_model()
     assert isinstance(intent, GoogleModel) and intent.model_name == "gemini-3.1-flash-lite"
 

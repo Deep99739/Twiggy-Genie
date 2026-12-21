@@ -16,9 +16,10 @@ wait and `x-should-retry: false` so the SDK does not loop on it. The provider SD
 holds a placeholder key, and the pool logs keys by position, so a key cannot reach a log
 line, an exception or a repr.
 
-Each setting can name a fallback (GENIE_FALLBACK_MODEL, GENIE_INTENT_FALLBACK_MODEL).
-`resolve_with_fallback` then returns a Pydantic AI `FallbackModel`: the first model, and
-the fallback when the first fails with provider trouble (`should_fall_back`). It works for
+Each setting can name fallbacks, a comma-separated list of specs (GENIE_FALLBACK_MODEL,
+GENIE_INTENT_FALLBACK_MODEL). `resolve_with_fallback` then returns a Pydantic AI
+`FallbackModel`: the first model, then each fallback in order, each tried when the one
+before it fails with provider trouble (`should_fall_back`). It works for
 streamed requests too: a stream is handed to the agent only once it has produced its first
 event, so a failure before then (an error status, a timeout, no first event within
 FIRST_EVENT_TIMEOUT_SECONDS) moves on to the fallback before anything reaches the user. A
@@ -79,7 +80,7 @@ from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.groq import GroqProvider
 from pydantic_ai.settings import ModelSettings
 
-from twiggy.config import get_settings
+from twiggy.config import get_settings, model_spec_list
 
 logger = logging.getLogger(__name__)
 
@@ -422,7 +423,7 @@ def _model_settings() -> ModelSettings:
 
 _pools: dict[Provider, KeyPool] = {}
 _models: dict[str, Model] = {}
-_chains: dict[tuple[str, str], Model] = {}
+_chains: dict[tuple[str, tuple[str, ...]], Model] = {}
 
 
 def pool_for(provider: Provider) -> KeyPool:
@@ -454,34 +455,41 @@ def resolve_model(spec: str | None = None) -> Model:
     return model
 
 
-def resolve_with_fallback(spec: str, fallback_spec: str | None) -> Model:
-    """`spec`'s model, backed by `fallback_spec`'s when one is given (built once per process).
+def resolve_with_fallback(spec: str, fallback_specs: str | Sequence[str] | None) -> Model:
+    """`spec`'s model, backed by each of `fallback_specs` in order (built once per process).
 
-    A fallback whose provider has no keys is left out, with a warning, rather than failing
-    turns the first model could serve.
+    `fallback_specs` is a list of specs, or a fallback setting's comma-separated string. A
+    fallback whose provider has no keys is left out, with a warning, rather than failing
+    turns the models before it could serve. A spec named twice (or the same as `spec`) is
+    tried once.
     """
+    if fallback_specs is None or isinstance(fallback_specs, str):
+        fallback_specs = model_spec_list(fallback_specs)
+    names = tuple(dict.fromkeys(f for f in fallback_specs if f != spec))
     primary = resolve_model(spec)
-    if fallback_spec is None or fallback_spec == spec:
+    if not names:
         return primary
-    chain = _chains.get((spec, fallback_spec))
+    chain = _chains.get((spec, names))
     if chain is None:
-        try:
-            chain = with_fallback(primary, resolve_model(fallback_spec))
-        except RuntimeError as error:  # the fallback's provider has no keys
-            logger.warning("%s runs without its fallback %s: %s", spec, fallback_spec, error)
-            chain = primary
-        _chains[(spec, fallback_spec)] = chain
+        fallbacks: list[Model] = []
+        for fallback_spec in names:
+            try:
+                fallbacks.append(resolve_model(fallback_spec))
+            except RuntimeError as error:  # the fallback's provider has no keys
+                logger.warning("%s runs without its fallback %s: %s", spec, fallback_spec, error)
+        chain = with_fallback(primary, *fallbacks)
+        _chains[(spec, names)] = chain
     return chain
 
 
 def genie_model() -> Model:
-    """Genie's main model: GENIE_MODEL, backed by GENIE_FALLBACK_MODEL."""
+    """Genie's main model: GENIE_MODEL, backed by each GENIE_FALLBACK_MODEL spec in turn."""
     settings = get_settings()
     return resolve_with_fallback(settings.GENIE_MODEL, settings.GENIE_FALLBACK_MODEL)
 
 
 def genie_intent_model() -> Model:
-    """The intent model: GENIE_INTENT_MODEL, backed by GENIE_INTENT_FALLBACK_MODEL."""
+    """The intent model: GENIE_INTENT_MODEL, backed by each GENIE_INTENT_FALLBACK_MODEL spec."""
     settings = get_settings()
     return resolve_with_fallback(settings.GENIE_INTENT_MODEL, settings.GENIE_INTENT_FALLBACK_MODEL)
 
@@ -514,7 +522,16 @@ _FALLBACK_STATUSES = frozenset({401, 403, 404, 408, 413, 429})
 
 
 def should_fall_back(error: Exception) -> bool:
-    """Whether a model's failure should move the request on to the fallback model."""
+    """Whether a model's failure should move the request on to the next model in the chain.
+
+    Falls back on provider trouble: the errors in `_FALLBACK_ERRORS`, HTTP 5xx and the
+    statuses in `_FALLBACK_STATUSES`, and any other `ModelAPIError` that is not a rejected
+    request. That includes `ModelEmptyResponseError` and `ModelInvalidResponseError` (a
+    response with nothing in it, or one that does not fit the API), which another model may
+    well answer. Does not fall back on a request the provider refuses as invalid (400, 422,
+    `ModelRequestRejectedError`), nor on anything that is not a `ModelAPIError`: a bug, or a
+    plain `UnexpectedModelBehavior` from the model's output.
+    """
     if not isinstance(error, ModelAPIError):
         return False  # a bug, or the model's output: not the provider's trouble
     if isinstance(error, _FALLBACK_ERRORS):
@@ -527,7 +544,7 @@ def should_fall_back(error: Exception) -> bool:
         # The class and status only: a provider's message or body is never logged.
         status = error.status_code if isinstance(error, ModelHTTPError) else None
         logger.warning(
-            "model %s failed (%s%s); trying the fallback model",
+            "model %s failed (%s%s); trying the next fallback model",
             error.model_name,
             type(error).__name__,
             f", HTTP {status}" if status is not None else "",
@@ -588,11 +605,16 @@ class ServedFallbackModel(FallbackModel):
             yield stream
 
 
-def with_fallback(primary: Model, fallback: Model | None) -> Model:
-    """`primary`, falling back to `fallback` on provider trouble (`should_fall_back`)."""
-    if fallback is None or fallback is primary:
+def with_fallback(primary: Model, *fallbacks: Model | None) -> Model:
+    """`primary`, falling back to each of `fallbacks` in order on provider trouble
+    (`should_fall_back`). With no fallbacks (None, or `primary` itself), `primary` as is."""
+    chain = [primary]
+    for fallback in fallbacks:
+        if fallback is not None and all(fallback is not model for model in chain):
+            chain.append(fallback)
+    if len(chain) == 1:
         return primary
-    return ServedFallbackModel(primary, fallback, fallback_on=should_fall_back)
+    return ServedFallbackModel(*chain, fallback_on=should_fall_back)
 
 
 # ---------------------------------------------------------------- mock models

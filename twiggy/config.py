@@ -12,12 +12,18 @@ MODEL_SETTINGS = (
     "GENIE_INTENT_MODEL",
     "GENIE_INTENT_FALLBACK_MODEL",
 )
+FALLBACK_SETTINGS = ("GENIE_FALLBACK_MODEL", "GENIE_INTENT_FALLBACK_MODEL")
 
 
 def model_spec_is_valid(spec: str) -> bool:
     """Whether `spec` reads `provider:model`, provider groq or google, model not blank."""
     provider, sep, name = spec.partition(":")
     return bool(sep) and provider in MODEL_PROVIDERS and bool(name.strip())
+
+
+def model_spec_list(raw: str | None) -> list[str]:
+    """A fallback setting's specs, in order: `a:x, b:y` -> ["a:x", "b:y"]. Blank: []."""
+    return [spec.strip() for spec in (raw or "").split(",") if spec.strip()]
 
 
 class Settings(BaseSettings):
@@ -44,16 +50,18 @@ class Settings(BaseSettings):
         default=600, ge=1
     )  # requests per user (all tokens), per process
     # `provider:model`, provider `groq` or `google` (see twiggy.genie.models). Each model has
-    # an optional fallback, tried when the first fails with a provider error (rate limits on
-    # every key, 5xx, 413, timeouts, connection errors). Blank: no fallback.
+    # optional fallbacks, a comma-separated list of specs tried in order when the one before
+    # fails with a provider error (rate limits on every key, 5xx, 401/403/404, 408, 413,
+    # timeouts, connection errors). Blank: no fallback.
     # Groq's free tier allows 8,000 tokens per minute per model, under one Genie request
-    # (about 9.3k), so Genie runs on Gemini and keeps Groq behind it.
+    # (about 9.3k), so Genie falls back to another Gemini model first and keeps Groq last.
     GENIE_MODEL: str = "google:gemini-3-flash-preview"
-    GENIE_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-120b"
+    GENIE_FALLBACK_MODEL: str | None = "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
     GENIE_INTENT_MODEL: str = "google:gemini-3.1-flash-lite"
     GENIE_INTENT_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-20b"
     ALLOW_MOCK_MODELS: bool = False
-    EVAL_JUDGE_MODEL: str = "groq:openai/gpt-oss-120b"
+    # Gemini, not Groq: a judge prompt carries a whole transcript, above Groq's 8,000 TPM.
+    EVAL_JUDGE_MODEL: str = "google:gemini-3-flash-preview"
     # Comma-separated key pools, one key per request in turn. SecretStr keeps them out of
     # reprs, logs and validation errors.
     GROQ_API_KEYS: SecretStr | None = None
@@ -90,9 +98,15 @@ class Settings(BaseSettings):
         if self.ALLOW_MOCK_MODELS:
             problems.append("ALLOW_MOCK_MODELS must be false (mock models are for tests)")
         for name in MODEL_SETTINGS:
-            spec = getattr(self, name)
-            if spec is not None and not model_spec_is_valid(spec):
-                problems.append(f"{name} must be provider:model with provider groq or google")
+            raw = getattr(self, name)
+            if name in FALLBACK_SETTINGS:
+                specs = model_spec_list(raw)
+                shape = "a comma-separated list of provider:model"
+            else:
+                specs = [raw]
+                shape = "provider:model"
+            if any("," in spec or not model_spec_is_valid(spec) for spec in specs):
+                problems.append(f"{name} must be {shape} with provider groq or google")
         if problems:
             raise ValueError("ENV=production refuses to start: " + "; ".join(problems) + ".")
         return self
