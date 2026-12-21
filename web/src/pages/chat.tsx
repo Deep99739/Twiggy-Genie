@@ -1,27 +1,128 @@
-import { MessageCircle } from "lucide-react";
-import { Link } from "react-router";
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { PageHeading } from "../components/app-layout";
+import { TurnView } from "../components/chat/message";
+import { Button } from "../components/ui/button";
+import { FormError } from "../components/ui/notice";
+import { ApiError } from "../lib/api";
+import type { Order } from "../lib/genie-types";
+import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
 
-/** Placeholder: the Genie chat is built on this route next. */
 export function ChatPage() {
+  const chat = useGenieChat();
+  const [draft, setDraft] = useState("");
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const { send, append, streaming } = chat;
+  const blocked = streaming || chat.loading;
+
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [chat.turns]);
+
+  // Back to the box once a reply finishes (it is disabled while one streams).
+  const wasStreaming = useRef(false);
+  useEffect(() => {
+    if (wasStreaming.current && !streaming && document.activeElement === document.body) input.current?.focus();
+    wasStreaming.current = streaming;
+  }, [streaming]);
+
+  const submit = useCallback(
+    (text: string) => {
+      if (!text.trim() || blocked) return;
+      setDraft("");
+      void send(text);
+    },
+    [send, blocked],
+  );
+
+  const onPlaced = useCallback((order: Order) => append({ type: "order", order }), [append]);
+
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    submit(draft);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      submit(draft);
+    }
+  }
+
+  async function onReset() {
+    setResetting(true);
+    setResetError(null);
+    try {
+      await chat.reset();
+    } catch (e) {
+      setResetError(e instanceof ApiError ? e.message : "Couldn't clear the chat.");
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  const preview = activePreview(chat.turns);
+  const lastIndex = chat.turns.length - 1;
+
   return (
-    <div className="max-w-[48rem]">
-      <PageHeading title="Chat with Genie" />
-      <div className="flex flex-col items-start gap-4 rounded-panel border border-dashed border-line px-6 py-10">
-        <MessageCircle aria-hidden="true" size={28} strokeWidth={1.6} className="text-primary" />
-        <div>
-          <h2 className="text-lg font-bold">Genie is almost ready</h2>
-          <p className="mt-1 max-w-[46ch] text-sm text-muted">
-            Chat ordering opens here soon. Meanwhile, connect Claude Desktop or Cursor and order from there.
-          </p>
+    <div className="flex max-w-[48rem] flex-col">
+      <PageHeading title="Chat with Genie" lede="Tell Genie what you feel like eating. Nothing is ordered until you confirm.">
+        <Button variant="secondary" onClick={onReset} busy={resetting} disabled={blocked || chat.turns.length === 0}>
+          New chat
+        </Button>
+      </PageHeading>
+      <FormError>{resetError}</FormError>
+      {chat.loadError && (
+        <div className="mb-4 flex flex-col items-start gap-2">
+          <FormError>{chat.loadError}</FormError>
+          <Button variant="secondary" onClick={chat.reload}>
+            Try again
+          </Button>
         </div>
-        <Link
-          to="/settings#connect"
-          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-surface hover:bg-primary-strong"
-        >
-          Connect an assistant
-        </Link>
-      </div>
+      )}
+      {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
+      {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
+        <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+      )}
+
+      <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
+        {chat.turns.map((turn, i) => (
+          <TurnView
+            key={turn.key}
+            turn={turn}
+            latest={i === lastIndex}
+            live={streaming && i === lastIndex}
+            streaming={streaming}
+            activePreview={preview}
+            onSend={submit}
+            onPlaced={onPlaced}
+          />
+        ))}
+      </ol>
+      <div ref={end} />
+
+      <form onSubmit={onSubmit} className="sticky bottom-0 flex items-end gap-2 border-t border-line bg-canvas py-3">
+        <label htmlFor="genie-message" className="sr-only">
+          Message Genie
+        </label>
+        <textarea
+          id="genie-message"
+          ref={input}
+          rows={2}
+          value={draft}
+          maxLength={MAX_MESSAGE_CHARS}
+          disabled={blocked}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
+          className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
+        />
+        <Button type="submit" busy={streaming} disabled={blocked || !draft.trim()}>
+          Send
+        </Button>
+      </form>
     </div>
   );
 }

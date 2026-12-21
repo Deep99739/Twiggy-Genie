@@ -1,0 +1,138 @@
+import type { ReactNode } from "react";
+import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib/genie-types";
+import { NOT_PLACED_WARNING, claimsUnplacedOrder } from "../../lib/use-genie-chat";
+import { ClarifyChips } from "./clarify-chips";
+import { ConfirmCard } from "./confirm-card";
+import { DishList } from "./dish-card";
+import { ChatNotice } from "./notice";
+import { OrderCard } from "./order-card";
+import { RestaurantList } from "./restaurant-card";
+import { type TraceCall, ToolTrace } from "./tool-trace";
+
+const MENU_DISHES_SHOWN = 6;
+
+export interface TurnViewProps {
+  turn: Turn;
+  /** The last turn: its chips can still be answered. */
+  latest: boolean;
+  /** This turn is still streaming. */
+  live: boolean;
+  /** Any turn is streaming (cards wait for it). */
+  streaming: boolean;
+  activePreview: Part | null;
+  onSend: (text: string) => void;
+  onPlaced: (order: Order) => void;
+}
+
+function list<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+/** Cards for what a tool returned: restaurants, menu dishes, a blocked dish's alternatives. */
+function ResultCards({ name, result }: { name: string; result: Envelope }) {
+  if (name === "search_restaurants" && result.ok) {
+    return <RestaurantList restaurants={list<RestaurantHit>(result.restaurants)} />;
+  }
+  if (name === "get_menu" && result.ok) {
+    const dishes = list<Dish>(result.dishes).filter((d) => d.compatible);
+    const about = (result.untrusted_content as { about?: unknown } | undefined)?.about;
+    return (
+      <div className="flex flex-col gap-2">
+        {/* Restaurant-written text: plain text only, never markup or a link. */}
+        {typeof about === "string" && about && (
+          <p className="text-xs text-muted">
+            <span className="font-semibold">From the restaurant: </span>
+            {about}
+          </p>
+        )}
+        <DishList dishes={dishes.slice(0, MENU_DISHES_SHOWN)} label="Dishes that fit your diet" />
+        {dishes.length > MENU_DISHES_SHOWN && (
+          <p className="text-xs text-muted">and {dishes.length - MENU_DISHES_SHOWN} more</p>
+        )}
+      </div>
+    );
+  }
+  if (!result.ok && result.error?.details) {
+    const alternatives = list<Dish>(result.error.details.safe_alternatives);
+    return <DishList dishes={alternatives} label="Safe alternatives" />;
+  }
+  return null;
+}
+
+/** One exchange: what the user said, then Genie's reply as the stream showed it. */
+export function TurnView({ turn, latest, live, streaming, activePreview, onSend, onPlaced }: TurnViewProps) {
+  const ends = new Map<string, Extract<Part, { type: "tool_end" }>>();
+  for (const part of turn.parts) if (part.type === "tool_end") ends.set(part.id, part);
+
+  const reply: ReactNode[] = turn.parts.map((part, i) => {
+    switch (part.type) {
+      case "text":
+        return (
+          <p key={i} className="whitespace-pre-wrap text-base">
+            {part.text}
+          </p>
+        );
+      case "tool_start": {
+        const end = ends.get(part.id);
+        const call: TraceCall = {
+          id: part.id,
+          name: part.name,
+          input: part.input,
+          end: end && { ok: end.ok, result: end.result, ms: end.ms },
+        };
+        return <ToolTrace key={i} call={call} />;
+      }
+      case "tool_end":
+        return <ResultCards key={i} name={part.name} result={part.result} />;
+      case "clarify":
+        return latest && !live ? (
+          <ClarifyChips key={i} chips={part.chips} disabled={streaming} onPick={onSend} />
+        ) : null;
+      case "preview":
+        return (
+          <ConfirmCard
+            key={i}
+            preview={part.preview}
+            stage={part.stage}
+            active={part === activePreview}
+            disabled={streaming}
+            onPlaced={onPlaced}
+            onRefresh={() => onSend("show me the updated order")}
+          />
+        );
+      case "order":
+        return <OrderCard key={part.order.order_id} order={part.order} />;
+      case "notice":
+        return (
+          <ChatNotice key={i} tone={part.code === "connection_lost" || part.code === "refused" ? "warning" : "info"}>
+            {part.content}
+          </ChatNotice>
+        );
+      case "error":
+        return (
+          <ChatNotice key={i} tone="error">
+            {part.message}
+          </ChatNotice>
+        );
+      default:
+        return null; // usage
+    }
+  });
+
+  return (
+    <li className="flex flex-col gap-3">
+      <div className="self-end max-w-[85%] rounded-panel bg-primary-soft px-4 py-2">
+        <span className="sr-only">You: </span>
+        <p data-testid="user-message" className="whitespace-pre-wrap">
+          {turn.user_text}
+        </p>
+      </div>
+      <div className="flex flex-col gap-2">
+        <span className="sr-only">Genie:</span>
+        {reply}
+        {live && turn.parts.length === 0 && <p className="text-sm text-muted">Genie is thinking…</p>}
+        {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
+      </div>
+    </li>
+  );
+}

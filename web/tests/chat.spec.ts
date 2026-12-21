@@ -1,0 +1,293 @@
+import { type Page, expect, test } from "@playwright/test";
+
+// The chat against the real server with scripted models. Each test makes its own veg,
+// peanut-allergic Bengaluru account, then scripts the next turn with the x-genie-mock
+// header (honoured only because the UI test server runs with ALLOW_MOCK_MODELS=1).
+// Orders are always checked over REST, never through what the chat says.
+
+const PASSWORD = "correct horse battery";
+
+// Sign-ups are limited per IP and minute; a test may wait out the window once.
+test.describe.configure({ timeout: 120_000 });
+
+const ORDER = { kind: "order", has_target: true, has_constraints: false, refers_to_previous: false };
+const SMALLTALK = { ...ORDER, kind: "smalltalk", has_target: false };
+const VAGUE = { ...ORDER, has_target: false };
+
+interface Mock {
+  intent?: Record<string, unknown>;
+  steps?: Record<string, unknown>[];
+}
+
+function uniqueEmail(tag: string): string {
+  const salt = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `ui-chat-${tag}-${salt}@example.com`;
+}
+
+/** A signed-in, onboarded user with a Bengaluru default address, on /chat. */
+async function chatUser(page: Page, tag: string): Promise<void> {
+  const email = uniqueEmail(tag);
+  for (let attempt = 0; ; attempt++) {
+    const r = await page.request.post("/api/auth/signup", { data: { email, password: PASSWORD, name: "Asha" } });
+    if (r.status() === 429 && attempt < 5) {
+      await new Promise((done) => setTimeout(done, Number(r.headers()["retry-after"] ?? "5") * 1000));
+      continue;
+    }
+    expect(r.status(), await r.text()).toBe(200);
+    break;
+  }
+  const profile = await page.request.patch("/api/v1/profile", {
+    data: { diet: "veg", city: "Bengaluru", allergens: ["peanut"] },
+  });
+  expect(profile.status(), await profile.text()).toBe(200);
+  const address = await page.request.post("/api/v1/addresses", {
+    data: { label: "Home", line: "12 MG Road", city: "Bengaluru", make_default: true },
+  });
+  expect(address.status(), await address.text()).toBe(200);
+  await page.goto("/chat");
+  await expect(page.getByRole("heading", { name: "Chat with Genie" })).toBeVisible();
+}
+
+/** Script the models for the turns that follow. */
+async function script(page: Page, mock: Mock): Promise<void> {
+  const header = Buffer.from(JSON.stringify(mock)).toString("base64");
+  await page.setExtraHTTPHeaders({ "x-genie-mock": header });
+}
+
+function previewSteps(quantity = 1): Record<string, unknown>[] {
+  const add: Record<string, unknown> = { dish_id: "D0001" };
+  if (quantity !== 1) add.quantity = quantity;
+  return [
+    { tool_calls: [{ name: "add_to_cart", args: add }] },
+    { tool_calls: [{ name: "preview_order", args: {} }] },
+    { text: "Here is your order." },
+  ];
+}
+
+const composer = (page: Page) => page.getByRole("textbox", { name: "Message Genie" });
+
+/** Type a message, press Enter and wait for the turn to finish. */
+async function send(page: Page, text: string): Promise<void> {
+  await composer(page).fill(text);
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("user-message").last()).toHaveText(text);
+  await expect(composer(page)).toBeEnabled({ timeout: 30_000 });
+}
+
+async function showPreview(page: Page, quantity = 1): Promise<void> {
+  await script(page, { intent: ORDER, steps: previewSteps(quantity) });
+  await send(page, "one mysore masala dosa");
+  await expect(page.getByRole("region", { name: "Confirm your order" })).toBeVisible();
+}
+
+async function orderCount(page: Page): Promise<number> {
+  const r = await page.request.get("/api/v1/orders");
+  expect(r.status()).toBe(200);
+  return (await r.json()).orders.length;
+}
+
+const orderCard = (page: Page) => page.getByRole("region", { name: "Order placed" });
+
+test("streams a reply with an expandable tool trace", async ({ page }) => {
+  await chatUser(page, "trace");
+  await script(page, { intent: ORDER, steps: previewSteps() });
+  await send(page, "one mysore masala dosa");
+
+  await expect(page.getByText("Here is your order.")).toBeVisible();
+  const added = page.getByText("Added 1 × Mysore Masala Dosa");
+  await expect(added).toBeVisible();
+  await expect(page.getByText(/^Order ready to confirm: ₹\d/)).toBeVisible();
+
+  // Each trace line opens to show the tool's input, result and duration.
+  const details = page.getByTestId("tool-trace").filter({ hasText: "Added 1 × Mysore Masala Dosa" });
+  await expect(details.getByTestId("trace-input")).toBeHidden();
+  await added.click();
+  await expect(details.getByTestId("trace-input")).toContainText('"dish_id": "D0001"');
+  await expect(details.getByTestId("trace-result")).toContainText('"line_total"');
+  await expect(details.getByText(/^\d+ ms$/)).toBeVisible();
+  expect(await orderCount(page)).toBe(0);
+});
+
+test("clarifying chips send their text when clicked", async ({ page }) => {
+  await chatUser(page, "chips");
+  await script(page, { intent: VAGUE, steps: [{ text: "Here are some ideas." }] });
+  await send(page, "something nice");
+  await expect(page.getByText("What are you in the mood for?")).toBeVisible();
+
+  const chips = page.getByRole("group", { name: "Suggested replies" }).getByRole("button");
+  await expect(chips.first()).toBeVisible();
+  const chip = (await chips.first().textContent())?.trim() ?? "";
+  expect(chip).not.toBe("");
+  await chips.first().click();
+  await expect(page.getByTestId("user-message").last()).toHaveText(chip);
+  await expect(page.getByText("Here are some ideas.")).toBeVisible();
+  // The chips belonged to the question; once answered they are gone.
+  await expect(page.getByRole("group", { name: "Suggested replies" })).toHaveCount(0);
+});
+
+test("Confirm places the order and shows the order card", async ({ page }) => {
+  await chatUser(page, "confirm");
+  await showPreview(page);
+  const recorded = page.waitForResponse((r) => r.url().endsWith("/api/chat/parts") && r.status() === 200);
+  await page.getByRole("button", { name: "Confirm order" }).click();
+
+  await expect(orderCard(page)).toBeVisible();
+  await expect(orderCard(page)).toContainText("Mysore Masala Dosa");
+  expect(await orderCount(page)).toBe(1);
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+
+  // The order card is part of the stored conversation.
+  await recorded;
+  await page.reload();
+  await expect(orderCard(page)).toBeVisible();
+  await expect(orderCard(page)).toContainText("Mysore Masala Dosa");
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+});
+
+test("double click on Confirm creates one order", async ({ page }) => {
+  await chatUser(page, "double");
+  await showPreview(page);
+  const recorded = page.waitForResponse((r) => r.url().endsWith("/api/chat/parts") && r.status() === 200);
+  await page.getByRole("button", { name: "Confirm order" }).dblclick();
+  await expect(orderCard(page)).toHaveCount(1);
+  expect(await orderCount(page)).toBe(1);
+  await recorded;
+  await page.reload();
+  await expect(orderCard(page)).toHaveCount(1);
+});
+
+test("above ₹2,000 the card asks a second time before ordering", async ({ page }) => {
+  await chatUser(page, "above");
+  await showPreview(page, 6); // 6 × ₹343 = ₹2,058, plus delivery
+  await page.getByRole("button", { name: "Confirm order" }).click();
+
+  const card = page.getByRole("region", { name: "Confirm your order" });
+  await expect(card).toContainText(/This is ₹[\d,]+, above ₹2,000\. Place the order for ₹[\d,]+\?/);
+  const text = (await card.textContent()) ?? "";
+  const [, first, second] = text.match(/This is (₹[\d,]+), above ₹2,000\. Place the order for (₹[\d,]+)\?/) ?? [];
+  expect(first).toBe(second);
+  expect(await orderCount(page)).toBe(0);
+
+  await card.getByRole("button", { name: `Place order for ${first}` }).click();
+  await expect(orderCard(page)).toBeVisible();
+  await expect(orderCard(page)).toContainText(first ?? "missing");
+  expect(await orderCount(page)).toBe(1);
+});
+
+test("a text claim of an order with no order shows a warning", async ({ page }) => {
+  await chatUser(page, "claim");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Your order is placed!" }] });
+  await send(page, "did it go through?");
+  await expect(page.getByText("Your order is placed!")).toBeVisible();
+  await expect(page.getByText("Genie hasn't placed anything yet.")).toBeVisible();
+  expect(await orderCount(page)).toBe(0);
+});
+
+test("a blocked dish shows a Blocked trace line and the alternatives", async ({ page }) => {
+  await chatUser(page, "blocked");
+  // D0010, Lemon Rice, has peanut: the server refuses it for this user.
+  await script(page, {
+    intent: ORDER,
+    steps: [{ tool_calls: [{ name: "add_to_cart", args: { dish_id: "D0010" } }] }, { text: "Lemon rice has peanut." }],
+  });
+  await send(page, "lemon rice");
+  await expect(page.getByText("Blocked: contains peanut")).toBeVisible();
+  const alternatives = page.getByRole("list", { name: "Safe alternatives" });
+  await expect(alternatives.getByRole("listitem").first()).toBeVisible();
+  await expect(alternatives).not.toContainText("Lemon Rice");
+});
+
+test("typed 'yes' works the same as the button", async ({ page }) => {
+  await chatUser(page, "yes");
+  await showPreview(page);
+  await send(page, "yes");
+  await expect(orderCard(page)).toBeVisible();
+  await expect(page.getByText("Order placed. I'll keep you posted here.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+  expect(await orderCount(page)).toBe(1);
+});
+
+test("reload restores the conversation; New chat clears it", async ({ page }) => {
+  await chatUser(page, "reload");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Hi there!" }] });
+  await send(page, "hello");
+  await expect(page.getByText("Hi there!")).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId("user-message")).toHaveText(["hello"]);
+  await expect(page.getByText("Hi there!")).toBeVisible();
+
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await expect(page.getByText("Hi there!")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Chat with Genie" })).toBeVisible();
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+});
+
+test("Enter sends, Shift+Enter adds a line, Confirm is reachable by Tab", async ({ page }) => {
+  await chatUser(page, "keys");
+  await script(page, { intent: ORDER, steps: previewSteps() });
+  const box = composer(page);
+  await box.click();
+  await page.keyboard.type("one mysore");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("masala dosa");
+  await expect(box).toHaveValue("one mysore\nmasala dosa");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("user-message").last()).toHaveText("one mysore\nmasala dosa");
+  await expect(box).toHaveValue("");
+  await expect(box).toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Confirm order" })).toBeVisible();
+
+  // Keyboard only: Tab from the top of the page reaches Confirm.
+  await page.getByRole("button", { name: "New chat" }).focus();
+  let reached = false;
+  for (let i = 0; i < 60 && !reached; i++) {
+    await page.keyboard.press("Tab");
+    reached = await page.getByRole("button", { name: "Confirm order" }).evaluate((el) => el === document.activeElement);
+  }
+  expect(reached).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(orderCard(page)).toBeVisible();
+  expect(await orderCount(page)).toBe(1);
+});
+
+// --- failures stay notices, never a broken page -------------------------------------------
+
+test("a dropped connection ends the turn with a notice and frees the input", async ({ page }) => {
+  await chatUser(page, "drop");
+  await page.route("**/api/chat", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: 'data: {"type":"text","delta":"Let me look"}\n\n',
+        })
+      : route.continue(),
+  );
+  await composer(page).fill("dosa");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Let me look")).toBeVisible();
+  await expect(page.getByText(/Connection lost/)).toBeVisible();
+  await expect(composer(page)).toBeEnabled();
+});
+
+test("too many messages is a notice, not a crash", async ({ page }) => {
+  await chatUser(page, "limit");
+  await page.route("**/api/chat", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 429,
+          contentType: "application/json",
+          headers: { "retry-after": "12" },
+          body: JSON.stringify({ error: { code: "rate_limited", message: "Too many messages." } }),
+        })
+      : route.continue(),
+  );
+  await composer(page).fill("dosa");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Too many messages. Try again in 12 seconds.")).toBeVisible();
+  await expect(composer(page)).toBeEnabled();
+  await expect(composer(page)).toHaveAttribute("maxlength", "2000");
+});

@@ -1,0 +1,121 @@
+// The Confirm button's logic: place a shown preview over REST, with the server's second
+// confirmation above ₹2,000 or the budget. The server decides every step; this only
+// follows its answers.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "./api";
+import type { AckReason, Order, PreviewData, PreviewStage } from "./genie-types";
+import { formatRupees } from "./profile";
+import type { ProfileEnvelope } from "./types";
+
+const REASK_THRESHOLD = 2000;
+const STALE_CODES = new Set([
+  "quote_stale",
+  "confirmation_expired",
+  "confirmation_superseded",
+  "confirmation_invalid",
+  "budget_ack_mismatch",
+]);
+
+// The server's messages are written for an agent ("call place_order again ..."), so the
+// card says these in its own words.
+const NOT_ORDERED = "so nothing was ordered.";
+const FAILURES: Record<string, string> = {
+  restaurant_closed: `The restaurant has just closed, ${NOT_ORDERED}`,
+  allergen_conflict: `Something in your cart no longer fits your diet or allergies, ${NOT_ORDERED}`,
+  diet_conflict: `Something in your cart no longer fits your diet or allergies, ${NOT_ORDERED}`,
+  cart_limit_exceeded: `The total is above the order limit, ${NOT_ORDERED}`,
+};
+
+function failureText(e: ApiError): string {
+  if (e.status === 0 || e.status === 429 || e.status >= 500) return e.message;
+  return FAILURES[e.code] ?? `Couldn't place this order, ${NOT_ORDERED} Try again.`;
+}
+
+export type ConfirmStep =
+  | { kind: "confirm" }
+  | { kind: "acknowledge"; total: number; reasons: AckReason[] }
+  | { kind: "stale" }
+  | { kind: "placed" };
+
+/** The limit a total is above, as the server's own re-ask names it: the lower one. */
+export function limitText(reasons: AckReason[], budget: number | null): string {
+  const byBudget =
+    reasons.includes("above_profile_budget") &&
+    (!reasons.includes("above_2000") || budget === null || budget < REASK_THRESHOLD);
+  if (!byBudget) return formatRupees(REASK_THRESHOLD);
+  return budget === null ? "your budget" : `your ${formatRupees(budget)} budget`;
+}
+
+function ackDetails(body: unknown): { total?: number; reasons?: AckReason[] } {
+  const error = (body as { error?: { details?: { total?: unknown; reasons?: unknown } } } | null)?.error;
+  const total = error?.details?.total;
+  const reasons = error?.details?.reasons;
+  return {
+    total: typeof total === "number" ? total : undefined,
+    reasons: Array.isArray(reasons) ? (reasons.filter((r) => typeof r === "string") as AckReason[]) : undefined,
+  };
+}
+
+export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlaced: (order: Order) => void) {
+  const total = preview.order_preview.bill.total;
+  const [step, setStep] = useState<ConfirmStep>(() =>
+    stage === "confirm_again" ? { kind: "acknowledge", total, reasons: preview.acknowledgment_reasons } : { kind: "confirm" },
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [budget, setBudget] = useState<number | null>(null);
+  const inFlight = useRef(false);
+
+  const needsBudget = step.kind === "acknowledge" && step.reasons.includes("above_profile_budget");
+  useEffect(() => {
+    if (!needsBudget) return;
+    let live = true;
+    api<ProfileEnvelope>("/api/v1/profile")
+      .then((r) => live && setBudget(r.profile.budget))
+      .catch(() => undefined); // "your budget" without the amount
+    return () => {
+      live = false;
+    };
+  }, [needsBudget]);
+
+  const place = useCallback(async () => {
+    if (inFlight.current) return; // disabled from the first click until the request settles
+    inFlight.current = true;
+    setBusy(true);
+    setError(null);
+    const body =
+      step.kind === "acknowledge"
+        ? { confirmation_id: preview.confirmation_id, acknowledged_total: step.total }
+        : { confirmation_id: preview.confirmation_id };
+    try {
+      const placed = await api<{ order: Order }>("/api/v1/orders", { method: "POST", body });
+      setStep({ kind: "placed" });
+      onPlaced(placed.order);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      if (e.code === "budget_ack_required") {
+        const details = ackDetails(e.body);
+        setStep({
+          kind: "acknowledge",
+          total: details.total ?? total,
+          reasons: details.reasons ?? preview.acknowledgment_reasons,
+        });
+      } else if (STALE_CODES.has(e.code)) {
+        setStep({ kind: "stale" });
+      } else {
+        setError(failureText(e));
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }, [step, preview, total, onPlaced]);
+
+  const question =
+    step.kind === "acknowledge"
+      ? `This is ${formatRupees(step.total)}, above ${limitText(step.reasons, budget)}. Place the order for ${formatRupees(step.total)}?`
+      : null;
+
+  return { step, busy, error, place, question };
+}

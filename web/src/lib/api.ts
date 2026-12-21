@@ -34,6 +34,16 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorized = handler;
 }
 
+/** For requests made without `api` (the chat stream): the session ended. */
+export function reportUnauthorized(): void {
+  onUnauthorized?.();
+}
+
+/** The user-facing message for a failed response (what `api` throws with). */
+export function failureMessage(status: number, body: unknown, retryAfter: string | null): string {
+  return messageFor(status, errorFields(body).message, retryAfter);
+}
+
 function errorFields(body: unknown): { code?: string; message?: string } {
   if (typeof body !== "object" || body === null || !("error" in body)) return {};
   const error = (body as { error: unknown }).error;
