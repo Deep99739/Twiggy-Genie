@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { PageHeading } from "../components/app-layout";
 import { MemorySettings } from "../components/memory-settings";
 import { ProfileForm } from "../components/profile-form";
+import { SpendLimitSettings } from "../components/spend-limit-settings";
 import { TokenManager } from "../components/token-manager";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
@@ -39,6 +40,17 @@ export function SettingsPage() {
       >
         {profile ? (
           <MemorySettings profile={profile} onSaved={setProfile} />
+        ) : (
+          !error && <p className="text-sm text-muted">Loading…</p>
+        )}
+      </SettingsSection>
+      <SettingsSection
+        id="spend-limit"
+        title="Agent spend limit"
+        about="Genie and connected assistants can't set up an order above this total. Only you can change it, here; an assistant cannot."
+      >
+        {profile ? (
+          <SpendLimitSettings profile={profile} onSaved={setProfile} />
         ) : (
           !error && <p className="text-sm text-muted">Loading…</p>
         )}

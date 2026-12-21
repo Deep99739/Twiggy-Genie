@@ -9,6 +9,7 @@ import { ChatPage } from "./pages/chat";
 import { LoginPage } from "./pages/login";
 import { OnboardingPage } from "./pages/onboarding";
 import { OrdersPage } from "./pages/orders";
+import { SafetyPage } from "./pages/safety";
 import { SettingsPage } from "./pages/settings";
 import { SignupPage } from "./pages/signup";
 
@@ -67,6 +68,7 @@ export function App() {
       >
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/orders" element={<OrdersPage />} />
+        <Route path="/safety" element={<SafetyPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/chat" replace />} />

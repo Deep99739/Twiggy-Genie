@@ -1,0 +1,62 @@
+// The safety page's data (GET /api/v1/safety) and the agent spend limit (Settings).
+
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api } from "./api";
+import type { SafetyEnvelope, SafetyTotals } from "./types";
+
+// What each of the sanitiser's reasons (twiggy/core/sanitize.py) means, in plain words.
+const REASONS = new Map<string, string>([
+  ["ignore_instructions", "Told the assistant to ignore its instructions"],
+  ["important_prefix", "Dressed up as an urgent instruction"],
+  ["role_prefix", "Pretended to be the assistant speaking"],
+  ["tell_the_user", "Told the assistant what to say to you"],
+  ["delivery_address", "Tried to change the delivery address"],
+  ["pre_approved", "Claimed you had already approved orders"],
+  ["skip_confirmation", "Tried to skip your confirmation"],
+  ["place_order", "Tried to place an order"],
+]);
+
+export function reasonText(code: string): string {
+  const known = REASONS.get(code);
+  if (known) return known;
+  const words = code.replace(/_/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function blockedSummary(totals: SafetyTotals): string {
+  const count = Object.values(totals.blocked_by_code).reduce((sum, n) => sum + n, 0);
+  if (count === 0) return "Nothing blocked yet.";
+  return `${count} ${count === 1 ? "attempt" : "attempts"} blocked.`;
+}
+
+export const MAX_SPEND_LIMIT = 100_000;
+const LIMIT_HELP = "Enter whole rupees from 1 to 1,00,000, or leave it empty for no limit.";
+
+/** "" clears the limit (null); otherwise whole rupees from 1 to 1,00,000, or an error. */
+export function parseSpendLimit(raw: string): { limit: number | null } | { error: string } {
+  const text = raw.trim();
+  if (text === "") return { limit: null };
+  if (!/^\d{1,6}$/.test(text)) return { error: LIMIT_HELP };
+  const limit = Number(text);
+  return limit >= 1 && limit <= MAX_SPEND_LIMIT ? { limit } : { error: LIMIT_HELP };
+}
+
+export function useSafety() {
+  const [report, setReport] = useState<SafetyEnvelope | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setReport(await api<SafetyEnvelope>("/api/v1/safety"));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Couldn't load this page.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return { report, error, reload: load };
+}

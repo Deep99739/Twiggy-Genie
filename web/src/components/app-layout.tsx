@@ -1,4 +1,4 @@
-import { LogOut, MessageCircle, ReceiptText, SlidersHorizontal } from "lucide-react";
+import { LogOut, MessageCircle, ReceiptText, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
 import { useAuth } from "../lib/auth";
@@ -7,6 +7,7 @@ import { BrandMark, Wordmark } from "./ui/brand";
 const NAV = [
   { to: "/chat", label: "Chat", icon: MessageCircle },
   { to: "/orders", label: "Orders", icon: ReceiptText },
+  { to: "/safety", label: "Safety", icon: ShieldCheck },
   { to: "/settings", label: "Settings", icon: SlidersHorizontal },
 ] as const;
 
