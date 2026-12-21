@@ -189,3 +189,11 @@ def test_decisions_do_not_share_chip_lists():
     b = decide(Intent(**{**BASE, "has_target": False}), TurnState(**EMPTY))
     assert "mutated" not in b.chips
     assert Decision(action="act").chips is not Decision(action="act").chips
+
+
+def test_my_usual_acts_when_there_are_past_orders():
+    """'Same as last time' points back, but at a past order, not at the cart: act on it."""
+    same = Intent(**{**BASE, "kind": "reorder", "has_target": False, "refers_to_previous": True})
+    assert decide(same, TurnState(**{**EMPTY, "has_past_orders": True})).action == "act"
+    # With no past orders there is nothing to repeat: ask, as before.
+    assert decide(same, TurnState(**EMPTY)).slot == "referent"

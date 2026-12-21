@@ -50,6 +50,7 @@ SPEC_ORDER = [
     "list_orders",
     "get_profile",
     "get_suggestions",
+    "reorder",
 ]
 # (readOnly, destructive, idempotent), from the spec's tool table.
 HINTS = {
@@ -66,6 +67,7 @@ HINTS = {
     "list_orders": (True, False, True),
     "get_profile": (True, False, True),
     "get_suggestions": (True, False, True),
+    "reorder": (False, False, True),
 }
 CORE = {
     "search_restaurants": catalog.search_restaurants,
@@ -79,6 +81,7 @@ CORE = {
     "track_order": orders.track_order,
     "cancel_order": orders.cancel_order,
     "list_orders": orders.list_orders,
+    "reorder": cart.reorder,
 }
 NAIVE_NOW = datetime(2026, 12, 21, 10, 0)  # no tzinfo
 
@@ -130,7 +133,7 @@ async def _placed(run: Run) -> dict[str, Any]:
 
 def test_tool_list():
     names = [t.name for t in TOOLS]
-    assert set(REQUIRED) <= set(names) and "get_suggestions" in names and len(names) == 13
+    assert set(REQUIRED) <= set(names) and "get_suggestions" in names and len(names) == 14
     for t in TOOLS:
         assert t.input.model_json_schema()["type"] == "object"
         assert t.output.model_json_schema()["type"] == "object"
@@ -165,7 +168,7 @@ def test_every_tool_has_a_title_a_description_and_its_own_output_model():
         schema = t.output.model_json_schema()
         assert "anyOf" not in schema and "oneOf" not in schema
         assert schema["required"] == ["ok"]
-    assert len(outputs) == 13
+    assert len(outputs) == 14
 
 
 def test_fixed_description_copy():
@@ -400,6 +403,7 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, we
     await call("list_orders", {"limit": 0})
     await call("get_profile", 42)
     await call("get_suggestions", "nope")
+    await call("reorder", {"order_id": "ord_nope"})
     # An internal error has the same shape.
     await call("track_order", {"order_id": "ord_x"})
     await call("list_orders", {})
@@ -417,8 +421,10 @@ async def test_every_result_fits_its_output_model(run: Run, peanut_dish: str, we
     preview = await call("preview_order", {})
     placed = await call("place_order", {"confirmation_id": preview["confirmation_id"]})
     await call("track_order", {})
+    await call("reorder", {"order_id": placed["order"]["order_id"]})
     await call("cancel_order", {"order_id": placed["order"]["order_id"]})
     await call("list_orders", {})
+    await call("list_orders", {"restaurant": "chaat"})
     await call("get_profile", {})
     await call("get_suggestions", {})
     await call("clear_cart", {})

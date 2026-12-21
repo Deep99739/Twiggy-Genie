@@ -775,3 +775,48 @@ async def test_parts_needs_auth_and_json_from_a_cookie_session(base_url: str):
         assert signed.status_code == 200, signed.text
         form = await http.post("/api/chat/parts", data={"order_id": "ord_x"})
         assert form.status_code == 415
+
+
+# --- memory of past orders -------------------------------------------------------------------
+
+REORDER = {**ORDER, "kind": "reorder", "has_target": False, "refers_to_previous": True}
+
+
+async def _usual(rest: Any, token: str) -> dict[str, Any]:
+    r = await rest(token, "GET", "/api/v1/orders")
+    assert r.status_code == 200, r.text
+    return r.json().get("usual")
+
+
+async def test_my_usual_reorders_and_stops_at_a_preview(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    for _ in range(2):
+        await previewed(chat, token)
+        assert len((await chat(token, "yes")).of("order")) == 1
+    usual = await _usual(rest, token)
+    assert usual["times_ordered"] == 2 and len(await orders(token)) == 2
+
+    t = await chat(
+        token,
+        "my usual from Chaat Hub",
+        mock={
+            "intent": REORDER,
+            "steps": [
+                {"tool_calls": [{"name": "reorder", "args": {"order_id": usual["order_id"]}}]},
+                {"tool_calls": [{"name": "preview_order", "args": {}}]},
+                {"text": "Your usual, ready to confirm."},
+            ],
+        },
+    )
+    assert t.of("clarify") == []  # "the same" with an empty cart acts when there are orders
+    assert t.tool_calls == ["reorder", "preview_order"]
+    assert [e["ok"] for e in t.of("tool_end")] == [True, True]
+    (preview,) = t.of("preview")
+    assert preview["stage"] == "confirm"
+    lines = preview["preview"]["order_preview"]["lines"]
+    assert [(line["dish_id"], line["quantity"]) for line in lines] == [("D0001", 1)]
+    assert t.of("order") == [] and len(await orders(token)) == 2  # nothing until a yes
+
+    placed = await chat(token, "yes")
+    assert len(placed.of("order")) == 1 and len(await orders(token)) == 3

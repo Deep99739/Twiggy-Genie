@@ -82,6 +82,7 @@ def fixture() -> dict[str, Any]:
             "placed_at": "2026-12-20T08:00:00+00:00",
         },
         "usual": {
+            "order_id": "ord_5566",
             "restaurant_id": "R002",
             "restaurant_name": "Dosa Point",
             "lines": [{"dish_id": "D0009", "name": "Masala Dosa", "quantity": 1}],
@@ -318,3 +319,21 @@ def test_hinglish_is_understood_and_answered_in_kind(fixture: dict[str, Any]):
 def test_do_after_a_verb_is_please_not_two(fixture: dict[str, Any]):
     p = " ".join(build_system_prompt(**fixture).split())
     assert '"do" after a verb ("mangwa do", "de do", "kar do") means please, not two' in p
+
+
+def test_the_usual_carries_its_order_id_for_reorder(fixture: dict[str, Any]):
+    state = _state(build_system_prompt(**fixture))
+    assert state["usual"]["order_id"] == "ord_5566"
+
+
+def test_the_usual_rule_goes_through_reorder_and_a_preview(fixture: dict[str, Any]):
+    p = build_system_prompt(**fixture)
+    rule = p[p.index('- "My usual"') :].split("\n- ", 1)[0]
+    for words in (
+        "reorder",
+        "usual.order_id",
+        "last_order.order_id",
+        "preview_order",
+        "list_orders",
+    ):
+        assert words in rule, words

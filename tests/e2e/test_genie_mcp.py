@@ -4,7 +4,9 @@ The live server checks internal tokens against its own wall clock, so these test
 with the real time, not the frozen `clock` fixture (whose instant has long passed).
 """
 
-from collections.abc import Callable
+import json
+import re
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,8 +15,11 @@ from mcp.shared.exceptions import MCPError
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from sqlalchemy import update
 
 from tests.e2e.conftest import EvalUser
+from twiggy.db.models import Profile as ProfileRow
+from twiggy.genie.agent import run_turn
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, connect_twiggy
 from twiggy.genie.models import MockStep, MockToolCall, mock_model
 
@@ -34,6 +39,7 @@ ALL_TOOLS = {
     "list_orders",
     "get_profile",
     "get_suggestions",
+    "reorder",
 }
 
 
@@ -147,3 +153,77 @@ async def test_an_unknown_user_cannot_connect():
     with pytest.raises(MCPError):  # the server's 401, as the MCP client reports it
         async with connect_twiggy("usr_" + "0" * 24, wall_clock) as tw:
             await tw.call("view_cart")
+
+
+# --- the usual, as the model sees it ---------------------------------------------------------
+
+REORDER_INTENT = {
+    "kind": "reorder",
+    "has_target": False,
+    "has_constraints": False,
+    "refers_to_previous": True,
+}
+
+
+async def _order_dosa_twice(user_id: str) -> str:
+    async with connect_twiggy(user_id, wall_clock) as tw:
+        order_id = ""
+        for _ in range(2):
+            assert (await tw.call("add_to_cart", dish_id="D0001"))["ok"]
+            preview = await tw.call("preview_order")
+            placed = await tw.call("place_order", confirmation_id=preview["confirmation_id"])
+            assert placed["ok"], placed
+            order_id = placed["order"]["order_id"]
+        return order_id
+
+
+async def _usual_in_prompt(user_id: str, sessionmaker: Any) -> Any:
+    """Play one turn in this process with a model that records its instructions; the
+    `usual` from the prompt's state block."""
+    seen: list[str | None] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        seen.append(info.instructions)
+        yield "ok"
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    intent = mock_model(
+        [MockStep(tool_calls=[MockToolCall(name="final_result", args=REORDER_INTENT)])]
+    )
+    events = [
+        event
+        async for event in run_turn(
+            user_id=user_id,
+            message="my usual",
+            now=wall_clock,
+            model=FunctionModel(respond, stream_function=stream),
+            intent_model=intent,
+            sessionmaker=sessionmaker,
+        )
+    ]
+    assert not [e for e in events if e["type"] == "error"], events
+    assert seen and seen[0] is not None
+    match = re.search(r"<state>\n(.*)\n</state>", seen[0], re.S)
+    assert match, seen[0]
+    return json.loads(match.group(1))["usual"]
+
+
+async def test_the_prompt_carries_the_usual_and_drops_it_with_memory_off(
+    eval_user: EvalUser, allow_mock_models: None, sessionmaker: Any
+):
+    latest = await _order_dosa_twice(eval_user.user_id)
+    usual = await _usual_in_prompt(eval_user.user_id, sessionmaker)
+    assert usual["order_id"] == latest and usual["times_ordered"] == 2
+    assert usual["lines"] == [{"dish_id": "D0001", "name": "Mysore Masala Dosa", "quantity": 1}]
+
+    async with sessionmaker() as s:
+        await s.execute(
+            update(ProfileRow)
+            .where(ProfileRow.user_id == eval_user.user_id)
+            .values(memory_enabled=False)
+        )
+        await s.commit()
+    assert await _usual_in_prompt(eval_user.user_id, sessionmaker) is None

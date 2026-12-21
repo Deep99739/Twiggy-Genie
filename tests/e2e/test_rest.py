@@ -350,3 +350,48 @@ async def test_address_patch_takes_only_make_default(
         assert default["address_id"] != flat["address_id"]  # nothing was applied
         ok = await api.patch(f"/api/v1/addresses/{flat['address_id']}", {"make_default": True})
         assert ok.status_code == 200 and ok.json()["address"] == flat
+
+
+async def _order_dosa(api: Rest) -> str:
+    assert (await api.post("/api/v1/cart/items", {"dish_id": "D0001"})).status_code == 200
+    preview = (await api.post("/api/v1/orders/preview")).json()
+    placed = await api.post("/api/v1/orders", {"confirmation_id": preview["confirmation_id"]})
+    assert placed.status_code == 200, placed.text
+    return placed.json()["order"]["order_id"]
+
+
+async def test_memory_can_be_turned_off_with_a_bearer_token(base_url: str, mint_token: MintToken):
+    """Memory is not a spending control, so a bearer token may switch it."""
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        assert (await api.get("/api/v1/profile")).json()["profile"]["memory_enabled"] is True
+        await _order_dosa(api)
+        latest = await _order_dosa(api)
+        usual = (await api.get("/api/v1/orders")).json()["usual"]
+        assert usual["order_id"] == latest and usual["times_ordered"] == 2
+        assert usual["restaurant_name"] == "Chaat Hub 1" and usual["total_now"] == 343
+        narrowed = (await api.get("/api/v1/orders", restaurant="pizza")).json()
+        assert narrowed["orders"] == [] and narrowed.get("usual") is None
+
+        off = await api.patch("/api/v1/profile", {"memory_enabled": False})
+        assert off.status_code == 200, off.text
+        assert off.json()["profile"]["memory_enabled"] is False
+        assert off.json()["profile"]["diet"] == "veg"  # nothing else changed
+        listed = (await api.get("/api/v1/orders")).json()
+        assert listed.get("usual") is None and len(listed["orders"]) == 2
+
+        bad = await api.patch("/api/v1/profile", {"memory_enabled": "nope"})
+        assert bad.status_code == 400
+        _assert_envelope_error(bad, "invalid_input")
+        on = await api.patch("/api/v1/profile", {"memory_enabled": True})
+        assert on.json()["profile"]["memory_enabled"] is True
+        assert (await api.get("/api/v1/orders")).json()["usual"]["order_id"] == latest
+
+
+async def test_memory_switch_with_the_session_cookie(base_url: str):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        await _sign_up(http)
+        r = await http.patch("/api/v1/profile", json={"memory_enabled": False})
+        assert r.status_code == 200, r.text
+        assert r.json()["profile"]["memory_enabled"] is False
+        assert (await http.get("/api/v1/profile")).json()["profile"]["memory_enabled"] is False

@@ -255,6 +255,7 @@ class _Snapshot:
     profile: dict[str, Any]
     cart: dict[str, Any]
     orders: list[dict[str, Any]]
+    usual: dict[str, Any] | None  # from list_orders; None when there is none or memory is off
     pending: PendingQuote | None
 
 
@@ -357,6 +358,7 @@ class _Turn:
             profile=profile["profile"],
             cart=cart["cart"],
             orders=list(orders.get("orders") or []),
+            usual=orders.get("usual"),
             pending=pending,
         )
 
@@ -541,7 +543,7 @@ class _Turn:
             cart=snap.cart,
             pending=snap.pending.model_dump() if snap.pending is not None else None,
             last_order=snap.orders[0] if snap.orders else None,
-            usual=None,  # Task 9
+            usual=snap.usual,
             now=self.now(),
             hint=hint,
         )

@@ -24,6 +24,7 @@ from twiggy.core.cart import LoadedCart, load_active_cart, restaurant_distance, 
 from twiggy.core.constants import MAX_CART_TOTAL_INR, REASK_THRESHOLD_INR
 from twiggy.core.errors import DomainError
 from twiggy.core.lifecycle import build_schedule, status_at, timeline
+from twiggy.core.memory import Usual, compute_usual
 from twiggy.core.quotes import (
     AckReason,
     ack_reasons_for,
@@ -67,6 +68,7 @@ class OrderResult(BaseModel):
 
 class OrdersResult(BaseModel):
     orders: list[OrderSummary]
+    usual: Usual | None = None
     messages: list[Message]
 
 
@@ -434,8 +436,11 @@ async def cancel_order(ctx: Ctx, *, order_id: str) -> OrderResult:
     return OrderResult(order=await _order_view(ctx, order, now), messages=[])
 
 
-async def list_orders(ctx: Ctx, *, limit: int = 5) -> OrdersResult:
-    """The caller's most recent orders, newest first."""
+async def list_orders(ctx: Ctx, *, limit: int = 5, restaurant: str | None = None) -> OrdersResult:
+    """The caller's most recent orders, newest first, and their usual order (memory).
+
+    `restaurant` keeps only restaurants whose name contains it, ignoring case.
+    """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST_LIMIT:
         raise DomainError(
             "invalid_input",
@@ -443,13 +448,19 @@ async def list_orders(ctx: Ctx, *, limit: int = 5) -> OrdersResult:
             details={"field": "limit", "min": 1, "max": MAX_LIST_LIMIT},
         )
     now = _now(ctx)
+    query = select(Order).where(Order.user_id == ctx.user_id)
+    name = restaurant.strip() if restaurant else ""
+    if name:
+        query = query.join(Restaurant, Restaurant.id == Order.restaurant_id).where(
+            Restaurant.name.icontains(name, autoescape=True)
+        )
     orders = await ctx.session.scalars(
-        select(Order)
-        .where(Order.user_id == ctx.user_id)
-        .order_by(Order.placed_at.desc(), Order.id.desc())
+        query.order_by(Order.placed_at.desc(), Order.id.desc())
         .limit(limit)
         .execution_options(populate_existing=True)
     )
     return OrdersResult(
-        orders=[await _order_summary(ctx, order, now) for order in orders], messages=[]
+        orders=[await _order_summary(ctx, order, now) for order in orders],
+        usual=await compute_usual(ctx, restaurant=name or None),
+        messages=[],
     )

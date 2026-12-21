@@ -3,6 +3,8 @@
 The model never decides whether to ask. The rules, in order:
 
 1. Genie asked last turn: act. It never asks twice in a row.
+   A repeat of a past order ("my usual", "same as last time") with past orders: act. It
+   points back at an order, not at the cart.
 2. The message edits the cart or points back at something ("make it two"), the cart is
    empty and nothing was offered last turn: ask what it refers to.
 3. An order with no target and no constraints ("something nice"): ask what they want.
@@ -59,6 +61,8 @@ def _how_many(quantity: int | None) -> str:
 
 def decide(intent: Intent, state: TurnState) -> Decision:
     if state.asked_last_turn:
+        return Decision(action="act")
+    if intent.kind == "reorder" and state.has_past_orders:
         return Decision(action="act")
     if (
         (intent.kind == "edit_cart" or intent.refers_to_previous)

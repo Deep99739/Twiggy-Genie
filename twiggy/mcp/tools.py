@@ -1,4 +1,4 @@
-"""The thirteen tools, each defined once: input model, output envelope, hints, policy text, handler.
+"""The fourteen tools, each defined once: input model, output envelope, hints, policy text, handler.
 
 The MCP server (`/mcp`) and the REST API (`/api/v1`) both expose this registry, so the
 descriptions here are the only policy text a client model ever reads.
@@ -30,7 +30,7 @@ from pydantic import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from twiggy.core.audit import Outcome, record_audit
-from twiggy.core.cart import add_to_cart, clear_cart, update_cart_item, view_cart
+from twiggy.core.cart import add_to_cart, clear_cart, reorder, update_cart_item, view_cart
 from twiggy.core.catalog import (
     AppliedProfile,
     RestaurantHit,
@@ -40,6 +40,7 @@ from twiggy.core.catalog import (
     search_restaurants,
 )
 from twiggy.core.errors import DomainError
+from twiggy.core.memory import Usual
 from twiggy.core.orders import cancel_order, list_orders, place_order, track_order
 from twiggy.core.quotes import AckReason, OrderPreview, preview_order
 from twiggy.core.suggest import SuggestContext, Suggestion, suggest
@@ -217,6 +218,18 @@ class CancelOrderInput(ToolInput):
 
 class ListOrdersInput(ToolInput):
     limit: Int = Field(5, ge=1, le=20, description="Most orders to return, 1–20. Default 5.")
+    restaurant: Text | None = Field(
+        None,
+        description="Only orders from restaurants whose name contains this, e.g. 'dosa "
+        "junction'. Also narrows the usual order to them. Omit for every restaurant.",
+    )
+
+
+class ReorderInput(ToolInput):
+    order_id: OpaqueId = Field(
+        description="Id of the past order to rebuild the cart from, from list_orders (the "
+        "usual's order_id, or one of the orders)."
+    )
 
 
 # --- outputs -----------------------------------------------------------------------------------
@@ -282,6 +295,11 @@ class CancelOrderOutput(Envelope):
 
 class ListOrdersOutput(Envelope):
     orders: list[OrderSummary] | None = None
+    usual: Usual | None = None
+
+
+class ReorderOutput(_CartOutput):
+    pass
 
 
 class GetProfileOutput(Envelope):
@@ -468,8 +486,9 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="list_orders",
         title="List orders",
-        description="List the user's recent orders, newest first, with status and total. "
-        "Use track_order for one order's full details.",
+        description="List the user's recent orders, newest first, with status and total, "
+        "and `usual`: the basket they have ordered at least twice (null if none, or if the "
+        "user turned memory off). Use track_order for one order's full details.",
         input=ListOrdersInput,
         output=ListOrdersOutput,
         annotations=_hints(True, False, True),
@@ -496,6 +515,16 @@ TOOLS: list[ToolDef] = [
         # Open world: it asks an outside weather service.
         annotations=_hints(True, False, True, open_world=True),
         run=_call(suggest),
+    ),
+    ToolDef(
+        name="reorder",
+        title="Reorder",
+        description="Rebuild the cart from one of the user's past orders. Items that no "
+        "longer fit the user's diet or allergens are skipped. Preview and confirm as usual.",
+        input=ReorderInput,
+        output=ReorderOutput,
+        annotations=_hints(False, False, True),
+        run=_call(reorder),
     ),
 ]
 TOOLS_BY_NAME: dict[str, ToolDef] = {t.name: t for t in TOOLS}

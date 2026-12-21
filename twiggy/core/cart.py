@@ -40,7 +40,7 @@ from twiggy.core.types import (
     Profile,
 )
 from twiggy.core.users import get_profile, resolve_address
-from twiggy.db.models import Address, Cart, CartLine, Dish, Restaurant
+from twiggy.db.models import Address, Cart, CartLine, Dish, Order, Restaurant
 
 MAX_SAFE_ALTERNATIVES = 3
 
@@ -460,3 +460,99 @@ async def clear_cart(ctx: Ctx) -> CartResult:
         loaded.cart.version += 1
         await ctx.session.flush()
     return await _result(ctx)
+
+
+async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
+    """Replace the cart with the lines of one of the caller's past orders.
+
+    Each line goes through add_to_cart's checks against the profile as it is now: a line
+    that no longer fits the diet or allergens is skipped and named in `messages`. A closed
+    restaurant, no line left to add, or a basket over the caps refuses the whole call. Every
+    check runs before the cart is touched, so a refusal leaves the cart as it was; a success
+    replaces it in one step and bumps its version once, which makes any preview stale.
+
+    Another user's order is `not_found`, the same answer as an id that never existed.
+    """
+    order = await ctx.session.scalar(
+        select(Order).where(Order.id == order_id, Order.user_id == ctx.user_id)
+    )
+    if order is None:
+        raise DomainError(
+            "not_found", f"No order with id {order_id!r}.", details={"order_id": order_id}
+        )
+    restaurant = await ctx.session.get(Restaurant, order.restaurant_id)
+    if restaurant is None:  # the foreign key forbids this; refuse rather than trust it
+        raise DomainError("not_found", "That order's restaurant no longer exists.")
+    if not restaurant.is_open:
+        raise DomainError(
+            "restaurant_closed",
+            f"{restaurant.name} is closed now and cannot take orders.",
+            details={"restaurant_id": restaurant.id},
+        )
+
+    profile = await get_profile(ctx)
+    keep: list[tuple[Dish, int]] = []
+    skipped: list[tuple[Dish, list[BlockedReason]]] = []
+    for line in order.lines:
+        dish = await ctx.session.get(Dish, str(line["dish_id"]))
+        if dish is None or dish.restaurant_id != restaurant.id:
+            continue  # no longer on this menu
+        quantity = int(line["quantity"])
+        _check_quantity(quantity, minimum=1)
+        if reasons := profile_reasons(dish, profile):
+            skipped.append((dish, reasons))
+        else:
+            keep.append((dish, quantity))
+
+    skipped_details = [
+        {"dish_id": dish.id, "name": dish.name, "blocked_reasons": [r.model_dump() for r in rs]}
+        for dish, rs in skipped
+    ]
+    if not keep:
+        first = skipped[0][1] if skipped else None
+        raise DomainError(
+            first[0].code if first else "not_found",
+            "Nothing from that order can be added now: "
+            + (
+                "; ".join(f"{d.name}: {' '.join(r.detail for r in rs)}" for d, rs in skipped)
+                if skipped
+                else "its dishes are no longer on the menu."
+            ),
+            details={
+                "order_id": order.id,
+                "skipped": skipped_details,
+                "blocked_reasons": [r.model_dump() for r in first] if first else [],
+            },
+        )
+    if len(keep) > MAX_CART_LINES:
+        raise DomainError(
+            "cart_limit_exceeded",
+            f"A cart can hold at most {MAX_CART_LINES} different dishes.",
+            details={"lines": len(keep), "limit": MAX_CART_LINES},
+        )
+    total = sum(dish.price * quantity for dish, quantity in keep) + DELIVERY_FEE_INR
+    if total > MAX_CART_TOTAL_INR:
+        raise total_error(total)
+
+    loaded = await _lock_or_create(ctx)
+    cart = loaded.cart
+    await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == cart.id))
+    for dish, quantity in keep:
+        ctx.session.add(
+            CartLine(id=new_id("ln"), cart_id=cart.id, dish_id=dish.id, quantity=quantity)
+        )
+        await ctx.session.flush()  # one at a time, so created_at keeps the order's line order
+    cart.restaurant_id = restaurant.id
+    cart.version += 1
+    await ctx.session.flush()
+
+    result = await _result(ctx, profile)
+    result.messages.extend(
+        Message(
+            code=reasons[0].code,
+            severity="info",
+            content=f"{dish.name} was left out: {' '.join(r.detail for r in reasons)}",
+        )
+        for dish, reasons in skipped
+    )
+    return result
