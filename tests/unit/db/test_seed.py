@@ -31,7 +31,9 @@ async def test_seed(db: AsyncSession):
 
 async def test_unflagged_descriptions_are_untouched(db: AsyncSession):
     await seed_catalog(db)
-    rows = (await db.scalars(select(Restaurant).where(Restaurant.id.like("R%")))).all()
+    rows = (
+        await db.scalars(select(Restaurant).where(Restaurant.id.regexp_match(r"^R\d{3}$")))
+    ).all()
     for r in rows:
         if r.id in FLAGGED:
             continue

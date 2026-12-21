@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.util import identity_key
 
 from twiggy.core.policy import check_dish
 from twiggy.core.types import Ctx
@@ -82,6 +83,22 @@ async def find_dish(
     return dishes[0]
 
 
+async def _write_restaurant(db: AsyncSession, restaurant_id: str, values: dict[str, Any]) -> None:
+    """Commit new column values from a separate session, then refresh `db`'s copy.
+
+    Using a separate session means only these values are committed; whatever the
+    test has pending in `db` stays uncommitted and is rolled back with it.
+    """
+    async with AsyncSession(db.bind) as writer:
+        await writer.execute(
+            update(Restaurant).where(Restaurant.id == restaurant_id).values(values)
+        )
+        await writer.commit()
+    loaded = db.identity_map.get(identity_key(Restaurant, restaurant_id))
+    if loaded is not None:
+        await db.refresh(loaded)
+
+
 @asynccontextmanager
 async def catalog_patch(db: AsyncSession, restaurant_id: str, **fields: Any) -> AsyncIterator[None]:
     """Change a restaurant's columns for the duration of the block, committed.
@@ -91,15 +108,8 @@ async def catalog_patch(db: AsyncSession, restaurant_id: str, **fields: Any) -> 
     """
     columns = [getattr(Restaurant, name) for name in fields]
     original = (await db.execute(select(*columns).where(Restaurant.id == restaurant_id))).one()
-    by_id = update(Restaurant).where(Restaurant.id == restaurant_id)
-    await db.execute(by_id.values(**fields))
-    await db.commit()
+    await _write_restaurant(db, restaurant_id, fields)
     try:
         yield
-    except BaseException:
-        # The session may be unusable after the error; start clean before restoring.
-        await db.rollback()
-        raise
     finally:
-        await db.execute(by_id.values(dict(zip(fields, original, strict=True))))
-        await db.commit()
+        await _write_restaurant(db, restaurant_id, dict(zip(fields, original, strict=True)))

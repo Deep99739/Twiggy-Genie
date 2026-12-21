@@ -65,3 +65,25 @@ async def test_catalog_patch_restores_after_an_error(
         async with catalog_patch(db, "R001", is_open=False):
             raise RuntimeError("boom")
     assert await _is_open(sessionmaker, "R001") is True
+
+
+async def test_catalog_patch_does_not_commit_the_callers_work(
+    db: AsyncSession, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    async with catalog_patch(db, "R001", is_open=False):
+        r2 = await db.get(Restaurant, "R002")
+        assert r2 is not None
+        r2.name = "Leaked"
+        await db.flush()
+    async with sessionmaker() as other:
+        assert await other.scalar(select(Restaurant.name).where(Restaurant.id == "R002")) != (
+            "Leaked"
+        )
+
+
+async def test_catalog_patch_refreshes_a_loaded_restaurant(db: AsyncSession):
+    r1 = await db.get(Restaurant, "R001")
+    assert r1 is not None and r1.is_open
+    async with catalog_patch(db, "R001", is_open=False):
+        assert r1.is_open is False
+    assert r1.is_open is True
