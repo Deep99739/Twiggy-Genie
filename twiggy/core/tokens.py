@@ -4,9 +4,9 @@ API tokens are random; only their SHA-256 hash is stored. Internal tokens are no
 `twi_<user_id>.<expiry_unix>.<hmac>`, signed with INTERNAL_TOKEN_SECRET. Verification
 never raises on bad input; anything it cannot accept returns None.
 
-A personal token issued through OAuth (see `twiggy.core.oauth`) is bound to one resource,
-its audience: it verifies only when the caller names that resource. Every other token
-ignores `resource`, so existing callers that name none refuse OAuth tokens by default.
+A personal token issued through OAuth (see `twiggy.core.oauth`) carries its audience on
+its own row (`api_tokens.audience`): it verifies only when the caller names that resource.
+Every other token ignores `resource`, so callers that name none refuse OAuth tokens.
 """
 
 import hashlib
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.config import get_settings
 from twiggy.core.constants import EVAL_TOKEN_TTL_DAYS
-from twiggy.db.models import ApiToken, OAuthToken, User
+from twiggy.db.models import ApiToken, User
 
 API_TOKEN_PREFIX = "twg_"
 LAST_USED_RESOLUTION = timedelta(seconds=60)
@@ -49,10 +49,12 @@ async def mint_api_token(
     now: datetime,
     *,
     ttl: timedelta | None = None,
+    audience: str | None = None,
 ) -> str:
     """Create a stored API token and return it. Eval tokens expire after
     EVAL_TOKEN_TTL_DAYS, always (a `ttl` for one is a mistake and raises ValueError);
-    personal ones after `ttl`, or never without one."""
+    personal ones after `ttl`, or never without one. `audience`, if given, is the only
+    resource the token will verify for."""
     if kind == "eval":
         if ttl is not None:
             raise ValueError("eval tokens always last EVAL_TOKEN_TTL_DAYS; do not pass a ttl")
@@ -68,6 +70,7 @@ async def mint_api_token(
             label=label,
             expires_at=expires_at,
             created_at=now,
+            audience=audience,
         )
     )
     await session.flush()
@@ -101,19 +104,10 @@ async def _verify_api_token(
     session: AsyncSession, token: str, now: datetime, resource: str | None
 ) -> str | None:
     token_hash = hash_token(token)
-    found = (
-        await session.execute(
-            select(ApiToken, OAuthToken.resource)
-            .outerjoin(OAuthToken, OAuthToken.api_token_id == ApiToken.id)
-            .where(ApiToken.token_hash == token_hash)
-        )
-    ).first()
-    if found is None:
+    row = await session.scalar(select(ApiToken).where(ApiToken.token_hash == token_hash))
+    if row is None or not hmac.compare_digest(row.token_hash, token_hash):
         return None
-    row, audience = found
-    if not hmac.compare_digest(row.token_hash, token_hash):
-        return None
-    if audience is not None and audience != resource:
+    if row.audience is not None and row.audience != resource:
         return None
     if row.revoked_at is not None:
         return None

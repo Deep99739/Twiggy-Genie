@@ -10,7 +10,7 @@ import base64
 import hashlib
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,14 +18,15 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-from sqlalchemy import select, update
+import pytest
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import McpFactory, MintToken, call, local_only, sign_up
+from tests.e2e.conftest import McpFactory, MintToken, call, local_only, run_server, sign_up
 from twiggy.core.oauth import (
     CONSENT_COOKIE,
     REGISTER_RATE_PER_MINUTE,
-    TOKEN_RATE_PER_MINUTE_PER_CLIENT,
+    TOKEN_FAILURES_PER_MINUTE,
     TOKEN_RATE_PER_MINUTE_PER_IP,
 )
 from twiggy.core.tokens import hash_token
@@ -155,7 +156,16 @@ async def _code(http: httpx.AsyncClient, base_url: str, flow: Flow) -> str:
     return await _code_from(http, await _consent_request(http, base_url, flow), flow)
 
 
-async def _exchange(base_url: str, flow: Flow, code: str, **override: str | None) -> httpx.Response:
+async def _exchange(
+    base_url: str,
+    flow: Flow,
+    code: str,
+    *,
+    from_ip: str | None = None,
+    **override: str | None,
+) -> httpx.Response:
+    """POST the token request; `from_ip` sends it as if from that address (only a server
+    that trusts one proxy hop believes it)."""
     meta = await _metadata(base_url)
     form: dict[str, str | None] = {
         "grant_type": "authorization_code",
@@ -167,8 +177,9 @@ async def _exchange(base_url: str, flow: Flow, code: str, **override: str | None
         **override,
     }
     body = urlencode({k: v for k, v in form.items() if v is not None})
+    headers = {**FORM, **({"x-forwarded-for": from_ip} if from_ip else {})}
     async with httpx.AsyncClient(timeout=30) as http:
-        return await http.post(meta["token_endpoint"], content=body, headers=FORM)
+        return await http.post(meta["token_endpoint"], content=body, headers=headers)
 
 
 async def _mcp_status(base_url: str, token: str) -> int:
@@ -366,23 +377,78 @@ async def test_reusing_a_code_revokes_the_token_it_issued(base_url: str):
 
 
 @local_only
-async def test_token_endpoint_is_rate_limited_per_client_and_per_ip(base_url: str):
+async def test_token_endpoint_limits_failures_per_client_and_ip_and_all_requests_per_ip(
+    base_url: str,
+):
     await _fresh_minute()
     flow = await _new_flow(base_url)
     statuses = [
         (await _exchange(base_url, flow, "not-a-code")).status_code
-        for _ in range(TOKEN_RATE_PER_MINUTE_PER_CLIENT + 1)
+        for _ in range(TOKEN_FAILURES_PER_MINUTE + 1)
     ]
-    assert statuses == [400] * TOKEN_RATE_PER_MINUTE_PER_CLIENT + [429]
+    assert statuses == [400] * TOKEN_FAILURES_PER_MINUTE + [429]
     meta = await _metadata(base_url)
     form = {"grant_type": "authorization_code", "client_id": "cli_nobody", "code": "x"}
     async with httpx.AsyncClient(timeout=30) as http:
-        left = TOKEN_RATE_PER_MINUTE_PER_IP - TOKEN_RATE_PER_MINUTE_PER_CLIENT - 1
+        left = TOKEN_RATE_PER_MINUTE_PER_IP - TOKEN_FAILURES_PER_MINUTE - 1
         for _ in range(left):
             assert (await http.post(meta["token_endpoint"], data=form)).status_code == 401
         r = await http.post(meta["token_endpoint"], data=form)
     _assert_error(r, 429, "rate_limited")
     assert int(r.headers["retry-after"]) >= 1
+
+
+@pytest.fixture(scope="module")
+def proxied_server(
+    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """The app behind one trusted proxy hop, so X-Forwarded-For sets the client's IP."""
+    with run_server(tmp_path_factory, TRUSTED_PROXY_HOPS="1") as url:
+        yield url
+
+
+@local_only
+async def test_bad_requests_cannot_block_a_clients_real_exchange(proxied_server: str):
+    await _fresh_minute()
+    base_url = proxied_server
+    flow = await _new_flow(base_url)
+    async with _browser(base_url) as http:
+        code = await _code(http, base_url, flow)
+    # Someone floods the public client_id with junk from their own address...
+    for _ in range(TOKEN_FAILURES_PER_MINUTE + 5):
+        await _exchange(base_url, flow, "junk", from_ip="203.0.113.9")
+    blocked = await _exchange(base_url, flow, code, from_ip="203.0.113.9")
+    _assert_error(blocked, 429, "rate_limited")
+    # ...and the real client, elsewhere, still gets its token. The 429 did not spend the code.
+    r = await _exchange(base_url, flow, code, from_ip="198.51.100.7")
+    assert r.status_code == 200, r.text
+
+
+@local_only
+async def test_good_exchanges_do_not_count_as_failures(base_url: str):
+    await _fresh_minute()
+    flow = await _new_flow(base_url)
+    async with _browser(base_url) as http:
+        for _ in range(TOKEN_FAILURES_PER_MINUTE + 2):
+            r = await _exchange(base_url, flow, await _code(http, base_url, flow))
+            assert r.status_code == 200, r.text
+
+
+@local_only
+async def test_a_connector_token_stays_off_rest_without_its_binding_row(
+    base_url: str, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    flow = await _new_flow(base_url)
+    async with _browser(base_url) as http:
+        token = (await _exchange(base_url, flow, await _code(http, base_url, flow))).json()[
+            "access_token"
+        ]
+        async with sessionmaker() as s:
+            await s.execute(delete(OAuthToken))
+            await s.commit()
+        r = await http.get("/api/v1/profile", headers={"authorization": f"Bearer {token}"})
+    assert r.status_code == 401
+    assert await _mcp_status(base_url, token) == 200
 
 
 async def _fresh_minute() -> None:

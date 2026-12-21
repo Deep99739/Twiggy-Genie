@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support import Clock
@@ -305,3 +305,48 @@ async def test_registration_refuses_bad_redirects(db: AsyncSession, clock: Clock
     for uris in ([], ["https://evil.example/cb"], [CLAUDE_CALLBACK] * 6):
         with pytest.raises(OAuthError):
             await oauth.register_client(db, name="c", redirect_uris=uris, now=clock.now())
+
+
+async def test_the_audience_lives_on_the_token_itself(db: AsyncSession, clock: Clock):
+    user = await create_eval_user(db, {}, clock.now())
+    client = await _client(db, clock)
+    token = await _connect(db, clock, client, user.user_id)
+    row = (await db.scalars(select(ApiToken).where(ApiToken.audience.is_not(None)))).one()
+    assert row.audience == RESOURCE
+    # Losing the binding row, however it happens, never widens what the token can do.
+    await db.execute(delete(OAuthToken))
+    await db.flush()
+    assert await verify_bearer(db, token, clock.now()) is None
+    assert await verify_bearer(db, token, clock.now(), resource="https://x.example/mcp") is None
+    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
+
+
+async def test_deleting_clients_never_removes_a_live_binding(db: AsyncSession, clock: Clock):
+    """The race: a client chosen for pruning gets a token before the delete runs."""
+    user = await create_eval_user(db, {}, clock.now())
+    client = await _client(db, clock)
+    other = await _client(db, clock)
+    token = await _connect(db, clock, client, user.user_id)
+    await oauth._delete_clients(db, [client.id, other.id], clock.now())  # pyright: ignore[reportPrivateUsage]
+    ids = set(await db.scalars(select(OAuthClient.id)))
+    assert ids == {client.id}  # skipped, not failed: the other one still went
+    assert (await db.scalars(select(OAuthToken))).one().client_id == client.id
+    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
+
+
+async def test_a_client_mid_sign_in_is_never_evicted_or_pruned(db: AsyncSession, clock: Clock):
+    user = await create_eval_user(db, {}, clock.now())
+    client = await _client(db, clock, max_clients=1)
+    clock.advance(24 * 60 * 60)
+    # A consent is pending: the client stays, through eviction and the day-old prune alike.
+    started = await _start(db, clock, client)
+    with pytest.raises(OAuthError):
+        await _client(db, clock, max_clients=1)
+    # Approved: now a code is waiting to be exchanged.
+    assert await oauth.approve(db, started.handle, started.browser, user.user_id, clock.now())
+    with pytest.raises(OAuthError):
+        await _client(db, clock, max_clients=1)
+    assert set(await db.scalars(select(OAuthClient.id))) == {client.id}
+    clock.advance(60)  # the code has expired, unused
+    newcomer = await _client(db, clock, max_clients=1)
+    assert set(await db.scalars(select(OAuthClient.id))) == {newcomer.id}

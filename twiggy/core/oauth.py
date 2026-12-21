@@ -37,14 +37,22 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.config import get_settings
 from twiggy.core.accounts import MAX_TOKEN_LABEL_CHARS
-from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
+from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds, window_start
 from twiggy.core.tokens import hash_token, mint_api_token, new_id
-from twiggy.db.models import ApiToken, OAuthClient, OAuthCode, OAuthRequest, OAuthToken
+from twiggy.db.models import (
+    ApiToken,
+    OAuthClient,
+    OAuthCode,
+    OAuthRequest,
+    OAuthToken,
+    RateLimit,
+)
 
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -76,8 +84,10 @@ DEFAULT_CLIENT_NAME = "MCP client"
 REGISTER_RATE_PER_MINUTE = 60
 REGISTER_DAILY_PER_IP = 200
 AUTHORIZE_RATE_PER_MINUTE = 30  # per IP; each accepted request stores a row
-TOKEN_RATE_PER_MINUTE_PER_IP = 300  # shared egress again; the per-client limit is the tight one
-TOKEN_RATE_PER_MINUTE_PER_CLIENT = 20
+TOKEN_RATE_PER_MINUTE_PER_IP = 300  # every token request; generous for shared egress
+# Failed exchanges per (client_id, IP). Only failures count, and only from the sender's own
+# address, so nobody can hold a real client at 429 with junk sent under its public id.
+TOKEN_FAILURES_PER_MINUTE = 20
 
 # Binds a pending consent to the browser that started it. Path-scoped to the consent API.
 CONSENT_COOKIE = "twiggy_oauth_consent"
@@ -225,47 +235,72 @@ def _redirect_uris(uris: object) -> list[str]:
     return list(dict.fromkeys(checked))
 
 
-def _has_live_token(now: datetime) -> ColumnElement[bool]:
-    """Whether the client (OAuthClient in the enclosing query) holds a token still usable."""
-    return exists().where(
-        OAuthToken.client_id == OAuthClient.id,
-        ApiToken.id == OAuthToken.api_token_id,
+def _live(now: datetime) -> ColumnElement[bool]:
+    """Whether the ApiToken in the enclosing query is still usable."""
+    return and_(
         ApiToken.revoked_at.is_(None),
         or_(ApiToken.expires_at.is_(None), ApiToken.expires_at > now),
     )
 
 
-async def _delete_clients(session: AsyncSession, ids: list[str]) -> None:
-    """Delete clients without a live token, and first their dead tokens' bindings: a
-    revoked or expired token is refused whatever its audience, and they would hold the
-    client in place (no cascade, on purpose)."""
-    if not ids:
-        return
-    await session.execute(delete(OAuthToken).where(OAuthToken.client_id.in_(ids)))
-    await session.execute(delete(OAuthClient).where(OAuthClient.id.in_(ids)))
+def _removable(now: datetime) -> ColumnElement[bool]:
+    """Whether the OAuthClient in the enclosing query may go: no live token, no consent
+    waiting, and no unexpired code (so no sign-in in progress is cut off)."""
+    return and_(
+        ~exists().where(
+            OAuthToken.client_id == OAuthClient.id,
+            ApiToken.id == OAuthToken.api_token_id,
+            _live(now),
+        ),
+        ~exists().where(OAuthRequest.client_id == OAuthClient.id, OAuthRequest.expires_at > now),
+        ~exists().where(OAuthCode.client_id == OAuthClient.id, OAuthCode.expires_at > now),
+    )
+
+
+async def _delete_clients(session: AsyncSession, ids: list[str], now: datetime) -> None:
+    """Delete these clients, each with only its dead tokens' bindings (a revoked or expired
+    token is refused whatever happens to its binding).
+
+    The clients were chosen by an earlier query; if one got a live token since, its
+    binding stays, the foreign key (no cascade, on purpose) refuses the client's delete,
+    and that client is skipped.
+    """
+    dead_tokens = select(ApiToken.id).where(~_live(now))
+    for client_id in ids:
+        try:
+            async with session.begin_nested():
+                await session.execute(
+                    delete(OAuthToken).where(
+                        OAuthToken.client_id == client_id,
+                        OAuthToken.api_token_id.in_(dead_tokens),
+                    )
+                )
+                await session.execute(delete(OAuthClient).where(OAuthClient.id == client_id))
+        except IntegrityError:
+            continue  # it holds a live token now; it keeps its place
 
 
 async def _prune_dead_clients(session: AsyncSession, now: datetime) -> None:
-    """Clients older than UNUSED_CLIENT_TTL without a live token: never used, or every
-    token revoked or expired (Claude registers anew on every fresh connection)."""
+    """Clients older than UNUSED_CLIENT_TTL that may go (see `_removable`): never used, or
+    every token revoked or expired (Claude registers anew on every fresh connection)."""
     ids = await session.scalars(
         select(OAuthClient.id).where(
-            OAuthClient.created_at <= now - UNUSED_CLIENT_TTL, ~_has_live_token(now)
+            OAuthClient.created_at <= now - UNUSED_CLIENT_TTL, _removable(now)
         )
     )
-    await _delete_clients(session, list(ids))
+    await _delete_clients(session, list(ids), now)
 
 
 async def _evict_oldest(session: AsyncSession, now: datetime, count: int) -> None:
-    """Make room at the cap: the `count` oldest clients without a live token, provided
-    they are older than EVICTABLE_AFTER (no sign-in can still be using them)."""
+    """Make room at the cap: the `count` oldest clients that may go (see `_removable`),
+    provided they are older than EVICTABLE_AFTER."""
     ids = await session.scalars(
         select(OAuthClient.id)
-        .where(OAuthClient.created_at <= now - EVICTABLE_AFTER, ~_has_live_token(now))
+        .where(OAuthClient.created_at <= now - EVICTABLE_AFTER, _removable(now))
         .order_by(OAuthClient.created_at, OAuthClient.id)
         .limit(count)
     )
-    await _delete_clients(session, list(ids))
+    await _delete_clients(session, list(ids), now)
 
 
 async def _client_count(session: AsyncSession) -> int:
@@ -528,6 +563,31 @@ async def deny(
     return _with_query(request.redirect_uri, error="access_denied", state=request.state)
 
 
+def _failure_key(client_id: str, ip: str) -> str:
+    return f"oauth_token_fail:{client_id}:{ip}"
+
+
+async def token_failures_blocked(
+    session: AsyncSession, client_id: str, ip: str, now: datetime
+) -> int | None:
+    """Retry-After seconds if `ip` has failed TOKEN_FAILURES_PER_MINUTE exchanges for
+    `client_id` this minute, else None. Only reads: a good exchange is never counted."""
+    count = await session.scalar(
+        select(RateLimit.count).where(
+            RateLimit.key == _failure_key(client_id, ip),
+            RateLimit.window_start == window_start(now),
+        )
+    )
+    return retry_after_seconds(now) if (count or 0) >= TOKEN_FAILURES_PER_MINUTE else None
+
+
+async def count_token_failure(
+    session: AsyncSession, client_id: str, ip: str, now: datetime
+) -> None:
+    """Count one failed exchange from `ip` for `client_id`. The caller commits."""
+    await hit_rate_limit(session, _failure_key(client_id, ip), TOKEN_FAILURES_PER_MINUTE, now)
+
+
 # --- token exchange -----------------------------------------------------------------------------
 
 
@@ -623,7 +683,13 @@ async def exchange_code(
     client = await session.get(OAuthClient, row.client_id)
     assert client is not None  # the code's foreign key cascades from the client
     token = await mint_api_token(
-        session, row.user_id, "personal", _token_label(client.name), now, ttl=ACCESS_TOKEN_TTL
+        session,
+        row.user_id,
+        "personal",
+        _token_label(client.name),
+        now,
+        ttl=ACCESS_TOKEN_TTL,
+        audience=row.resource,
     )
     token_id = await session.scalar(
         select(ApiToken.id).where(ApiToken.token_hash == hash_token(token))

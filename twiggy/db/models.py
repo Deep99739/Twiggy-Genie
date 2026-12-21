@@ -143,6 +143,9 @@ class ApiToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(Timestamp)
     last_used_at: Mapped[datetime | None] = mapped_column(Timestamp)
     created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.now())
+    # The only resource the token is valid for (an OAuth-issued token's `{APP_URL}/mcp`);
+    # NULL for every other token. Set when minted and never changed.
+    audience: Mapped[str | None] = mapped_column(Text)
 
 
 class Restaurant(Base):
@@ -352,13 +355,13 @@ class OAuthCode(Base):
 
 
 class OAuthToken(Base):
-    """Marks an `api_tokens` row as issued through OAuth, bound to one resource (audience).
+    """Links an OAuth-issued `api_tokens` row to its client and its code.
 
-    The token itself is an ordinary personal token, so Settings lists and revokes it. A
-    client is pruned only once all its tokens are revoked or expired, and only after these
-    rows go (no cascade from `oauth_clients`), so the row that keeps a token off every
-    other resource cannot vanish under a live token. `code_hash` is the hash of the code
-    the token was issued for: a replayed code revokes it.
+    The token itself is an ordinary personal token, so Settings lists and revokes it; its
+    audience is on the token row (`ApiToken.audience`), so losing this row never widens
+    what the token can do. A client keeps its place while any of these rows has a live
+    token (no cascade from `oauth_clients`: deleting such a client fails). `code_hash` is
+    the hash of the code the token was issued for: a replayed code revokes it.
     """
 
     __tablename__ = "oauth_tokens"

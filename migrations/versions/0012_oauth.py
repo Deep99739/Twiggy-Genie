@@ -1,5 +1,7 @@
 """OAuth sign-in for MCP connectors: clients, pending consents, codes and token bindings
 
+Also adds `api_tokens.audience`.
+
 Revision ID: 0012
 Revises: 0011
 Create Date: 2026-12-22 10:00:00
@@ -21,6 +23,8 @@ TS = sa.DateTime(timezone=True)
 
 
 def upgrade() -> None:
+    # The resource an OAuth-issued token is valid for; NULL for every other token.
+    op.add_column("api_tokens", sa.Column("audience", sa.Text(), nullable=True))
     op.create_table(
         "oauth_clients",
         sa.Column("id", sa.Text(), nullable=False),
@@ -108,3 +112,4 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_oauth_requests_client_id"), table_name="oauth_requests")
     op.drop_table("oauth_requests")
     op.drop_table("oauth_clients")
+    op.drop_column("api_tokens", "audience")

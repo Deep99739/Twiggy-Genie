@@ -40,7 +40,6 @@ from twiggy.core.oauth import (
     REGISTER_PATH,
     REQUEST_TTL,
     TOKEN_PATH,
-    TOKEN_RATE_PER_MINUTE_PER_CLIENT,
     TOKEN_RATE_PER_MINUTE_PER_IP,
     ConsentMismatch,
     OAuthError,
@@ -299,8 +298,12 @@ async def _form(request: Request) -> dict[str, str]:
 async def token(
     request: Request, session: SessionDep, clock: ClockDep, ip: ClientIpDep
 ) -> JSONResponse:
-    """Authorization code + PKCE for an access token (RFC 6749 §4.1.3). Limited per IP,
-    then per client."""
+    """Authorization code + PKCE for an access token (RFC 6749 §4.1.3).
+
+    Every request counts toward the per-IP limit. Failed exchanges also count per
+    (client_id, IP), and only they do: a sender who keeps failing for a client is held
+    at 429, while that client's good exchanges from elsewhere go through.
+    """
     now = clock()
     limited = await hit_rate_limit(
         session, f"oauth_token:ip:{ip}", TOKEN_RATE_PER_MINUTE_PER_IP, now
@@ -308,6 +311,7 @@ async def token(
     await session.commit()
     if limited:
         return _rate_limited(retry_after_seconds(now))
+    client = None
     try:
         form = await _form(request)
         if form.get("grant_type") != "authorization_code":
@@ -318,12 +322,10 @@ async def token(
         client = await oauth.get_client(session, form.get("client_id") or _basic_client_id(request))
         if client is None:
             raise OAuthError("invalid_client", "Unknown client_id.", 401)
-        limited = await hit_rate_limit(
-            session, f"oauth_token:client:{client.id}", TOKEN_RATE_PER_MINUTE_PER_CLIENT, now
-        )
-        await session.commit()
-        if limited:
-            return _rate_limited(retry_after_seconds(now))
+        # Checked before the code is touched, so a refused request never spends one.
+        retry_after = await oauth.token_failures_blocked(session, client.id, ip, now)
+        if retry_after is not None:
+            return _rate_limited(retry_after)
         code, verifier = form.get("code"), form.get("code_verifier")
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
@@ -337,7 +339,10 @@ async def token(
             now=now,
         )
     except OAuthError as err:
-        # Returned, not raised, so the session commits: a spent code stays spent.
+        if client is not None:
+            await oauth.count_token_failure(session, client.id, ip, now)
+        # Returned, not raised, so the session commits: a spent code stays spent, and the
+        # failure stays counted.
         return _error(err)
     body = {
         "access_token": issued.access_token,
