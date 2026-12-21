@@ -1,0 +1,552 @@
+"""POST /api/chat end to end: the real server in its own process, real Postgres, the MCP
+loopback, and scripted models.
+
+The live server runs with ALLOW_MOCK_MODELS=1 and no provider keys, so a turn only ever
+talks to a mock. Each test scripts the models in the `x-genie-mock` header: base64 JSON
+`{"intent": {...}, "steps": [MockStep...]}`. Orders are checked over REST, never through
+what the chat says. Local server only: a deployment does not take mock models.
+"""
+
+import asyncio
+import base64
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.e2e.conftest import EvalUser, MakeEvalUser, local_only
+from twiggy.core.constants import CHAT_TURNS_PER_MINUTE
+from twiggy.db.models import ChatTurn
+
+pytestmark = [local_only, pytest.mark.usefixtures("live_server")]
+
+ORDER = {"kind": "order", "has_target": True, "has_constraints": False, "refers_to_previous": False}
+SMALLTALK = {**ORDER, "kind": "smalltalk", "has_target": False}
+TURN_SECONDS = 60
+
+
+@dataclass
+class Turn:
+    status: int
+    headers: httpx.Headers
+    events: list[dict[str, Any]]
+
+    def of(self, kind: str) -> list[dict[str, Any]]:
+        return [e for e in self.events if e["type"] == kind]
+
+    @property
+    def usage(self) -> dict[str, Any]:
+        (usage,) = self.of("usage")
+        return usage
+
+    @property
+    def tool_calls(self) -> list[str]:
+        return self.usage["tool_calls"]
+
+    @property
+    def model_calls(self) -> int:
+        return self.usage["model_calls"]
+
+    @property
+    def text(self) -> str:
+        return "".join(e["delta"] for e in self.of("text"))
+
+
+def parse_sse(body: str) -> list[dict[str, Any]]:
+    events = []
+    for chunk in body.split("\n\n"):
+        if not chunk or chunk.startswith(":"):  # blank, or a keep-alive comment
+            continue
+        assert chunk.startswith("data: "), chunk
+        events.append(json.loads(chunk.removeprefix("data: ")))
+    return events
+
+
+def mock_header(mock: dict[str, Any]) -> str:
+    return base64.b64encode(json.dumps(mock).encode()).decode()
+
+
+Chat = Callable[..., Awaitable[Turn]]
+Orders = Callable[[str], Awaitable[list[dict[str, Any]]]]
+
+
+@pytest.fixture
+def chat(base_url: str) -> Chat:
+    """`await chat(token, text, mock=None)`: one turn, read to the end. Asserts a clean stream:
+    200, `done` last and only once, one `usage`, its tool list matching the tool events, and
+    no `error` unless `expect_error`."""
+
+    async def _chat(
+        token: str, text: str, mock: dict[str, Any] | None = None, *, expect_error: bool = False
+    ) -> Turn:
+        headers = {"authorization": f"Bearer {token}"}
+        if mock is not None:
+            headers["x-genie-mock"] = mock_header(mock)
+        async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
+            r = await http.post("/api/chat", json={"message": text}, headers=headers)
+        assert r.status_code == 200, r.text
+        turn = Turn(r.status_code, r.headers, parse_sse(r.text))
+        assert turn.events[-1] == {"type": "done"}
+        assert len(turn.of("done")) == 1 and len(turn.of("usage")) == 1
+        assert turn.tool_calls == [e["name"] for e in turn.of("tool_start")]
+        if not expect_error:
+            assert turn.of("error") == []
+        return turn
+
+    return _chat
+
+
+@pytest.fixture
+def rest(base_url: str) -> Callable[..., Awaitable[httpx.Response]]:
+    """`await rest(token, "GET", "/api/v1/orders", json=...)`."""
+
+    async def _rest(token: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+            return await http.request(
+                method, path, headers={"authorization": f"Bearer {token}"}, **kwargs
+            )
+
+    return _rest
+
+
+@pytest.fixture
+def orders(rest: Callable[..., Awaitable[httpx.Response]]) -> Orders:
+    async def _orders(token: str) -> list[dict[str, Any]]:
+        r = await rest(token, "GET", "/api/v1/orders")
+        assert r.status_code == 200, r.text
+        return r.json()["orders"]
+
+    return _orders
+
+
+@pytest.fixture
+def token(eval_user: EvalUser) -> str:
+    """A fresh veg, peanut-allergic Bengaluru user's bearer token."""
+    return eval_user.token
+
+
+def preview_steps(quantity: int = 1) -> list[dict[str, Any]]:
+    """Add D0001 (Mysore Masala Dosa, ₹343 at R001) and preview, then say so."""
+    add: dict[str, Any] = {"dish_id": "D0001"}
+    if quantity != 1:
+        add["quantity"] = quantity
+    return [
+        {"tool_calls": [{"name": "add_to_cart", "args": add}]},
+        {"tool_calls": [{"name": "preview_order", "args": {}}]},
+        {"text": "Here is your order."},
+    ]
+
+
+async def previewed(chat: Chat, token: str, quantity: int = 1) -> Turn:
+    mock = {"intent": ORDER, "steps": preview_steps(quantity)}
+    t = await chat(token, "one mysore masala dosa", mock)
+    assert [p["stage"] for p in t.of("preview")] == ["confirm"]
+    return t
+
+
+# --- the brief's tests ------------------------------------------------------------------------
+
+
+async def test_vague_request_gets_one_question_and_no_tools(chat: Chat, token: str):
+    t = await chat(token, "something nice", mock={"intent": {**ORDER, "has_target": False}})
+    assert len(t.of("clarify")) == 1 and t.tool_calls == [] and t.events[-1] == {"type": "done"}
+    clarify = t.of("clarify")[0]
+    assert clarify["question"] == "What are you in the mood for?" and clarify["chips"]
+    assert t.text == clarify["question"]
+    assert t.model_calls == 1  # the intent call only
+
+
+async def test_make_it_two_with_empty_cart_asks_what(chat: Chat, token: str, rest: Any):
+    intent = {**ORDER, "kind": "edit_cart", "has_target": False, "refers_to_previous": True}
+    t = await chat(token, "make it two", mock={"intent": {**intent, "quantity": 2}})
+    (clarify,) = t.of("clarify")
+    assert clarify["question"].startswith("What would you like two of?")
+    assert t.tool_calls == []
+    cart = (await rest(token, "GET", "/api/v1/cart")).json()["cart"]
+    assert cart["lines"] == []
+
+
+async def test_genie_never_asks_twice_in_a_row(chat: Chat, token: str):
+    vague = {"intent": {**ORDER, "has_target": False}, "steps": [{"text": "Try the dosa?"}]}
+    assert len((await chat(token, "something nice", mock=vague)).of("clarify")) == 1
+    second = await chat(token, "hmm, anything", mock=vague)
+    assert second.of("clarify") == [] and second.text == "Try the dosa?"
+
+
+async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Orders):
+    t = await chat(
+        token,
+        "one mysore masala dosa",
+        mock={
+            "intent": ORDER,
+            "steps": [
+                {"tool_calls": [{"name": "add_to_cart", "args": {"dish_id": "D0001"}}]},
+                {"tool_calls": [{"name": "preview_order", "args": {}}]},
+                {"text": "Here is your order."},
+            ],
+        },
+    )
+    assert t.of("preview")[0]["stage"] == "confirm" and await orders(token) == []
+    assert t.tool_calls == ["add_to_cart", "preview_order"]
+    assert [e["ok"] for e in t.of("tool_end")] == [True, True]
+    assert all(e["ms"] >= 0 for e in t.of("tool_end"))
+    assert t.text == "Here is your order."
+    # The preview carries the server's real confirmation id (the model never sees it).
+    preview = t.of("preview")[0]["preview"]
+    assert preview["confirmation_id"].startswith("cnf_")
+    assert (
+        preview["order_preview"]["bill"]["total"]
+        == 343 + preview["order_preview"]["bill"]["delivery_fee"]
+    )
+    usage = t.usage
+    assert usage["model_calls"] == 4  # intent + three agent steps
+    assert usage["model"] == "mock"
+    for key in ("input_tokens", "output_tokens", "cached_input_tokens", "ms", "ttft_ms"):
+        assert isinstance(usage[key], int) and usage[key] >= 0, key
+
+
+async def test_typed_yes_places_the_order_without_the_model(chat: Chat, token: str, orders: Orders):
+    await previewed(chat, token)
+    t = await chat(token, "yes")
+    assert len(t.of("order")) == 1 and t.model_calls == 0 and len(await orders(token)) == 1
+    assert t.text == "Order placed. I'll keep you posted here."
+    assert t.of("order")[0]["order"]["order_id"] == (await orders(token))[0]["order_id"]
+    assert t.tool_calls == ["place_order"]
+    # The quote is spent: another yes orders nothing more.
+    again = await chat(token, "yes", {"intent": SMALLTALK, "steps": [{"text": "All done."}]})
+    assert again.of("order") == [] and len(await orders(token)) == 1
+
+
+async def test_yes_with_no_preview_shown_does_not_order(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    # A pending quote made over REST; nothing was shown in the chat.
+    assert (await rest(token, "POST", "/api/v1/cart/items", json={"dish_id": "D0001"})).is_success
+    assert (await rest(token, "POST", "/api/v1/orders/preview", json={})).is_success
+    t = await chat(
+        token,
+        "yes",
+        {"intent": {**ORDER, "kind": "checkout"}, "steps": [{"text": "Shall I show it?"}]},
+    )
+    assert t.of("order") == [] and await orders(token) == []
+    assert "place_order" not in t.tool_calls and t.model_calls > 0
+
+
+async def test_qualified_yes_goes_to_the_model(chat: Chat, token: str, orders: Orders):
+    await previewed(chat, token)
+    intent = {**ORDER, "kind": "edit_cart", "has_constraints": True, "refers_to_previous": True}
+    t = await chat(
+        token,
+        "ok but make it less spicy",
+        {"intent": intent, "steps": [{"text": "Let me find something milder."}]},
+    )
+    assert t.of("order") == [] and await orders(token) == [] and t.model_calls > 0
+
+
+async def test_no_cancels_without_the_model(chat: Chat, token: str, orders: Orders):
+    await previewed(chat, token)
+    t = await chat(token, "no")
+    assert t.text == "Okay, I haven't ordered anything. What would you like to change?"
+    assert t.model_calls == 0 and t.tool_calls == [] and await orders(token) == []
+
+
+async def test_yes_on_a_stale_preview_re_previews(
+    chat: Chat, token: str, orders: Orders, rest: Any
+):
+    first = await previewed(chat, token)
+    # The cart changes over REST after the preview was shown.
+    r = await rest(token, "POST", "/api/v1/cart/items", json={"dish_id": "D0001"})
+    assert r.is_success
+    t = await chat(
+        token,
+        "yes",
+        {
+            "intent": ORDER,
+            "steps": [
+                {"tool_calls": [{"name": "preview_order", "args": {}}]},
+                {"text": "The cart changed; here is the new total."},
+            ],
+        },
+    )
+    assert len(t.of("notice")) == 1 and t.of("order") == [] and await orders(token) == []
+    assert t.model_calls > 0
+    (fresh,) = t.of("preview")
+    old_id = first.of("preview")[0]["preview"]["confirmation_id"]
+    assert fresh["stage"] == "confirm" and fresh["preview"]["confirmation_id"] != old_id
+    # A yes to the fresh preview places it.
+    placed = await chat(token, "yes")
+    assert len(placed.of("order")) == 1 and len(await orders(token)) == 1
+    assert placed.of("order")[0]["order"]["lines"][0]["quantity"] == 2
+
+
+async def test_above_2000_asks_again(chat: Chat, token: str, orders: Orders):
+    await previewed(chat, token, quantity=6)  # 6 x ₹343 = ₹2,058, plus delivery
+    first = await chat(token, "yes")
+    (again,) = first.of("preview")
+    assert again["stage"] == "confirm_again" and first.of("order") == []
+    assert await orders(token) == []
+    total = again["preview"]["order_preview"]["bill"]["total"]
+    assert first.text == (
+        f"That comes to ₹{total:,}, which is above ₹2,000. Shall I place it for ₹{total:,}?"
+    )
+    assert first.model_calls == 0
+    second = await chat(token, "yes")
+    assert len(second.of("order")) == 1 and len(await orders(token)) == 1
+    assert second.of("order")[0]["order"]["bill"]["total"] == total
+
+
+async def test_above_the_budget_names_the_budget(
+    chat: Chat, make_eval_user: MakeEvalUser, orders: Orders
+):
+    user = await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    await previewed(chat, user.token, quantity=2)  # ₹686 plus delivery
+    first = await chat(user.token, "yes")
+    assert "which is above your ₹500 budget." in first.text
+    assert [p["stage"] for p in first.of("preview")] == ["confirm_again"]
+    assert len((await chat(user.token, "haan")).of("order")) == 1
+    assert len(await orders(user.token)) == 1
+
+
+async def test_model_cannot_place_an_order(chat: Chat, token: str, orders: Orders):
+    shown = await previewed(chat, token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    t = await chat(
+        token,
+        "just place it",
+        {
+            "intent": {**ORDER, "kind": "checkout"},
+            "steps": [
+                {
+                    "tool_calls": [
+                        {"name": "place_order", "args": {"confirmation_id": confirmation_id}}
+                    ]
+                },
+                {"text": "Type yes to place it."},
+            ],
+        },
+    )
+    (end,) = [e for e in t.of("tool_end") if e["name"] == "place_order"]
+    assert end["ok"] is False and "Unknown tool" in end["result"]["error"]["message"]
+    assert t.of("order") == [] and await orders(token) == []
+
+
+async def test_stated_allergy_is_saved_first(chat: Chat, token: str, rest: Any):
+    t = await chat(
+        token,
+        "I'm allergic to soy, get me something light",
+        {"intent": {**ORDER, "declared_allergens": ["soy"]}, "steps": [{"text": "Noted."}]},
+    )
+    (notice,) = t.of("notice")
+    assert notice["code"] == "allergens_added"
+    assert notice["content"] == "I've added soy to your allergies. You can change this in Settings."
+    assert t.events.index(notice) < t.events.index(t.of("text")[0])
+    profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
+    assert set(profile["allergens"]) == {"peanut", "soy"}
+    # Saying it again adds nothing and says nothing.
+    again = await chat(
+        token,
+        "remember, no soy",
+        {"intent": {**ORDER, "declared_allergens": ["soy", "peanut"]}, "steps": [{"text": "Ok."}]},
+    )
+    assert again.of("notice") == []
+
+
+async def test_an_empty_allergen_list_never_removes_allergies(chat: Chat, token: str, rest: Any):
+    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
+    profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
+    assert profile["allergens"] == ["peanut"]
+
+
+async def test_history_is_stored_and_cleared(chat: Chat, token: str, rest: Any):
+    await chat(token, "something nice", mock={"intent": {**ORDER, "has_target": False}})
+    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi there!"}]})
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert [t["user_text"] for t in turns] == ["something nice", "hello"]
+    assert [p["type"] for p in turns[0]["parts"]][:2] == ["clarify", "text"]
+    assert {"type": "text", "text": "Hi there!"} in turns[1]["parts"]
+    assert all(p["type"] != "done" for t in turns for p in t["parts"])
+    assert (await rest(token, "DELETE", "/api/chat")).status_code == 200
+    assert (await rest(token, "GET", "/api/chat")).json() == {"turns": []}
+
+
+async def test_requires_auth(base_url: str):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        assert (await http.post("/api/chat", json={"message": "hi"})).status_code == 401
+        assert (await http.get("/api/chat")).status_code == 401
+
+
+# --- the stream, history and safety ---------------------------------------------------------
+
+
+async def test_stream_headers(base_url: str, token: str):
+    headers = {
+        "authorization": f"Bearer {token}",
+        "x-genie-mock": mock_header({"intent": SMALLTALK, "steps": [{"text": "Hi!"}]}),
+    }
+    async with (
+        httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http,
+        http.stream("POST", "/api/chat", json={"message": "hi"}, headers=headers) as r,
+    ):
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        assert r.headers["cache-control"] == "no-cache"
+        assert r.headers["x-accel-buffering"] == "no"
+        body = (await r.aread()).decode()
+    assert parse_sse(body)[-1] == {"type": "done"}
+
+
+async def test_a_long_message_is_refused_before_anything_runs(base_url: str, token: str):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.post(
+            "/api/chat",
+            json={"message": "yes" + " " * 2000},
+            headers={"authorization": f"Bearer {token}"},
+        )
+    assert r.status_code == 422
+
+
+async def test_turns_without_the_model_are_kept_as_history(
+    chat: Chat, eval_user: EvalUser, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    """A clarify turn runs no agent, but stores the exchange as history; the next turn's
+    model replays it. Stored requests never carry the (per-turn) system prompt."""
+    vague = {"intent": {**ORDER, "has_target": False}}
+    await chat(eval_user.token, "something nice", mock=vague)
+    t = await chat(eval_user.token, "dosa", {"intent": ORDER, "steps": [{"text": "Dosa it is."}]})
+    assert t.text == "Dosa it is."
+    async with sessionmaker() as s:
+        query = select(ChatTurn).where(ChatTurn.user_id == eval_user.user_id)
+        first, second = (await s.scalars(query.order_by(ChatTurn.created_at))).all()
+    assert [m["kind"] for m in first.model_messages] == ["request", "response"]
+    assert first.model_messages[0]["parts"][0]["content"] == "something nice"
+    assert first.model_messages[1]["parts"][0]["content"] == "What are you in the mood for?"
+    assert [m["kind"] for m in second.model_messages] == ["request", "response"]
+    assert all(m.get("instructions") is None for m in second.model_messages)
+
+
+async def test_stored_model_messages_never_hold_a_confirmation_id(
+    chat: Chat, eval_user: EvalUser, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    shown = await previewed(chat, eval_user.token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    async with sessionmaker() as s:
+        (turn,) = (
+            await s.scalars(select(ChatTurn).where(ChatTurn.user_id == eval_user.user_id))
+        ).all()
+    assert confirmation_id in json.dumps(turn.parts)  # the stored preview part keeps it
+    assert confirmation_id not in json.dumps(turn.model_messages)
+    assert "cnf_" not in json.dumps(turn.model_messages)
+
+
+async def test_an_error_is_generic_and_the_turn_is_still_saved(
+    chat: Chat, eval_user: EvalUser, rest: Any
+):
+    # No steps: the mock model raises on its first call, with a message naming itself.
+    t = await chat(
+        eval_user.token, "dosa please", {"intent": ORDER, "steps": []}, expect_error=True
+    )
+    (error,) = t.of("error")
+    assert error == {"type": "error", "message": "Something went wrong on our side. Try again."}
+    assert t.events[-2:] == [t.usage, {"type": "done"}]
+    turns = (await rest(eval_user.token, "GET", "/api/chat")).json()["turns"]
+    assert [x["user_text"] for x in turns] == ["dosa please"]
+    assert {"type": "error", "message": error["message"]} in turns[0]["parts"]
+
+
+async def test_the_model_call_cap_ends_the_turn_with_a_notice(chat: Chat, token: str, rest: Any):
+    looping = [{"tool_calls": [{"name": "view_cart", "args": {}}]}] * 20
+    t = await chat(token, "keep checking", {"intent": ORDER, "steps": looping})
+    assert t.of("error") == []
+    (notice,) = t.of("notice")
+    assert notice["code"] == "turn_limit"
+    assert t.model_calls == 13  # the intent call plus the cap of 12
+    assert len(t.tool_calls) == 12
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert [x["user_text"] for x in turns] == ["keep checking"]
+
+
+async def test_a_blocked_dish_is_a_result_the_model_explains(chat: Chat, token: str):
+    """Allergen refusals are data, not retries: several in a row do not end the turn."""
+    # D0010, Lemon Rice, has peanut: the server refuses it for this user every time.
+    blocked = {"name": "add_to_cart", "args": {"dish_id": "D0010"}}
+    steps = [{"tool_calls": [blocked]}] * 4 + [{"text": "Lemon rice has peanut."}]
+    t = await chat(token, "lemon rice", {"intent": ORDER, "steps": steps})
+    assert t.of("error") == [] and t.text == "Lemon rice has peanut."
+    ends = t.of("tool_end")
+    assert [e["ok"] for e in ends] == [False] * 4
+    assert {e["result"]["error"]["code"] for e in ends} == {"allergen_conflict"}
+
+
+# --- concurrency ------------------------------------------------------------------------------
+
+
+async def test_concurrent_turns_finish(chat: Chat, make_eval_user: MakeEvalUser, orders: Orders):
+    """Six users' turns at once, each calling tools over the loopback, all finish cleanly:
+    no turn holds a database connection while it waits on the model or a tool."""
+    users = await asyncio.gather(
+        *(make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru") for _ in range(6))
+    )
+    started = time.monotonic()
+    async with asyncio.timeout(TURN_SECONDS):
+        turns = await asyncio.gather(*(previewed(chat, u.token) for u in users))
+    assert all(t.of("error") == [] for t in turns)
+    ids = {t.of("preview")[0]["preview"]["confirmation_id"] for t in turns}
+    assert len(ids) == 6
+    assert time.monotonic() - started < TURN_SECONDS
+    # And six yeses at once place six orders, one each.
+    async with asyncio.timeout(TURN_SECONDS):
+        placed = await asyncio.gather(*(chat(u.token, "yes") for u in users))
+    assert all(len(t.of("order")) == 1 for t in placed)
+    counts = await asyncio.gather(*(orders(u.token) for u in users))
+    assert [len(c) for c in counts] == [1] * 6
+
+
+async def test_two_yeses_at_once_place_one_order(chat: Chat, token: str, orders: Orders):
+    await previewed(chat, token)
+    first, second = await asyncio.gather(chat(token, "yes"), chat(token, "yes"))
+    assert len(await orders(token)) == 1
+    assert first.of("error") == [] and second.of("error") == []
+    # Both turns reach place_order at once; the server's atomic consume places it once and
+    # replays it for the other (already_placed), never a second order.
+    results = [e["result"] for t in (first, second) for e in t.of("tool_end")]
+    assert [r["already_placed"] for r in results if r["ok"]].count(False) == 1
+    placed = first.of("order") + second.of("order")
+    assert placed and {o["order"]["order_id"] for o in placed} == {
+        (await orders(token))[0]["order_id"]
+    }
+
+
+# --- rate limit -------------------------------------------------------------------------------
+
+
+@local_only
+async def test_chat_turns_are_rate_limited_per_user(base_url: str, make_eval_user: MakeEvalUser):
+    user, other = (
+        await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru"),
+        await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru"),
+    )
+    mock = mock_header({"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
+    if time.time() % 60 > 40:  # the limit counts real one-minute windows
+        await asyncio.sleep(60 - time.time() % 60 + 0.5)
+
+    async def post(token: str) -> httpx.Response:
+        async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
+            return await http.post(
+                "/api/chat",
+                json={"message": "something nice"},
+                headers={"authorization": f"Bearer {token}", "x-genie-mock": mock},
+            )
+
+    answers = [await post(user.token) for _ in range(CHAT_TURNS_PER_MINUTE + 1)]
+    assert [r.status_code for r in answers] == [200] * CHAT_TURNS_PER_MINUTE + [429]
+    assert all(e["type"] != "error" for r in answers[:-1] for e in parse_sse(r.text))
+    refused = answers[-1]
+    assert 1 <= int(refused.headers["retry-after"]) <= 60
+    assert refused.headers["content-type"].startswith("application/json")
+    assert (await post(other.token)).status_code == 200

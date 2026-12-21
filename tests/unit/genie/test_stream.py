@@ -1,0 +1,169 @@
+"""The chat stream's pieces that need no server: the SSE framing, folding events into stored
+parts, what the model is shown of a preview, the re-ask wording and the mock header."""
+
+import base64
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from pydantic_ai.models.function import FunctionModel
+
+from twiggy.api.chat import read_mock_header
+from twiggy.api.deps import ApiError
+from twiggy.config import get_settings
+from twiggy.genie.agent import for_model, over_limit_text
+from twiggy.genie.stream import fold_parts, sse
+
+
+def _b64(data: Any) -> str:
+    return base64.b64encode(json.dumps(data).encode()).decode()
+
+
+ORDER = {"kind": "order", "has_target": True, "has_constraints": False, "refers_to_previous": False}
+
+
+@pytest.fixture
+def mocks_allowed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("ALLOW_MOCK_MODELS", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def mocks_refused(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.delenv("ALLOW_MOCK_MODELS", raising=False)
+    monkeypatch.setenv("ALLOW_MOCK_MODELS", "0")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+# --- sse and fold_parts ---------------------------------------------------------------------
+
+
+def test_fold_parts():
+    parts = fold_parts(
+        [{"type": "text", "delta": "Hi"}, {"type": "text", "delta": " there"}, {"type": "done"}]
+    )
+    assert parts == [{"type": "text", "text": "Hi there"}]
+
+
+def test_fold_parts_keeps_other_events_in_order_and_splits_text_around_them():
+    events = [
+        {"type": "text", "delta": "Looking"},
+        {"type": "text", "delta": "..."},
+        {"type": "tool_start", "id": "c1", "name": "view_cart", "input": {}},
+        {"type": "tool_end", "id": "c1", "name": "view_cart", "ok": True, "result": {}, "ms": 3},
+        {"type": "text", "delta": "Done."},
+        {"type": "done"},
+    ]
+    assert fold_parts(events) == [
+        {"type": "text", "text": "Looking..."},
+        events[2],
+        events[3],
+        {"type": "text", "text": "Done."},
+    ]
+
+
+def test_fold_parts_does_not_change_its_input():
+    events = [{"type": "text", "delta": "a"}, {"type": "text", "delta": "b"}]
+    fold_parts(events)
+    assert events == [{"type": "text", "delta": "a"}, {"type": "text", "delta": "b"}]
+
+
+def test_sse_frames_one_json_event():
+    frame = sse({"type": "text", "delta": "₹343 for one\nline two"})
+    assert frame.startswith(b"data: ") and frame.endswith(b"\n\n")
+    body = frame.removeprefix(b"data: ").removesuffix(b"\n\n")
+    assert b"\n" not in body  # a raw newline would end the SSE event early
+    assert json.loads(body) == {"type": "text", "delta": "₹343 for one\nline two"}
+
+
+# --- what the model sees of a preview --------------------------------------------------------
+
+
+def _preview_envelope() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "confirmation_id": "cnf_0123456789abcdef0123456789abcdef",
+        "expires_at": "2026-12-21T10:10:00+00:00",
+        "expires_in_seconds": 600,
+        "order_preview": {"bill": {"total": 343}},
+        "requires_acknowledgment": False,
+        "acknowledgment_reasons": [],
+        "next_step": "Call place_order with this confirmation_id only after they say yes.",
+        "messages": [],
+    }
+
+
+def test_the_model_never_sees_the_confirmation_id():
+    envelope = _preview_envelope()
+    shown = for_model("preview_order", envelope)
+    assert "confirmation_id" not in shown
+    assert "cnf_" not in json.dumps(shown)
+    assert "place_order" not in json.dumps(shown)
+    assert shown["order_preview"] == envelope["order_preview"]
+    assert envelope["confirmation_id"].startswith("cnf_")  # the caller's copy is untouched
+
+
+def test_other_results_reach_the_model_unchanged():
+    menu = {"ok": True, "dishes": [{"id": "D0001"}], "messages": []}
+    assert for_model("get_menu", menu) == menu
+    refused = {"ok": False, "error": {"code": "allergen_conflict", "message": "x"}, "messages": []}
+    assert for_model("preview_order", refused) == refused
+
+
+# --- the re-ask wording ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reasons", "budget", "limit"),
+    [
+        (["above_2000"], None, "above ₹2,000"),
+        (["above_profile_budget"], 500, "above your ₹500 budget"),
+        (["above_2000", "above_profile_budget"], 1500, "above your ₹1,500 budget"),
+        (["above_2000", "above_profile_budget"], 2000, "above ₹2,000"),
+        (["above_2000", "above_profile_budget"], 2500, "above ₹2,000"),
+    ],
+)
+def test_over_limit_text(reasons: list[str], budget: int | None, limit: str):
+    text = over_limit_text(2058, reasons, budget)
+    assert text == f"That comes to ₹2,058, which is {limit}. Shall I place it for ₹2,058?"
+
+
+# --- the mock header -------------------------------------------------------------------------
+
+
+def test_mock_header_ignored_without_the_flag(mocks_refused: None):
+    assert not get_settings().ALLOW_MOCK_MODELS
+    good = _b64({"intent": ORDER, "steps": [{"text": "hi"}]})
+    assert read_mock_header({"x-genie-mock": good}) is None
+    # Not even parsed: a malformed header cannot fail the request.
+    assert read_mock_header({"x-genie-mock": "%%% not base64 %%%"}) is None
+    assert read_mock_header({}) is None
+
+
+def test_mock_header_builds_both_models_with_the_flag(mocks_allowed: None):
+    mocks = read_mock_header({"x-genie-mock": _b64({"intent": ORDER, "steps": [{"text": "hi"}]})})
+    assert mocks is not None
+    assert isinstance(mocks.model, FunctionModel) and isinstance(mocks.intent_model, FunctionModel)
+    assert read_mock_header({}) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "%%% not base64 %%%",
+        base64.b64encode(b"not json").decode(),
+        _b64(["a", "list"]),
+        _b64({"steps": [{}]}),  # a step that says nothing
+        _b64({"intent": {"kind": "pizza"}}),
+        _b64({"steps": "nope"}),
+    ],
+)
+def test_a_malformed_mock_header_is_a_400_with_the_flag(mocks_allowed: None, value: str):
+    with pytest.raises(ApiError) as caught:
+        read_mock_header({"x-genie-mock": value})
+    assert caught.value.status == 400

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.routing import Route
 
 from twiggy.api import auth as auth_routes
+from twiggy.api import chat as chat_routes
 from twiggy.api import eval as eval_routes
 from twiggy.api import v1 as v1_routes
 from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
@@ -30,6 +32,13 @@ def configure_logging(settings: Settings) -> None:
     logging.getLogger("twiggy").setLevel(settings.LOG_LEVEL)
 
 
+def quiet_pydantic_ai() -> None:
+    """No startup banner and no daily version check (a request to pydantic.dev) from the
+    server's agent runs. setdefault, so a value already in the environment is kept."""
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+    os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
+
+
 async def _database_answers(request: Request) -> bool:
     try:
         async with asyncio.timeout(HEALTH_DB_TIMEOUT_SECONDS):
@@ -49,6 +58,7 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     """
     settings = get_settings()
     configure_logging(settings)
+    quiet_pydantic_ai()
     mcp = build_mcp_app(sessionmaker)
     # FastMCP's lifespan starts its session manager; without it /mcp cannot answer.
     app = FastAPI(title="Twiggy", lifespan=mcp.lifespan)
@@ -70,6 +80,7 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     app.include_router(eval_routes.router)
     app.include_router(auth_routes.router)
     app.include_router(v1_routes.router)
+    app.include_router(chat_routes.router)
     # A route, not a mount: a mount at /mcp would redirect POST /mcp to /mcp/, and some
     # clients do not follow redirects on POST. First, so no route added later (a
     # catch-all for the web app, say) can shadow it.

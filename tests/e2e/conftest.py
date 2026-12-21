@@ -3,9 +3,11 @@
 `live_server` starts the production app (`uvicorn --factory twiggy.api.app:create_app`)
 in its own process, on a free port, with its own environment: DATABASE_URL is the seeded
 test database, orders move at one simulated minute per second, INTERNAL_TOKEN_SECRET
-is a fixed test value, and APP_URL is the server's own base URL (Genie loops back to
-`{APP_URL}/mcp`). Nothing about it depends on this process's settings, so test order,
-monkeypatching and parallel runs cannot change how it behaves.
+is a fixed test value, APP_URL is the server's own base URL (Genie loops back to
+`{APP_URL}/mcp`), and Genie takes scripted mock models (ALLOW_MOCK_MODELS=1) with no
+provider keys at all, so a turn that forgets its script fails instead of calling Groq.
+Nothing about it depends on this process's settings, so test order, monkeypatching and
+parallel runs cannot change how it behaves.
 
 Set BASE_URL to point the same tests at a server that is already running (a deployment,
 say); no local server is started then. Either way the tests only talk HTTP to `base_url`.
@@ -96,6 +98,10 @@ def _server_env() -> dict[str, str]:
         DATABASE_URL=get_settings().TEST_DATABASE_URL,
         ORDER_SIM_SECONDS_PER_MINUTE="1",
         INTERNAL_TOKEN_SECRET=TEST_INTERNAL_SECRET,
+        ALLOW_MOCK_MODELS="1",
+        # Empty, so they override any keys in .env: the server cannot reach a provider.
+        GROQ_API_KEYS="",
+        GEMINI_API_KEYS="",
         PYTHONUNBUFFERED="1",
     )
     return env
