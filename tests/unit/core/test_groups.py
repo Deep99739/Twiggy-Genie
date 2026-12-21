@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
@@ -39,7 +40,7 @@ from twiggy.core.groups import (
 from twiggy.core.orders import place_order
 from twiggy.core.quotes import preview_order
 from twiggy.core.types import CartLineView, Ctx
-from twiggy.db.models import CartLine, GroupItem, GroupMember, GroupOrder
+from twiggy.db.models import Cart, CartLine, Dish, GroupItem, GroupMember, GroupOrder
 from twiggy.db.models import Profile as ProfileRow
 from twiggy.mcp.tools import TOOLS_BY_NAME, run_tool
 
@@ -972,3 +973,115 @@ async def test_a_guest_name_never_reaches_message_text(
     assert name in json.dumps(results[1]["cart"]["lines"][0]["untrusted_content"])
     assert "mustard" in json.dumps(results[1]["cart"]["lines"][0]["untrusted_content"])
     assert any(m["code"] == "allergen_untracked" for m in results[1]["messages"])
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------
+
+OUTSIDE = "group_line_outside_your_profile"
+LEMON_RICE = "D0010"  # veg, peanut
+
+
+async def test_a_guest_line_that_breaks_the_host_profile_is_flagged_to_the_host(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    """The reviewer's probe: a peanut-allergic host joins their own group as a made-up guest
+    with no allergies and adds a peanut dish. Allowed, but never silently."""
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    token = await _join(db, code, clock, "Made Up", diet="veg")
+    await _add(db, token, clock, LEMON_RICE)
+    await _add(db, token, clock, DOSA)
+    await add_to_cart(veg, dish_id="D0005")  # replaced by the lock
+
+    locked = await lock_group(veg)
+    flagged = [m for m in locked.messages if m.code == OUTSIDE]
+    assert len(flagged) == 1 and flagged[0].severity == "requires_buyer_review"
+    assert "Lemon Rice" in flagged[0].content and "peanut" in flagged[0].content
+    assert "Made Up" not in flagged[0].content
+    assert [ln.for_group_member for ln in locked.cart.lines] == [True, True]
+
+    preview = await preview_order(veg)
+    flagged = [m for m in preview.messages if m.code == OUTSIDE]
+    assert len(flagged) == 1 and "Lemon Rice" in flagged[0].content
+    assert "Mysore Masala Dosa" not in flagged[0].content  # fits the host: not flagged
+    # After the host's explicit yes, placement still works.
+    placed = await place_order(veg, confirmation_id=preview.confirmation_id)
+    assert placed.order.order_id
+
+
+async def test_the_host_own_lines_are_not_group_member_lines(veg: Ctx):
+    out = await add_to_cart(veg, dish_id=DOSA)
+    assert [ln.for_group_member for ln in out.cart.lines] == [False]
+    assert not any(m.code == OUTSIDE for m in (await preview_order(veg)).messages)
+
+
+async def test_reorder_caps_a_merged_group_line_at_twenty(veg: Ctx, db: AsyncSession, clock: Clock):
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    for name in ("Ravi", "Asha"):
+        token = await _join(db, code, clock, name, diet="veg")
+        await _add(db, token, clock, DOSA, 12)
+    await lock_group(veg)
+    placed = await place_order(veg, confirmation_id=(await preview_order(veg)).confirmation_id)
+
+    out = await reorder(veg, order_id=placed.order.order_id)
+    assert [(ln.dish_id, ln.quantity) for ln in out.cart.lines] == [(DOSA, 20)]
+    capped = [m for m in out.messages if m.code == "quantity_capped"]
+    assert len(capped) == 1 and capped[0].severity == "info"
+    assert "Mysore Masala Dosa" in capped[0].content and "20" in capped[0].content
+
+
+async def test_a_cart_line_cannot_have_a_guest_without_a_profile(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id=DOSA)
+    cart = await db.scalar(select(Cart).where(Cart.user_id == veg.user_id))
+    assert cart is not None
+    for added_for, profile in (("Ravi", None), (None, {"diet": "nonveg"})):
+        savepoint = await db.begin_nested()
+        db.add(
+            CartLine(
+                id=f"ln_bad_{added_for}",
+                cart_id=cart.id,
+                dish_id=CHICKEN,
+                quantity=1,
+                added_for=added_for,
+                policy_profile=profile,
+            )
+        )
+        with pytest.raises(IntegrityError) as e:
+            await db.flush()
+        assert "ck_cart_lines_guest_line_has_profile" in str(e.value)
+        await savepoint.rollback()
+
+
+async def test_lock_rechecks_the_cap_at_todays_prices(veg: Ctx, db: AsyncSession, clock: Clock):
+    code = (await start_group(veg, restaurant_id="R001", per_person_cap=700)).group.code
+    ravi = await _join(db, code, clock, "Ravi")
+    asha = await _join(db, code, clock, "Asha")
+    await _add(db, ravi, clock, DOSA, 2)  # 686
+    await _add(db, asha, clock, CHICKEN)  # 286
+    await _add(db, asha, clock, DOSA)  # 629 in all
+    dosa = await db.get(Dish, DOSA)
+    assert dosa is not None
+    dosa.price = 400  # repriced after the guests added: Ravi is now at 800
+    await db.flush()
+
+    locked = await lock_group(veg)
+    assert [(ln.dish_id, _for(ln)) for ln in locked.cart.lines] == [
+        (CHICKEN, "Asha"),
+        (DOSA, "Asha"),
+    ]
+    refused = [m for m in locked.messages if m.code == "group_cap_exceeded"]
+    assert len(refused) == 1
+    assert "Mysore Masala Dosa" in refused[0].content and "₹700" in refused[0].content
+    assert "Ravi" not in refused[0].content
+
+
+async def test_lock_refuses_when_every_line_is_over_the_cap(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    code = (await start_group(veg, restaurant_id="R001", per_person_cap=700)).group.code
+    ravi = await _join(db, code, clock, "Ravi")
+    await _add(db, ravi, clock, DOSA, 2)
+    dosa = await db.get(Dish, DOSA)
+    assert dosa is not None
+    dosa.price = 400
+    await db.flush()
+    await _expect("cart_empty", lock_group(veg))

@@ -162,6 +162,31 @@ async def test_the_three_tools_are_listed_with_their_hints(
     }
 
 
+async def test_the_host_is_told_when_a_guest_line_breaks_their_own_profile(
+    base_url: str, make_eval_user: MakeEvalUser, mcp: McpFactory
+):
+    host = await make_eval_user(**VEG_HOST)  # veg, allergic to peanut
+    async with mcp(host.token) as client:
+        code = (await call(client, "start_group_order", restaurant_id="R001"))["group"]["code"]
+        async with _client(base_url) as guest:
+            assert (await _join(guest, code, "Made Up", diet="veg")).status_code == 200
+            assert (await _add(guest, code, "D0010", 1)).status_code == 200  # Lemon Rice: peanut
+        locked = await call(client, "lock_group_order")
+        preview = await call(client, "preview_order")
+    for result in (locked, preview):
+        flagged = [m for m in result["messages"] if m["code"] == "group_line_outside_your_profile"]
+        assert len(flagged) == 1 and "peanut" in flagged[0]["content"], result["messages"]
+        assert "Made Up" not in flagged[0]["content"]
+    assert locked["cart"]["lines"][0]["for_group_member"] is True
+    async with _client(base_url) as http:
+        placed = await http.post(
+            "/api/v1/orders",
+            json={"confirmation_id": preview["confirmation_id"]},
+            headers={"authorization": f"Bearer {host.token}"},
+        )
+    assert placed.status_code == 200, placed.text
+
+
 # --- the guest cookie --------------------------------------------------------------------------
 
 
