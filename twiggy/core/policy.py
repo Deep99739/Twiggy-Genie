@@ -231,8 +231,8 @@ def _read_name(name: str) -> tuple[list[Allergen], bool] | None:
     fails closed: "peanut, sesame" is peanut, and is still reported as partly unread.
     """
     parts = [p for p in _LIST_SEPARATORS.split(name) if p.strip()]
-    if len(parts) <= 1:
-        return _tags_for(name)
+    if len(parts) <= 1:  # one part, perhaps with a stray separator ("peanut,")
+        return _tags_for(parts[0] if parts else name)
     tags: set[Allergen] = set()
     unread = False
     for part in parts:

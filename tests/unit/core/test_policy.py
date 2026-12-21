@@ -446,6 +446,12 @@ def test_hindi_aliases_only_add_tags():
         ("moongphali, dahi", ["dairy", "peanut"]),
         ("prawns and crab", ["shellfish"]),
         ("Peanut , MILK ,", ["dairy", "peanut"]),
+        # A single part with a stray separator is still read (fix round 1, M2)
+        ("peanut,", ["peanut"]),
+        ("nuts;", ["peanut", "tree_nut"]),
+        (", egg", ["egg"]),
+        ("jhinga /", ["shellfish"]),
+        ("tree nuts &", ["tree_nut"]),
     ],
 )
 def test_a_list_in_one_string_reads_every_part(value: str, tags: list[str]):
