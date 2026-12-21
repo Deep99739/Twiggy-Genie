@@ -7,6 +7,7 @@ import { useAuth } from "./lib/auth";
 import { type Area, redirectFor, returnPath } from "./lib/routing";
 import { AuthorizePage } from "./pages/authorize";
 import { ChatPage } from "./pages/chat";
+import { GuestGroupPage } from "./pages/group";
 import { LoginPage } from "./pages/login";
 import { OnboardingPage } from "./pages/onboarding";
 import { OrdersPage } from "./pages/orders";
@@ -82,6 +83,8 @@ export function App() {
         <Route path="/safety" element={<SafetyPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
+      {/* A group order's guests have no Twiggy account: no Guard, signed in or not. */}
+      <Route path="/g/:code" element={<GuestGroupPage />} />
       <Route path="*" element={<Navigate to="/chat" replace />} />
     </Routes>
   );
