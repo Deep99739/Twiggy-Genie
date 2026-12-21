@@ -2,7 +2,13 @@
 
 import pytest
 
-from twiggy.genie.confirm import NO_PHRASES, YES_PHRASES, classify_reply, normalise
+from twiggy.genie.confirm import (
+    ALLOWED_PUNCTUATION,
+    NO_PHRASES,
+    YES_PHRASES,
+    classify_reply,
+    normalise,
+)
 
 
 # Review Focus 1
@@ -67,7 +73,6 @@ def test_other(t: str):
         "Yes!!!",
         "Go   ahead",
         "go\tahead\n",
-        "go-ahead",
         "Ｙｅｓ",  # full-width, folded by NFKC
         "OK.",
         "Haan Ji",
@@ -237,3 +242,79 @@ def test_no_invisible_characters_in_the_source():
 
     source = Path(confirm.__file__).read_text(encoding="utf-8")
     assert not any(0xFE00 <= ord(c) <= 0xFE0F or ord(c) == 0x200D for c in source)
+
+
+# ---------------------------------------------------------------- fix round 2
+
+
+@pytest.mark.parametrize(
+    "t",
+    [
+        # the re-reviewer's near variants of negative faces
+        "ok ;(",
+        "ok :[",
+        "yes :-[",
+        "ok :'-(",
+        "yes :\\",
+        "yes : (",
+        "ok -.-",
+        "ok ._.",
+        "ok -__-",
+        "ok \u2010_\u2010",  # hyphen U+2010
+        "ok :\u2014(",  # em dash
+        "ok :\ufd3e",  # ornate parenthesis
+        "ok :\u2768",  # medium parenthesis ornament
+        # an invisible format character inside the face
+        "ok :\u200b(",
+        "ok :\u00ad(",
+        "ok :\u2060(",
+        # more
+        "yes =(",
+        "ok >:(",
+        "yes ~",
+        "ok *",
+        "yes <3",
+        "yes {}",
+        "yes |",
+        "yes /",
+        "yes_",
+        "yes ^^",
+        # accepted costs: any face, and a dash, make it other
+        "ok :)",
+        "ok - go ahead",
+        "yes :-)",
+        "go-ahead",
+    ],
+)
+def test_only_plain_punctuation_is_allowed(t: str):
+    assert classify_reply(t) == "other"
+
+
+@pytest.mark.parametrize(
+    "t,want",
+    [
+        ("yes", "yes"),
+        ("Yes!", "yes"),
+        ("yes.", "yes"),
+        ("ok, go ahead", "yes"),
+        ("Okay, go ahead!", "yes"),
+        ("don't", "no"),
+        ("don\u2019t", "no"),
+        ("yes 👍", "yes"),
+        ("yes 👍🏽", "yes"),
+        ("haan ji", "yes"),
+        ("theek hai", "yes"),
+        ("kar do", "yes"),
+        ("yes\u200b", "yes"),  # a stray zero-width space is removed, not judged
+        ("no, thanks", "no"),
+        ("no!!", "no"),
+    ],
+)
+def test_plain_replies_still_work(t: str, want: str):
+    assert classify_reply(t) == want
+
+
+def test_every_listed_phrase_uses_only_allowed_characters():
+    for phrase in YES_PHRASES | NO_PHRASES:
+        for char in phrase:
+            assert char.isalnum() or char.isspace() or char in ALLOWED_PUNCTUATION, phrase
