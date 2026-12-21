@@ -1,0 +1,356 @@
+"""/mcp end to end: a real server, real Postgres and the official MCP client. No mocks."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import jsonschema
+import pytest
+from mcp_types import CallToolResult, TextContent
+
+from tests.e2e.conftest import (
+    McpFactory,
+    MintToken,
+    MintUser,
+    call,
+    call_result,
+    remote,
+    wait_until,
+)
+from twiggy.core.tokens import mint_internal_token
+from twiggy.mcp.tools import TOOLS, TOOLS_BY_NAME
+
+RPC = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+HDR = {"content-type": "application/json", "accept": "application/json, text/event-stream"}
+VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}
+EXPECTED_TOOLS = [t.name for t in TOOLS]
+
+needs_local_server = pytest.mark.skipif(
+    remote(), reason="needs the local server's INTERNAL_TOKEN_SECRET"
+)
+
+
+async def _post(base_url: str, headers: dict[str, str], body: Any = RPC) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=30) as http:
+        return await http.post(
+            f"{base_url}/mcp", headers={**HDR, **headers}, json=body, follow_redirects=False
+        )
+
+
+# --- transport and authentication ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        {},
+        {"authorization": "Bearer twg_wrong"},
+        {"authorization": "Basic abc"},
+        {"authorization": "Bearer"},
+        {"authorization": "bearer twg_" + "A" * 43},  # well-formed, never issued
+    ],
+)
+async def test_401_without_a_valid_token(base_url: str, auth: dict[str, str]):
+    r = await _post(base_url, auth)
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"].startswith("Bearer")
+
+
+async def test_mcp_path_does_not_redirect(base_url: str, mint_token: MintToken):
+    r = await _post(base_url, {"authorization": f"Bearer {await mint_token()}"})
+    assert r.status_code == 200, r.text
+    assert len(_rpc_result(r)["tools"]) == len(EXPECTED_TOOLS)
+
+
+async def test_wire_format(base_url: str, mint_token: MintToken):
+    """What any client sees on the wire, whatever its SDK: the spec's camelCase fields."""
+    auth = {"authorization": f"Bearer {await mint_token(**VEG)}"}
+    listed = _rpc_result(await _post(base_url, auth))["tools"]
+    add = next(t for t in listed if t["name"] == "add_to_cart")
+    assert {"name", "title", "description", "inputSchema", "outputSchema", "annotations"} <= set(
+        add
+    )
+    assert add["annotations"]["readOnlyHint"] is False
+
+    def tools_call(rpc_id: int, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        params = {"name": name, "arguments": arguments}
+        return {"jsonrpc": "2.0", "id": rpc_id, "method": "tools/call", "params": params}
+
+    good = _rpc_result(await _post(base_url, auth, tools_call(2, "view_cart", {})))
+    assert good["isError"] is False and good["structuredContent"]["ok"] is True
+    assert json.loads(good["content"][0]["text"]) == good["structuredContent"]
+    bad = _rpc_result(
+        await _post(base_url, auth, tools_call(3, "place_order", {"confirmation_id": "cnf_x"}))
+    )
+    assert bad["isError"] is True
+    assert bad["structuredContent"]["error"]["code"] == "confirmation_invalid"
+    assert json.loads(bad["content"][0]["text"]) == bad["structuredContent"]
+
+
+async def test_the_rest_of_the_app_is_unchanged(base_url: str):
+    async with httpx.AsyncClient(timeout=30) as http:
+        r = await http.get(f"{base_url}/api/health")
+        missing = await http.get(f"{base_url}/no-such-page")
+    assert r.json() == {"ok": True}
+    assert missing.status_code == 404
+
+
+async def test_cors_preflight_for_the_browser_inspector(base_url: str):
+    wanted = [
+        "authorization",
+        "content-type",
+        "accept",
+        "mcp-protocol-version",
+        "mcp-session-id",
+        "mcp-method",
+        "mcp-name",
+    ]
+    async with httpx.AsyncClient(timeout=30) as http:
+        r = await http.options(
+            f"{base_url}/mcp",
+            headers={
+                "origin": "http://localhost:6274",
+                "access-control-request-method": "POST",
+                "access-control-request-headers": ", ".join(wanted),
+            },
+        )
+    assert r.status_code == 200, r.text
+    assert r.headers["access-control-allow-origin"] == "*"
+    allowed = {h.strip().lower() for h in r.headers["access-control-allow-headers"].split(",")}
+    assert set(wanted) <= allowed
+    methods = {m.strip() for m in r.headers["access-control-allow-methods"].split(",")}
+    assert {"GET", "POST", "DELETE", "OPTIONS"} <= methods
+    assert "access-control-allow-credentials" not in r.headers
+
+
+async def test_cors_headers_on_answers_and_on_401(base_url: str, mint_token: MintToken):
+    origin = {"origin": "http://localhost:6274"}
+    ok = await _post(base_url, {**origin, "authorization": f"Bearer {await mint_token()}"})
+    assert ok.status_code == 200
+    assert ok.headers["access-control-allow-origin"] == "*"
+    assert "mcp-session-id" in ok.headers["access-control-expose-headers"].lower()
+    denied = await _post(base_url, origin)
+    assert denied.status_code == 401
+    assert denied.headers["access-control-allow-origin"] == "*"
+
+
+@needs_local_server
+async def test_internal_tokens(base_url: str, mint_user: MintUser, mcp: McpFactory):
+    user = await mint_user(**VEG)
+    now = datetime.now(UTC)
+    good = mint_internal_token(user["user_id"], now)
+    async with mcp(good) as c:
+        assert (await call(c, "get_profile"))["profile"]["diet"] == "veg"
+
+    expired = mint_internal_token(user["user_id"], now - timedelta(minutes=10))
+    forged = good[:-4] + ("0000" if not good.endswith("0000") else "1111")
+    other_user = good.replace(user["user_id"], "usr_" + "0" * 24, 1)  # signature no longer fits
+    for token in (expired, forged, other_user):
+        r = await _post(base_url, {"authorization": f"Bearer {token}"})
+        assert r.status_code == 401, token
+        assert r.headers["www-authenticate"].startswith("Bearer")
+
+
+# --- the tool list -------------------------------------------------------------------------
+
+
+async def test_lists_twelve_typed_tools(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token()) as c:
+        tools = await c.list_tools()
+        assert len(tools) == 12
+        add = next(t for t in tools if t.name == "add_to_cart")
+        assert "dish_id" in add.input_schema["properties"]
+        assert add.output_schema is not None and add.output_schema["type"] == "object"
+        assert add.annotations is not None
+
+
+async def test_every_tool_matches_the_registry(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token()) as c:
+        tools = await c.list_tools()
+    assert [t.name for t in tools] == EXPECTED_TOOLS
+    for t in tools:
+        spec = TOOLS_BY_NAME[t.name]
+        assert t.title == spec.title
+        assert t.description == spec.description
+        assert t.annotations is not None
+        assert t.annotations.model_dump(exclude_none=True, by_alias=True) == spec.annotations
+        # The input model's fields are the top-level arguments, not wrapped in an object.
+        assert t.input_schema["type"] == "object"
+        assert set(t.input_schema.get("properties", {})) == set(spec.input.model_fields)
+        required = {n for n, f in spec.input.model_fields.items() if f.is_required()}
+        assert set(t.input_schema.get("required", [])) == required
+        assert t.output_schema is not None and t.output_schema["type"] == "object"
+        assert {"ok", "error", "messages"} <= set(t.output_schema["properties"])
+        assert set(t.output_schema["properties"]) == set(spec.output.model_fields)
+        assert "anyOf" not in t.output_schema and "oneOf" not in t.output_schema
+
+
+# --- calling tools -------------------------------------------------------------------------
+
+
+async def test_the_briefs_flow(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        assert len((await call(c, "get_menu", restaurant_id="R001"))["dishes"]) == 25
+        assert (await call(c, "add_to_cart", dish_id="D0001"))["cart"]["bill"]["total"] == 343
+        p = await call(c, "preview_order")
+        placed = await call(c, "place_order", confirmation_id=p["confirmation_id"])
+        assert placed["order"]["status"] == "PLACED"
+        order_id = placed["order"]["order_id"]
+        assert (await call(c, "track_order"))["order"]["order_id"] == order_id
+        cancelled = await call(c, "cancel_order", order_id=order_id)
+        assert cancelled["order"]["status"] == "CANCELLED"
+
+
+async def test_results_fit_the_advertised_schemas(mcp: McpFactory, mint_token: MintToken):
+    """What a strict client (the Inspector, say) checks: every result, success or failure,
+    validates against the outputSchema that tools/list advertised."""
+    async with mcp(await mint_token(**VEG)) as c:
+        schemas = {t.name: t.output_schema for t in await c.list_tools()}
+        results = [
+            ("search_restaurants", await call(c, "search_restaurants", query="dosa")),
+            ("get_menu", await call(c, "get_menu", restaurant_id="R001")),
+            ("add_to_cart", await call(c, "add_to_cart", dish_id="D0001")),
+            ("view_cart", await call(c, "view_cart")),
+            ("get_profile", await call(c, "get_profile")),
+            ("preview_order", preview := await call(c, "preview_order")),
+            ("place_order", await call(c, "place_order", confirmation_id="cnf_nope")),
+            (
+                "place_order",
+                await call(c, "place_order", confirmation_id=preview["confirmation_id"]),
+            ),
+            ("track_order", await call(c, "track_order")),
+            ("list_orders", await call(c, "list_orders")),
+            ("update_cart_item", await call(c, "update_cart_item", dish_id="D0001")),
+            ("clear_cart", await call(c, "clear_cart")),
+        ]
+    assert len(results[1][1]["dishes"]) == 25
+    for name, body in results:
+        schema = schemas[name]
+        assert schema is not None
+        jsonschema.Draft202012Validator(schema).validate(body)
+
+
+async def test_results_are_structured_and_json_text(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        result = await call_result(c, "view_cart")
+    assert result.is_error is False
+    assert result.structured_content is not None and result.structured_content["ok"] is True
+    assert len(result.content) == 1
+    assert json.loads(_text(result)) == result.structured_content
+
+
+async def test_sloppy_arguments_reach_our_validation(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        out = await call(c, "add_to_cart", dish_id=" d0001 ", quantity="2", note="extra key")
+        assert out["ok"] is True, out
+        assert [(ln["dish_id"], ln["quantity"]) for ln in out["cart"]["lines"]] == [("D0001", 2)]
+        assert (await call(c, "get_menu", restaurant_id="r001", veg_only="true"))["ok"] is True
+
+
+async def test_invalid_input_is_a_tool_error(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        result = await call_result(c, "add_to_cart", quantity="lots")
+    assert result.is_error is True
+    assert result.structured_content is not None
+    assert result.structured_content["error"]["code"] == "invalid_input"
+    fields = {e["field"] for e in result.structured_content["error"]["details"]["errors"]}
+    assert fields == {"dish_id", "quantity"}
+
+
+async def test_business_failures_are_tool_errors(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+        result = await call_result(c, "place_order", confirmation_id="cnf_made_up")
+    assert result.is_error is True
+    body = result.structured_content
+    assert body is not None
+    assert body["ok"] is False and body["error"]["code"] == "confirmation_invalid"
+    assert json.loads(_text(result)) == body
+    # The failure envelope fits the advertised output schema too.
+    jsonschema.validate(body, tools["place_order"].output_schema or {})
+
+
+async def test_a_diet_conflict_is_a_tool_error(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        menu = await call(c, "get_menu", restaurant_id="R001")
+        blocked = next(d for d in menu["dishes"] if not d["compatible"])
+        result = await call_result(c, "add_to_cart", dish_id=blocked["id"])
+    assert result.is_error is True
+    assert result.structured_content is not None
+    code = result.structured_content["error"]["code"]
+    assert code in {"diet_conflict", "allergen_conflict"}
+    assert code == blocked["blocked_reasons"][0]["code"]
+
+
+async def test_unknown_tool_is_a_tool_error(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token()) as c:
+        result = await call_result(c, "drop_tables")
+    # FastMCP answers this itself, before any tool runs: a tool error, not a protocol error.
+    assert result.is_error is True
+    assert "drop_tables" in _text(result)
+
+
+async def test_two_tokens_are_isolated(mcp: McpFactory, mint_token: MintToken):
+    token_a, token_b = await mint_token(**VEG), await mint_token(**VEG)
+    async with mcp(token_a) as a, mcp(token_b) as b:
+        assert (await call(a, "add_to_cart", dish_id="D0001"))["cart"]["item_count"] == 1
+        assert (await call(b, "view_cart"))["cart"]["item_count"] == 0
+
+        preview = await call(a, "preview_order")
+        stolen = await call_result(b, "place_order", confirmation_id=preview["confirmation_id"])
+        assert stolen.is_error is True
+        assert stolen.structured_content is not None
+        assert stolen.structured_content["error"]["code"] == "confirmation_invalid"
+
+        placed = await call(a, "place_order", confirmation_id=preview["confirmation_id"])
+        order_id = placed["order"]["order_id"]
+        for name in ("track_order", "cancel_order"):
+            other = await call_result(b, name, order_id=order_id)
+            assert other.is_error is True, name
+            assert other.structured_content is not None
+            assert other.structured_content["error"]["code"] == "not_found"
+        assert (await call(b, "list_orders"))["orders"] == []
+        assert (await call(a, "track_order"))["order"]["status"] == "PLACED"
+
+
+async def test_a_user_id_argument_is_ignored(mcp: McpFactory, mint_user: MintUser):
+    a, b = await mint_user(**VEG), await mint_user(**VEG)
+    async with mcp(a["token"]) as c:
+        await call(c, "add_to_cart", dish_id="D0001", user_id=b["user_id"])
+    async with mcp(b["token"]) as c:
+        assert (await call(c, "view_cart"))["cart"]["item_count"] == 0
+
+
+async def test_reaches_delivered(mcp: McpFactory, mint_token: MintToken):
+    async with mcp(await mint_token(**VEG)) as c:
+        await call(c, "add_to_cart", dish_id="D0001")
+        p = await call(c, "preview_order")
+        order_id = (await call(c, "place_order", confirmation_id=p["confirmation_id"]))["order"][
+            "order_id"
+        ]
+        seen: list[str] = []
+
+        async def delivered() -> bool:
+            order = (await call(c, "track_order", order_id=order_id))["order"]
+            if not seen or seen[-1] != order["status"]:
+                seen.append(order["status"])
+            return order["status"] == "DELIVERED"
+
+        assert await wait_until(delivered, within=45), seen
+    assert seen[0] == "PLACED" and seen[-1] == "DELIVERED"
+
+
+def _text(result: CallToolResult) -> str:
+    """The text of a result's first content block, which must be text."""
+    block = result.content[0]
+    assert isinstance(block, TextContent), block
+    return block.text
+
+
+def _rpc_result(r: httpx.Response) -> dict[str, Any]:
+    """The JSON-RPC result from a JSON or a single-event SSE answer."""
+    if r.headers["content-type"].startswith("text/event-stream"):
+        data = [ln[5:].strip() for ln in r.text.splitlines() if ln.startswith("data:")]
+        return json.loads(data[-1])["result"]
+    return r.json()["result"]
