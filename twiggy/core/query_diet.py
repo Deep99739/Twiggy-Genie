@@ -1,0 +1,202 @@
+"""Diet and allergen words in a search query, read as extra narrowing filters.
+
+They only ever narrow a search; the saved profile always applies on top of them.
+
+The query is tokenised once (lower-case words, plus "," "&" "/" as their own tokens)
+and read left to right by a small state machine:
+
+- FOOD: ordinary words. Here a diet word sets a filter, a negation opens a list, an
+  allergen run followed by a marker ("nut egg free", "dairy, gluten & egg free",
+  "eggless") is excluded, and everything else that is not filler, a joiner or a marker
+  is a food word. Joiners and markers are never food words.
+- NEGATED: just read "no", "without", "not" or "allergic to". The next word (fillers
+  skipped) is the first item.
+- ITEM: just read an item of a negated list. The list continues only across a joiner
+  ("," "&" "/" "and" "or"); anything else ends it without being consumed.
+- JOINED: just read a joiner inside a negated list. The next word is another item.
+
+An item is an allergen (excluded) or a food word, which cannot be filtered: it is
+dropped and reported as not applied ("no chicken"). A negation, a diet word or a marker
+always ends a list unconsumed, so "no egg, veg" is veg-only and excludes egg.
+"""
+
+import re
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from twiggy.core.policy import normalize_allergens
+from twiggy.core.types import Allergen
+
+FILLER_WORDS = frozenset(
+    {
+        *("food", "dish", "dishes", "meal", "meals", "restaurant", "restaurants", "place"),
+        *("the", "a", "an", "some", "any", "from", "near", "me", "for", "of", "and", "with"),
+        *("please", "order", "get", "want", "i", "something", "best"),
+    }
+)
+
+_TOKEN = re.compile(r"[a-z0-9]+|[,&/]")
+_JOINERS = frozenset({",", "&", "/", "and", "or"})
+_NEGATIONS = frozenset({"no", "without", "not", "allergic"})
+_MARKERS = frozenset({"free", "less"})
+_VEG_WORDS = frozenset({"veg", "vegetarian"})
+# "paneer less spicy" asks for milder food, not for no dairy.
+_TASTE_WORDS = frozenset({"spicy", "spice", "oil", "oily", "sweet", "salt", "salty", "sugar"})
+
+
+@dataclass(frozen=True)
+class QueryDiet:
+    """What a query asks for beyond the saved profile, and its remaining food words."""
+
+    veg_only: bool = False
+    jain_only: bool = False
+    exclude: tuple[Allergen, ...] = ()
+    # Negated phrases that are not allergens ("no chicken"): reported, never applied.
+    not_applied: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        if self.veg_only:
+            parts.append("vegetarian only")
+        if self.jain_only:
+            parts.append("Jain-friendly only")
+        if self.exclude:
+            parts.append(f"excluding {', '.join(a.replace('_', ' ') for a in self.exclude)}")
+        return "; ".join(parts)
+
+
+class _State(Enum):
+    FOOD = auto()
+    NEGATED = auto()
+    ITEM = auto()
+    JOINED = auto()
+
+
+def _allergen(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
+    """Tracked tags named at tokens[i] ("tree nut", "nuts", "egg"), with the words used."""
+    for length in (2, 1):
+        if i + length <= len(tokens):
+            term = " ".join(tokens[i : i + length])
+            for candidate in (term, f"{term}s"):
+                tags, _ = normalize_allergens([candidate])
+                if tags:
+                    return tags, length
+    return None
+
+
+def _diet(tokens: list[str], i: int) -> tuple[str, int] | None:
+    """The diet word at tokens[i] ("veg", "jain", "vegan" or "nonveg"), with the words used."""
+    t = tokens[i]
+    after = tokens[i + 1] if i + 1 < len(tokens) else None
+    if t == "nonveg":
+        return "nonveg", 1
+    if t == "non" and after in _VEG_WORDS:
+        return "nonveg", 2
+    if t in _VEG_WORDS:
+        return "veg", 2 if after == "only" else 1
+    if t in ("jain", "vegan"):
+        return t, 1
+    return None
+
+
+def _negation(tokens: list[str], i: int) -> int:
+    """How many words the negation at tokens[i] uses ("allergic to" is two), or 0."""
+    if tokens[i] not in _NEGATIONS:
+        return 0
+    return 2 if tokens[i] == "allergic" and tokens[i + 1 : i + 2] == ["to"] else 1
+
+
+def _is_marker(tokens: list[str], i: int, terms: int) -> bool:
+    """Whether tokens[i] marks the `terms` allergens before it as excluded."""
+    if i >= len(tokens) or tokens[i] not in _MARKERS:
+        return False
+    after = tokens[i + 1] if i + 1 < len(tokens) else None
+    # A single word before "less spicy" is food made milder; a list is not.
+    return tokens[i] == "free" or after not in _TASTE_WORDS or terms > 1
+
+
+def _marked_run(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
+    """Allergens from tokens[i] up to a marker, joined or adjacent; tags and the end."""
+    tags: list[Allergen] = []
+    terms, j = 0, i
+    while found := _allergen(tokens, j):
+        tags += found[0]
+        terms, j = terms + 1, j + found[1]
+        k = j
+        while k < len(tokens) and tokens[k] in _JOINERS:
+            k += 1
+        if not _allergen(tokens, k):
+            break
+        j = k
+    return (tags, j + 1) if terms and _is_marker(tokens, j, terms) else None
+
+
+def _suffix_less(token: str) -> list[Allergen] | None:
+    """Tags for "<allergen>less" written as one word ("eggless", "nutless")."""
+    if len(token) > 4 and token.endswith("less") and (found := _allergen([token[:-4]], 0)):
+        return found[0]
+    return None
+
+
+def parse_query_diet(query: str | None) -> QueryDiet:
+    """Read diet and allergen words out of a search query (see the module docstring)."""
+    tokens = _TOKEN.findall((query or "").lower())
+    veg = jain = False
+    exclude: set[Allergen] = set()
+    not_applied: list[str] = []
+    words: list[str] = []
+    state, negation, i = _State.FOOD, "", 0
+    while i < len(tokens):
+        t = tokens[i]
+        if state is not _State.FOOD:
+            if t in _JOINERS:
+                # A negation straight before a joiner negates nothing; the joiner is stray.
+                state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
+                i += 1
+            elif t in FILLER_WORDS:
+                i += 1
+            elif _negation(tokens, i) or t in _MARKERS:
+                state = _State.FOOD  # ends the list; read again as an ordinary word
+            elif diet := _diet(tokens, i):
+                if state is _State.NEGATED:  # "not veg": no diet filter either way
+                    i += diet[1]
+                state = _State.FOOD
+            elif state is _State.ITEM:
+                state = _State.FOOD  # no joiner: the list is over
+            elif found := _allergen(tokens, i):
+                exclude.update(found[0])
+                state, i = _State.ITEM, i + found[1]
+            else:
+                not_applied.append(f"{negation} {t}")
+                state, i = _State.ITEM, i + 1
+            continue
+
+        if n := _negation(tokens, i):
+            negation = " ".join(tokens[i : i + n])
+            state, i = _State.NEGATED, i + n
+        elif diet := _diet(tokens, i):
+            kind, n = diet
+            veg = veg or kind in ("veg", "vegan")
+            jain = jain or kind == "jain"
+            if kind == "vegan":
+                exclude.update(("dairy", "egg"))
+            i += n
+        elif run := _marked_run(tokens, i):
+            exclude.update(run[0])
+            i = run[1]
+        elif tags := _suffix_less(t):
+            exclude.update(tags)
+            i += 1
+        else:
+            standalone_marker = _is_marker(tokens, i, 0)
+            if not (t in _JOINERS or t in FILLER_WORDS or standalone_marker):
+                words.append(t)
+            i += 1
+    return QueryDiet(
+        veg_only=veg,
+        jain_only=jain,
+        exclude=tuple(sorted(exclude)),
+        not_applied=tuple(dict.fromkeys(not_applied)),
+        words=tuple(words),
+    )
