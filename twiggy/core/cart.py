@@ -122,13 +122,42 @@ async def _default_origin(ctx: Ctx) -> LatLng | None:
     return LatLng(lat=address.lat, lng=address.lng)
 
 
-def _distance(origin: LatLng, restaurant: Restaurant) -> tuple[float, int]:
+def restaurant_distance(origin: LatLng, restaurant: Restaurant) -> tuple[float, int]:
     km = haversine_km(origin, LatLng(lat=restaurant.lat, lng=restaurant.lng))
     return round(km, 1), travel_minutes(km)
 
 
 def _subtotal(lines: list[tuple[CartLine, Dish]]) -> int:
     return sum(dish.price * line.quantity for line, dish in lines)
+
+
+def line_views(lines: list[tuple[CartLine, Dish]]) -> list[CartLineView]:
+    """The cart lines as shown to the caller, priced at the dish's current price."""
+    return [
+        CartLineView(
+            line_id=line.id,
+            dish_id=dish.id,
+            name=dish.name,
+            quantity=line.quantity,
+            unit_price=dish.price,
+            line_total=dish.price * line.quantity,
+            veg_type=dish.veg_type,
+            spice_level=dish.spice_level,
+            allergens=list(dish.allergens),
+        )
+        for line, dish in lines
+    ]
+
+
+def bill_for(lines: list[tuple[CartLine, Dish]]) -> Bill:
+    subtotal = _subtotal(lines)
+    return Bill(subtotal=subtotal, delivery_fee=DELIVERY_FEE_INR, total=subtotal + DELIVERY_FEE_INR)
+
+
+def eta_for(lines: list[tuple[CartLine, Dish]], travel: int | None) -> int | None:
+    """Slowest dish plus travel; None with no lines or an unknown travel time."""
+    max_prep = max((dish.prep_minutes for _, dish in lines), default=None)
+    return max_prep + travel if max_prep is not None and travel is not None else None
 
 
 def _empty_view() -> CartView:
@@ -157,10 +186,8 @@ async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
             origin = await _default_origin(ctx)
             km = 0.0  # with no address, distance is unknown: only the closed check applies
             if origin is not None:
-                km, travel = _distance(origin, restaurant)
+                km, travel = restaurant_distance(origin, restaurant)
             messages.extend(restaurant_messages(restaurant, km, travel or 0))
-        subtotal = _subtotal(loaded.lines)
-        max_prep = max((dish.prep_minutes for _, dish in loaded.lines), default=None)
         view = CartView(
             cart_id=loaded.cart.id,
             version=loaded.cart.version,
@@ -171,28 +198,9 @@ async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
                 if restaurant is not None
                 else None
             ),
-            lines=[
-                CartLineView(
-                    line_id=line.id,
-                    dish_id=dish.id,
-                    name=dish.name,
-                    quantity=line.quantity,
-                    unit_price=dish.price,
-                    line_total=dish.price * line.quantity,
-                    veg_type=dish.veg_type,
-                    spice_level=dish.spice_level,
-                    allergens=list(dish.allergens),
-                )
-                for line, dish in loaded.lines
-            ],
-            bill=Bill(
-                subtotal=subtotal,
-                delivery_fee=DELIVERY_FEE_INR,
-                total=subtotal + DELIVERY_FEE_INR,
-            ),
-            eta_minutes=(
-                max_prep + travel if max_prep is not None and travel is not None else None
-            ),
+            lines=line_views(loaded.lines),
+            bill=bill_for(loaded.lines),
+            eta_minutes=eta_for(loaded.lines, travel),
             item_count=sum(line.quantity for line, _ in loaded.lines),
         )
         messages.extend(_conflict_message(loaded.lines, profile))
@@ -229,7 +237,7 @@ def _total_error(total: int) -> DomainError:
     )
 
 
-def _profile_reasons(dish: Dish, profile: Profile) -> list[BlockedReason]:
+def profile_reasons(dish: Dish, profile: Profile) -> list[BlockedReason]:
     """Why this dish does not fit the caller's diet and allergens; empty if it does."""
     return check_dish(
         veg_type=dish.veg_type,
@@ -246,7 +254,7 @@ def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> l
         f"{dish.name} no longer fits your profile "
         f"({'; '.join(r.detail.rstrip('.') for r in reasons)})"
         for _, dish in lines
-        if (reasons := _profile_reasons(dish, profile))
+        if (reasons := profile_reasons(dish, profile))
     ]
     if not found:
         return []
@@ -264,7 +272,7 @@ async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[Dis
     """Up to three dishes from the same restaurant that fit the profile, nearest in price."""
     origin = await _default_origin(ctx)
     restaurant = await ctx.session.get(Restaurant, dish.restaurant_id)
-    travel = _distance(origin, restaurant)[1] if origin and restaurant else 0
+    travel = restaurant_distance(origin, restaurant)[1] if origin and restaurant else 0
     menu = await ctx.session.scalars(select(Dish).where(Dish.restaurant_id == dish.restaurant_id))
     views = [view for view in (to_dish_view(d, profile, travel) for d in menu) if view.compatible]
     views.sort(key=lambda v: (abs(v.price - dish.price), -v.rating, v.id))
@@ -329,7 +337,7 @@ async def add_to_cart(
             details={"restaurant_id": restaurant.id},
         )
     profile = await get_profile(ctx)
-    reasons = _profile_reasons(dish, profile)
+    reasons = profile_reasons(dish, profile)
     if reasons:
         raise await _blocked_error(ctx, dish, profile, reasons)
     # This line alone already breaks the cap whatever the cart holds: refuse before a
@@ -425,7 +433,7 @@ async def update_cart_item(
         return await _result(ctx)  # nothing changes, so the version stays
     if quantity > line.quantity:
         profile = await get_profile(ctx)
-        reasons = _profile_reasons(dish, profile)
+        reasons = profile_reasons(dish, profile)
         if reasons:
             raise await _blocked_error(ctx, dish, profile, reasons, verb="increased")
         total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR

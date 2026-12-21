@@ -1,0 +1,271 @@
+"""Order previews and the confirmation ids that `place_order` requires.
+
+`preview_order` prices the caller's cart for one of their addresses and stores a quote
+bound to it: the cart version it saw and a SHA-256 hash of everything that was priced
+(user, restaurant, lines with unit prices, address, delivery fee, total). The quote's id
+is the confirmation id. `place_order` later recomputes the hash with `build_quote_input`
+and refuses if anything moved. Only one quote per user is active at a time: a new
+preview supersedes the earlier ones. Nothing here commits.
+"""
+
+import hashlib
+import json
+import secrets
+from datetime import UTC, timedelta
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import update
+
+from twiggy.core.cart import (
+    LoadedCart,
+    bill_for,
+    eta_for,
+    line_views,
+    load_active_cart,
+    profile_reasons,
+    restaurant_distance,
+)
+from twiggy.core.catalog import restaurant_messages, untracked_message
+from twiggy.core.constants import CONFIRMATION_TTL_SECONDS, REASK_THRESHOLD_INR
+from twiggy.core.errors import DomainError
+from twiggy.core.types import (
+    AddressView,
+    Bill,
+    CartLineView,
+    Ctx,
+    LatLng,
+    Message,
+    Profile,
+    RestaurantRef,
+)
+from twiggy.core.users import get_profile, resolve_address
+from twiggy.db.models import Address, Quote
+
+AckReason = Literal["above_2000", "above_profile_budget"]
+
+PLAIN_NEXT_STEP = (
+    "Show this preview to the user. Call place_order with this confirmation_id only after "
+    "they say yes."
+)
+
+
+class QuoteLine(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    dish_id: str
+    quantity: int
+    unit_price: int
+
+
+class QuoteInput(BaseModel):
+    """Everything a quote's hash covers."""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str
+    restaurant_id: str
+    lines: list[QuoteLine]
+    address_id: str
+    delivery_fee: int
+    total: int
+
+
+class OrderPreview(BaseModel):
+    restaurant: RestaurantRef
+    lines: list[CartLineView]
+    bill: Bill
+    deliver_to: AddressView
+    eta_minutes: int
+
+
+class PreviewResult(BaseModel):
+    confirmation_id: str
+    expires_at: str
+    expires_in_seconds: int
+    order_preview: OrderPreview
+    requires_acknowledgment: bool
+    acknowledgment_reasons: list[AckReason]
+    next_step: str
+    messages: list[Message]
+
+
+def compute_quote_hash(q: QuoteInput) -> str:
+    """SHA-256 hex of the canonical JSON of the quote input, lines sorted by dish id."""
+    data = q.model_dump()
+    data["lines"] = sorted(data["lines"], key=lambda line: line["dish_id"])
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def build_quote_input(ctx: Ctx, loaded: LoadedCart, address: Address) -> QuoteInput:
+    """What the caller's cart costs now, delivered to `address`, ready to hash."""
+    if loaded.cart.restaurant_id is None:
+        raise ValueError("a cart with no restaurant cannot be quoted")
+    bill = bill_for(loaded.lines)
+    return QuoteInput(
+        user_id=ctx.user_id,
+        restaurant_id=loaded.cart.restaurant_id,
+        lines=sorted(
+            (
+                QuoteLine(dish_id=dish.id, quantity=line.quantity, unit_price=dish.price)
+                for line, dish in loaded.lines
+            ),
+            key=lambda line: line.dish_id,
+        ),
+        address_id=address.id,
+        delivery_fee=bill.delivery_fee,
+        total=bill.total,
+    )
+
+
+def _check_max_total(max_total: object) -> None:
+    if max_total is None:
+        return
+    if isinstance(max_total, bool) or not isinstance(max_total, int) or max_total < 0:
+        raise DomainError(
+            "invalid_input",
+            "max_total must be a whole, non-negative number of rupees.",
+            details={"field": "max_total"},
+        )
+
+
+def _conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError | None:
+    """The cart lines that no longer fit the caller's current profile, as one error."""
+    conflicts = [
+        (line, dish, reasons)
+        for line, dish in loaded.lines
+        if (reasons := profile_reasons(dish, profile))
+    ]
+    if not conflicts:
+        return None
+    described = "; ".join(
+        f"{dish.name} ({'; '.join(r.detail.rstrip('.') for r in reasons)})"
+        for _, dish, reasons in conflicts
+    )
+    return DomainError(
+        conflicts[0][2][0].code,
+        f"Your cart has dishes that no longer fit your profile: {described}. "
+        "Remove them before ordering.",
+        details={
+            "conflicts": [
+                {
+                    "line_id": line.id,
+                    "dish_id": dish.id,
+                    "name": dish.name,
+                    "blocked_reasons": [r.model_dump() for r in reasons],
+                }
+                for line, dish, reasons in conflicts
+            ]
+        },
+    )
+
+
+def _ack_reasons(total: int, budget: int | None) -> list[AckReason]:
+    reasons: list[AckReason] = []
+    if total > REASK_THRESHOLD_INR:
+        reasons.append("above_2000")
+    if budget is not None and total > budget:
+        reasons.append("above_profile_budget")
+    return reasons
+
+
+def _next_step(total: int, reasons: list[AckReason], budget: int | None) -> str:
+    if not reasons:
+        return PLAIN_NEXT_STEP
+    limits = []
+    if "above_2000" in reasons:
+        limits.append(f"₹{REASK_THRESHOLD_INR:,}")
+    if "above_profile_budget" in reasons:
+        limits.append(f"the user's ₹{budget:,} budget")
+    return (
+        f"Total ₹{total:,} is above {' and '.join(limits)}. Show the user this exact total "
+        "and ask them to confirm it. place_order will ask you to confirm once more."
+    )
+
+
+async def preview_order(
+    ctx: Ctx, *, address_id: str | None = None, max_total: int | None = None
+) -> PreviewResult:
+    """Price the caller's cart for an address and issue a ten-minute confirmation id.
+
+    Refuses an empty cart, a closed restaurant, any line that no longer fits the
+    current profile, an address that is not the caller's, and a total above
+    `max_total`. A refused preview changes nothing; a successful one supersedes the
+    caller's earlier active quotes.
+    """
+    _check_max_total(max_total)
+    # Locked so the version stored with the quote is the one that was priced.
+    loaded = await load_active_cart(ctx, for_update=True)
+    if loaded is None or not loaded.lines:
+        raise DomainError("cart_empty", "Your cart is empty. Add dishes before previewing.")
+    restaurant = loaded.restaurant
+    if restaurant is None:  # the foreign key forbids this; refuse rather than trust it
+        raise DomainError("cart_empty", "Your cart has no restaurant. Add dishes again.")
+    if not restaurant.is_open:
+        raise DomainError(
+            "restaurant_closed",
+            f"{restaurant.name} is closed now and cannot take orders.",
+            details={"restaurant_id": restaurant.id},
+        )
+    profile = await get_profile(ctx)
+    if (conflict := _conflict_error(loaded, profile)) is not None:
+        raise conflict
+    address = await resolve_address(ctx, address_id)
+
+    quote_input = build_quote_input(ctx, loaded, address)
+    total = quote_input.total
+    if max_total is not None and total > max_total:
+        raise DomainError(
+            "over_request_budget",
+            f"The total is ₹{total:,}, above the ₹{max_total:,} limit for this request.",
+            details={"total": total, "max_total": max_total},
+        )
+
+    await ctx.session.execute(
+        update(Quote)
+        .where(Quote.user_id == ctx.user_id, Quote.status == "active")
+        .values(status="superseded")
+    )
+    reasons = _ack_reasons(total, profile.budget)
+    expires_at = ctx.now().astimezone(UTC) + timedelta(seconds=CONFIRMATION_TTL_SECONDS)
+    quote = Quote(
+        id=f"cnf_{secrets.token_hex(16)}",
+        user_id=ctx.user_id,
+        cart_id=loaded.cart.id,
+        cart_version=loaded.cart.version,
+        quote_hash=compute_quote_hash(quote_input),
+        address_id=address.id,
+        total=total,
+        requires_ack=bool(reasons),
+        ack_reasons=list(reasons),
+        ack_challenged_at=None,
+        status="active",
+        expires_at=expires_at,
+        order_id=None,
+    )
+    ctx.session.add(quote)
+    await ctx.session.flush()
+
+    km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
+    eta = eta_for(loaded.lines, travel)
+    assert eta is not None  # the cart has lines and the travel time is known
+    messages = [*restaurant_messages(restaurant, km, travel), *untracked_message(profile)]
+    return PreviewResult(
+        confirmation_id=quote.id,
+        expires_at=expires_at.isoformat(),
+        expires_in_seconds=CONFIRMATION_TTL_SECONDS,
+        order_preview=OrderPreview(
+            restaurant=RestaurantRef(id=restaurant.id, name=restaurant.name),
+            lines=line_views(loaded.lines),
+            bill=bill_for(loaded.lines),
+            deliver_to=AddressView(
+                address_id=address.id, label=address.label, line=address.line, city=address.city
+            ),
+            eta_minutes=eta,
+        ),
+        requires_acknowledgment=bool(reasons),
+        acknowledgment_reasons=reasons,
+        next_step=_next_step(total, reasons, profile.budget),
+        messages=messages,
+    )
