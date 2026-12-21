@@ -1,6 +1,7 @@
 """Web accounts: sign-up, login sessions, onboarding, addresses and personal tokens."""
 
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select, text
@@ -18,14 +19,18 @@ from twiggy.core.accounts import (
     revoke_personal_token,
     session_user,
     sign_up,
+    update_web_address,
     update_web_profile,
 )
+from twiggy.core.cart import add_to_cart
 from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
 from twiggy.core.errors import DomainError
+from twiggy.core.orders import place_order
+from twiggy.core.quotes import preview_order
 from twiggy.core.tokens import hash_token, verify_bearer
 from twiggy.core.types import Ctx
-from twiggy.core.users import create_eval_user, list_addresses
-from twiggy.db.models import Address, ApiToken, Session, User
+from twiggy.core.users import create_eval_user, get_profile, list_addresses
+from twiggy.db.models import Address, ApiToken, Quote, Session, User
 from twiggy.db.models import Profile as ProfileRow
 
 PASSWORD = "correct horse"
@@ -308,3 +313,129 @@ async def test_personal_token_list_hides_eval_tokens(db: AsyncSession, clock: Cl
     assert await list_personal_tokens(db, u.user_id) == []
     kinds = (await db.scalars(select(ApiToken.kind).where(ApiToken.user_id == u.user_id))).all()
     assert kinds == ["eval"]
+
+
+# --- the default address follows the user -------------------------------------------------------
+
+
+async def _defaults(db: AsyncSession, user_id: str) -> list[Address]:
+    query = select(Address).where(Address.user_id == user_id, Address.is_default.is_(True))
+    return list((await db.scalars(query)).all())
+
+
+async def test_city_change_moves_the_starting_home(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    before = (await get_profile(ctx)).default_address
+    assert before is not None and before.city == "Bengaluru"
+    profile, _ = await update_web_profile(ctx, {"city": "pune"})
+    after = profile.default_address
+    assert after is not None and after.address_id == before.address_id
+    assert (after.label, after.line, after.city) == ("Home", "Pune city centre", "Pune")
+    row = await db.get(Address, after.address_id)
+    centroid = CITY_CENTROIDS["Pune"]
+    assert row is not None and (row.lat, row.lng) == (centroid.lat, centroid.lng)
+
+
+async def test_city_change_moves_an_only_address(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    home = await db.scalar(select(Address).where(Address.user_id == ctx.user_id))
+    assert home is not None
+    home.line, home.lat, home.lng = "12 Brigade Road", 12.97, 77.61
+    await db.flush()
+    profile, _ = await update_web_profile(ctx, {"city": "Delhi"})
+    assert profile.default_address is not None
+    assert (profile.default_address.city, profile.default_address.line) == (
+        "Delhi",
+        "Delhi city centre",
+    )
+
+
+async def test_city_change_leaves_a_chosen_address_alone(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    work, _ = await add_web_address(
+        ctx, {"label": "Work", "line": "MG Road", "city": "Bengaluru", "make_default": True}
+    )
+    profile, _ = await update_web_profile(ctx, {"city": "Pune"})
+    assert profile.default_address == work  # a real address the user picked stays put
+    profile, _ = await update_web_profile(ctx, {"city": "Pune", "diet": "veg"})
+    assert profile.default_address == work
+
+
+async def test_same_city_does_not_touch_the_address(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    home = await db.scalar(select(Address).where(Address.user_id == ctx.user_id))
+    assert home is not None
+    home.line = "My own words"
+    await db.flush()
+    profile, _ = await update_web_profile(ctx, {"city": "Bangalore"})
+    assert profile.default_address is not None
+    assert profile.default_address.line == "My own words"
+
+
+async def test_moving_the_address_supersedes_its_confirmation(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    await add_to_cart(ctx, dish_id="D0001")
+    preview = await preview_order(ctx)
+    await update_web_profile(ctx, {"city": "Pune"})
+    quote = await db.get(Quote, preview.confirmation_id)
+    assert quote is not None and quote.status == "superseded"
+    with pytest.raises(DomainError) as e:
+        await place_order(ctx, confirmation_id=preview.confirmation_id)
+    assert e.value.code == "confirmation_superseded"
+
+
+async def test_add_address_make_default(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    flat, _ = await add_web_address(
+        ctx, {"label": "Flat", "line": "FC Road", "city": "Pune", "make_default": True}
+    )
+    assert [a.id for a in await _defaults(db, ctx.user_id)] == [flat.address_id]
+    assert (await get_profile(ctx)).default_address == flat
+    other, _ = await add_web_address(ctx, {"label": "Gym", "line": "JM Road", "city": "Pune"})
+    assert [a.id for a in await _defaults(db, ctx.user_id)] == [flat.address_id]
+    assert other.address_id != flat.address_id
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, "yes"])
+async def test_make_default_must_be_a_boolean(db: AsyncSession, clock: Clock, value: object):
+    ctx = await _ctx(db, clock)
+    with pytest.raises(DomainError) as e:
+        await add_web_address(
+            ctx, {"label": "Flat", "line": "FC Road", "city": "Pune", "make_default": value}
+        )
+    assert e.value.code == "invalid_input"
+    assert (e.value.details or {}).get("field") == "make_default"
+
+
+async def test_update_web_address_sets_the_default(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    flat, _ = await add_web_address(ctx, {"label": "Flat", "line": "FC Road", "city": "Pune"})
+    view, messages = await update_web_address(ctx, flat.address_id, {"make_default": True})
+    assert view == flat and messages == []
+    assert [a.id for a in await _defaults(db, ctx.user_id)] == [flat.address_id]
+    # Idempotent.
+    await update_web_address(ctx, flat.address_id, {"make_default": True})
+    assert [a.id for a in await _defaults(db, ctx.user_id)] == [flat.address_id]
+
+
+@pytest.mark.parametrize("raw", [{}, {"make_default": False}, {"make_default": "true"}, []])
+async def test_update_web_address_needs_make_default_true(db: AsyncSession, clock: Clock, raw: Any):
+    ctx = await _ctx(db, clock)
+    home = (await get_profile(ctx)).default_address
+    assert home is not None
+    with pytest.raises(DomainError) as e:
+        await update_web_address(ctx, home.address_id, raw)
+    assert e.value.code == "invalid_input"
+
+
+async def test_update_web_address_only_for_own_addresses(db: AsyncSession, clock: Clock):
+    mine = await _ctx(db, clock)
+    other = Ctx(session=db, user_id=await _sign_up(db, clock, "ravi@example.in"), now=clock.now)
+    theirs = (await get_profile(other)).default_address
+    assert theirs is not None
+    for address_id in (theirs.address_id, "adr_missing"):
+        with pytest.raises(DomainError) as e:
+            await update_web_address(mine, address_id, {"make_default": True})
+        assert e.value.code == "address_not_found"
+    assert [a.id for a in await _defaults(db, other.user_id)] == [theirs.address_id]
+    assert len(await _defaults(db, mine.user_id)) == 1

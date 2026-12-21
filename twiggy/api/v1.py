@@ -32,6 +32,7 @@ from twiggy.core.accounts import (
     list_personal_tokens,
     mint_personal_token,
     revoke_personal_token,
+    update_web_address,
     update_web_profile,
 )
 from twiggy.core.errors import DomainError
@@ -262,6 +263,19 @@ async def add_address(request: Request, user_id: UserDep, clock: ClockDep) -> JS
 
     async def work(ctx: Ctx) -> BaseModel:
         address, messages = await add_web_address(ctx, body)
+        return _AddressResult(address=address, messages=messages)
+
+    return await _run_service(request, user_id, clock, AddressOutput, work)
+
+
+@router.patch("/addresses/{address_id}")
+async def update_address(
+    address_id: str, request: Request, user_id: UserDep, clock: ClockDep
+) -> JSONResponse:
+    body = await _body(request)
+
+    async def work(ctx: Ctx) -> BaseModel:
+        address, messages = await update_web_address(ctx, address_id, body)
         return _AddressResult(address=address, messages=messages)
 
     return await _run_service(request, user_id, clock, AddressOutput, work)

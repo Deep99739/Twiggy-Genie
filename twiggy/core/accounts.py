@@ -31,9 +31,11 @@ from twiggy.core.users import (
     DEFAULT_DIET,
     UNSET,
     add_address,
+    centroid_home,
+    set_default_address,
     update_profile,
 )
-from twiggy.db.models import Address, ApiToken, Session, User
+from twiggy.db.models import ApiToken, Session, User
 from twiggy.db.models import Profile as ProfileRow
 
 MIN_PASSWORD_CHARS = 8
@@ -147,7 +149,6 @@ async def sign_up(
     except IntegrityError:
         raise duplicate from None  # the database error names the email; drop it
 
-    centroid = CITY_CENTROIDS[DEFAULT_CITY]
     session.add(
         ProfileRow(
             user_id=user_id,
@@ -160,18 +161,7 @@ async def sign_up(
             onboarded=False,
         )
     )
-    session.add(
-        Address(
-            id=new_id("adr"),
-            user_id=user_id,
-            label="Home",
-            line=f"{DEFAULT_CITY} city centre",
-            city=DEFAULT_CITY,
-            lat=centroid.lat,
-            lng=centroid.lng,
-            is_default=True,
-        )
-    )
+    session.add(centroid_home(user_id, DEFAULT_CITY))
     await session.flush()
     return user_id
 
@@ -318,6 +308,7 @@ async def add_web_address(ctx: Ctx, raw: dict[str, Any]) -> tuple[AddressView, l
     if city is None:
         raise _invalid("city", "We deliver only in these cities.", allowed=ALLOWED_CITIES)
 
+    make_default = _make_default(raw)
     lat_raw, lng_raw = raw.get("lat"), raw.get("lng")
     if (lat_raw is None) != (lng_raw is None):
         raise _invalid("lat", "Give both lat and lng, or neither.")
@@ -339,8 +330,29 @@ async def add_web_address(ctx: Ctx, raw: dict[str, Any]) -> tuple[AddressView, l
                     path="lat",
                 )
             )
-    view = await add_address(ctx, label=label, line=line, city=city, lat=lat, lng=lng)
+    view = await add_address(
+        ctx, label=label, line=line, city=city, lat=lat, lng=lng, make_default=make_default
+    )
     return view, messages
+
+
+def _make_default(raw: dict[str, Any]) -> bool:
+    value = raw.get("make_default", False)
+    if not isinstance(value, bool):
+        raise _invalid("make_default", "make_default must be true or false.")
+    return value
+
+
+async def update_web_address(
+    ctx: Ctx, address_id: str, raw: dict[str, Any]
+) -> tuple[AddressView, list[Message]]:
+    """Change one of the caller's addresses. Only `{"make_default": true}` is supported:
+    a default is replaced by choosing another, never by un-setting it."""
+    if not isinstance(raw, dict):
+        raise _invalid("(body)", "The request body must be a JSON object.")
+    if _make_default(raw) is not True:
+        raise _invalid("make_default", 'Send {"make_default": true} to make this the default.')
+    return await set_default_address(ctx, address_id), []
 
 
 # --- personal API tokens ------------------------------------------------------------------------

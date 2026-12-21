@@ -82,6 +82,15 @@ class Profile(Base):
 
 class Address(Base):
     __tablename__ = "addresses"
+    __table_args__ = (
+        # At most one default per user; a new default clears the old one first.
+        Index(
+            "uq_addresses_user_id_default",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_default"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(

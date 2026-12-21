@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Final, Literal, get_args
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.core.constants import CITY_CENTROIDS
@@ -20,7 +20,7 @@ from twiggy.core.geo import normalize_city
 from twiggy.core.policy import normalize_allergens, normalize_diet
 from twiggy.core.tokens import mint_api_token, new_id
 from twiggy.core.types import AddressView, Allergen, City, Ctx, Diet, Profile
-from twiggy.db.models import Address, User
+from twiggy.db.models import Address, Quote, User
 from twiggy.db.models import Profile as ProfileRow
 
 
@@ -30,6 +30,8 @@ class _Unset(Enum):
 
 UNSET: Final = _Unset.UNSET
 """Marks an argument that was not given, where None is itself a meaningful value."""
+
+HOME_LABEL = "Home"
 
 DEFAULT_DIET: Diet = "nonveg"
 DEFAULT_CITY: City = "Bengaluru"
@@ -98,6 +100,38 @@ def _untracked_warning(untracked: list[str]) -> str:
     )
 
 
+def _centre_line(city: City) -> str:
+    return f"{city} city centre"
+
+
+def centroid_home(user_id: str, city: City) -> Address:
+    """The default address every new user starts with: "Home" at the city centre."""
+    centroid = CITY_CENTROIDS[city]
+    return Address(
+        id=new_id("adr"),
+        user_id=user_id,
+        label=HOME_LABEL,
+        line=_centre_line(city),
+        city=city,
+        lat=centroid.lat,
+        lng=centroid.lng,
+        is_default=True,
+    )
+
+
+def _is_centroid_home(address: Address) -> bool:
+    """Whether `address` is still the untouched "Home" a new user was given."""
+    city = normalize_city(address.city)
+    if city is None:
+        return False
+    centroid = CITY_CENTROIDS[city]
+    return (
+        address.label == HOME_LABEL
+        and address.line == _centre_line(city)
+        and (address.lat, address.lng) == (centroid.lat, centroid.lng)
+    )
+
+
 def _address_view(address: Address) -> AddressView:
     return AddressView(
         address_id=address.id, label=address.label, line=address.line, city=address.city
@@ -162,7 +196,6 @@ async def create_eval_user(session: AsyncSession, raw: dict[str, Any], now: date
         budget = _parse_budget(raw["budget"])
 
     user_id = new_id("usr")
-    centroid = CITY_CENTROIDS[city]
     session.add(User(id=user_id, email=f"eval+{user_id}@eval.twiggy.invalid", password_hash=None))
     await session.flush()  # the user row must exist before rows that reference it
     profile = ProfileRow(
@@ -176,18 +209,7 @@ async def create_eval_user(session: AsyncSession, raw: dict[str, Any], now: date
         onboarded=True,
     )
     session.add(profile)
-    session.add(
-        Address(
-            id=new_id("adr"),
-            user_id=user_id,
-            label="Home",
-            line=f"{city} city centre",
-            city=city,
-            lat=centroid.lat,
-            lng=centroid.lng,
-            is_default=True,
-        )
-    )
+    session.add(centroid_home(user_id, city))
     token = await mint_api_token(session, user_id, "eval", "eval", now)
     return EvalUser(
         user_id=user_id,
@@ -233,8 +255,9 @@ async def update_profile(
     if parsed_diet is not None:
         row.diet, implied = parsed_diet
         row.allergens = sorted({*row.allergens, *implied})
-    if parsed_city is not None:
+    if parsed_city is not None and parsed_city != row.city:
         row.city = parsed_city
+        await _follow_city(ctx, parsed_city)
     if parsed_budget is not UNSET:
         row.budget = parsed_budget
     await ctx.session.flush()
@@ -251,6 +274,56 @@ async def list_addresses(ctx: Ctx) -> list[AddressView]:
     return [_address_view(a) for a in rows]
 
 
+async def _lock_addresses(ctx: Ctx) -> None:
+    """Lock the caller's address rows, so two default changes cannot interleave."""
+    await ctx.session.execute(
+        select(Address.id).where(Address.user_id == ctx.user_id).with_for_update()
+    )
+
+
+async def _clear_default(ctx: Ctx, keep: str | None = None) -> None:
+    """Un-default every address of the caller except `keep`. Runs before a new default
+    is set, so the one-default-per-user index never sees two."""
+    query = update(Address).where(Address.user_id == ctx.user_id, Address.is_default.is_(True))
+    if keep is not None:
+        query = query.where(Address.id != keep)
+    await ctx.session.execute(query.values(is_default=False))
+
+
+async def _supersede_quotes_for(ctx: Ctx, address_id: str) -> None:
+    """A moved address is a different delivery: its live confirmation must not be placed."""
+    await ctx.session.execute(
+        update(Quote)
+        .where(
+            Quote.user_id == ctx.user_id,
+            Quote.status == "active",
+            Quote.address_id == address_id,
+        )
+        .values(status="superseded")
+    )
+
+
+async def _follow_city(ctx: Ctx, city: City) -> None:
+    """After a city change, move the default address to the new city's centre when it is
+    still the starting "Home" or the caller's only address. A real address the user added
+    alongside others is theirs to change; it is left alone."""
+    await _lock_addresses(ctx)
+    default = await _default_address(ctx.session, ctx.user_id)
+    if default is None or default.city == city:
+        return
+    count = await ctx.session.scalar(
+        select(func.count()).select_from(Address).where(Address.user_id == ctx.user_id)
+    )
+    if not (_is_centroid_home(default) or count == 1):
+        return
+    centroid = CITY_CENTROIDS[city]
+    default.line = _centre_line(city)
+    default.city = city
+    default.lat, default.lng = centroid.lat, centroid.lng
+    await _supersede_quotes_for(ctx, default.id)
+    await ctx.session.flush()
+
+
 async def add_address(
     ctx: Ctx,
     *,
@@ -259,13 +332,18 @@ async def add_address(
     city: str,
     lat: float | None = None,
     lng: float | None = None,
+    make_default: bool = False,
 ) -> AddressView:
     """Add an address; without coordinates it is placed at the city centroid.
 
-    It becomes the default only if the user has no default address yet.
+    It becomes the default when `make_default` is set (every other address of the caller
+    stops being the default, in this transaction) or when the caller has no default yet.
     """
     canonical = _parse_city(city)
     centroid = CITY_CENTROIDS[canonical]
+    await _lock_addresses(ctx)
+    if make_default:
+        await _clear_default(ctx)
     address = Address(
         id=new_id("adr"),
         user_id=ctx.user_id,
@@ -274,9 +352,19 @@ async def add_address(
         city=canonical,
         lat=centroid.lat if lat is None else lat,
         lng=centroid.lng if lng is None else lng,
-        is_default=await _default_address(ctx.session, ctx.user_id) is None,
+        is_default=make_default or await _default_address(ctx.session, ctx.user_id) is None,
     )
     ctx.session.add(address)
+    await ctx.session.flush()
+    return _address_view(address)
+
+
+async def set_default_address(ctx: Ctx, address_id: str) -> AddressView:
+    """Make one of the caller's addresses the default; `address_not_found` for any other id."""
+    await _lock_addresses(ctx)
+    address = await resolve_address(ctx, address_id)
+    await _clear_default(ctx, keep=address.id)
+    address.is_default = True
     await ctx.session.flush()
     return _address_view(address)
 

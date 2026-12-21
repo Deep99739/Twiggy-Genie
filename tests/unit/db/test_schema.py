@@ -208,3 +208,26 @@ async def test_email_unique_case_insensitive(db: AsyncSession):
     db.add(User(id="u2", email="a@x.in"))
     with pytest.raises(IntegrityError):
         await db.flush()
+
+
+async def test_one_default_address_per_user(db: AsyncSession):
+    await _user(db, "u1")
+    await _user(db, "u2")
+
+    def address(n: int, user_id: str, is_default: bool) -> Address:
+        return Address(
+            id=f"adr_{n}",
+            user_id=user_id,
+            label="L",
+            line="1 MG Road",
+            city="Bengaluru",
+            lat=12.97,
+            lng=77.6,
+            is_default=is_default,
+        )
+
+    db.add_all([address(1, "u1", True), address(2, "u1", False), address(3, "u2", True)])
+    await db.flush()
+    db.add(address(4, "u1", True))
+    with pytest.raises(IntegrityError):
+        await db.flush()

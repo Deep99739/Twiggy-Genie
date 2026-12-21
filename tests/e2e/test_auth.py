@@ -296,6 +296,70 @@ async def test_onboarding_through_the_profile(base_url: str):
         assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_input"
 
 
+async def test_default_address_follows_the_user(base_url: str, mcp: McpFactory):
+    """Onboarding to Pune moves the starting Home there; a new default address is used."""
+    async with _browser(base_url) as http:
+        await _sign_up(http)
+        r = await http.patch("/api/v1/profile", json={"city": "Pune", "diet": "veg"})
+        assert r.status_code == 200, r.text
+        home = r.json()["profile"]["default_address"]
+        assert (home["label"], home["line"], home["city"]) == ("Home", "Pune city centre", "Pune")
+
+        found = (await http.get("/api/v1/restaurants", params={"limit": "20"})).json()
+        assert found["ok"] is True and found["restaurants"], found
+        assert all(h["city"] == "Pune" for h in found["restaurants"])
+        assert all(h["distance_km"] < 40 for h in found["restaurants"]), found["restaurants"]
+        dish = found["restaurants"][0]["matching_dishes"][0]
+        added = await http.post("/api/v1/cart/items", json={"dish_id": dish["id"]})
+        assert added.status_code == 200, added.text
+
+        async def deliver_to() -> dict[str, Any]:
+            r = await http.post("/api/v1/orders/preview", json={})
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert "far_restaurant" not in {m["code"] for m in body["messages"]}, body
+            return body["order_preview"]["deliver_to"]
+
+        first = await deliver_to()
+        assert first["city"] == "Pune" and first["address_id"] == home["address_id"]
+
+        flat = await http.post(
+            "/api/v1/addresses",
+            json={
+                "label": "Flat",
+                "line": "FC Road",
+                "city": "Pune",
+                "lat": 18.52,
+                "lng": 73.84,
+                "make_default": True,
+            },
+        )
+        assert flat.status_code == 200, flat.text
+        flat_id = flat.json()["address"]["address_id"]
+        assert (await deliver_to())["address_id"] == flat_id
+        listed = (await http.get("/api/v1/addresses")).json()["addresses"]
+        assert [a["address_id"] for a in listed][0] == flat_id
+
+        # Genie's path: the same tool over MCP, with no address_id, delivers there too.
+        minted = await http.post("/api/v1/tokens", json={"label": "e2e"})
+        async with mcp(minted.json()["token"]) as client:
+            preview = await call(client, "preview_order")
+        assert preview["ok"] is True and preview["order_preview"]["deliver_to"]["line"] == "FC Road"
+
+        back = await http.patch(
+            f"/api/v1/addresses/{home['address_id']}", json={"make_default": True}
+        )
+        assert back.status_code == 200 and back.json()["address"] == home, back.text
+        assert (await deliver_to())["address_id"] == home["address_id"]
+
+        missing = await http.patch("/api/v1/addresses/adr_missing", json={"make_default": True})
+        assert missing.status_code == 404
+        assert missing.json()["ok"] is False
+        assert missing.json()["error"]["code"] == "address_not_found"
+        unset = await http.patch(f"/api/v1/addresses/{flat_id}", json={"make_default": False})
+        assert unset.status_code == 400 and unset.json()["error"]["code"] == "invalid_input"
+
+
 async def test_addresses(base_url: str):
     async with _browser(base_url) as http:
         await _sign_up(http)
