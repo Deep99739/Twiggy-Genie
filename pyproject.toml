@@ -40,6 +40,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
+markers = [
+    "slow: exhaustive end-to-end sweeps (run by default; skip with -m 'not slow')",
+]
 
 [tool.ruff]
 line-length = 100
