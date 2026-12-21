@@ -1,11 +1,12 @@
 import json
 
+import jsonschema
 import pytest
 from pydantic import BaseModel, ValidationError
 
 from twiggy.core.cart import CartResult
 from twiggy.core.errors import DomainError
-from twiggy.core.types import Bill, CartView, Message
+from twiggy.core.types import Bill, CartLineView, CartRestaurantRef, CartView, Message
 from twiggy.mcp.envelope import Envelope, ErrorBody, dump, fail, ok
 
 CART = CartView(
@@ -87,13 +88,80 @@ def test_ok_copies_data_and_messages_through():
     assert env.cart == CART
     out = dump(env)
     assert out["messages"] == [
-        {"code": "restaurant_closing_soon", "severity": "info", "content": "Closes in 20 min"}
+        {
+            "code": "restaurant_closing_soon",
+            "severity": "info",
+            "content": "Closes in 20 min",
+            "path": None,
+        }
     ]
     assert out["cart"]["cart_id"] == "C1" and out["cart"]["bill"]["currency"] == "INR"
     assert "error" not in out
-    # Optional fields that are None are dropped, so the payload is valid JSON with no nulls.
-    assert "restaurant" not in out["cart"] and "eta_minutes" not in out["cart"]
     json.dumps(out)
+
+
+def test_dump_keeps_nested_nulls_but_drops_top_level_ones():
+    empty = CART.model_copy(update={"cart_id": None})
+    out = dump(ok(CartEnvelope, CartResult(cart=empty, messages=[])))
+    assert set(out) == {"ok", "cart", "messages"}  # no top-level `error: null`
+    assert out["cart"]["cart_id"] is None
+    assert out["cart"]["restaurant"] is None
+    assert out["cart"]["eta_minutes"] is None
+
+
+def _assert_matches_schema(model: type[Envelope], payload: dict[str, object]) -> None:
+    jsonschema.validate(payload, model.model_json_schema())
+
+
+def test_success_dumps_match_their_schema():
+    empty = CART.model_copy(update={"cart_id": None})
+    full = CartView(
+        cart_id="C2",
+        version=5,
+        restaurant=CartRestaurantRef(id="R001", name="Dosa Corner", is_open=True),
+        lines=[
+            CartLineView(
+                line_id="L1",
+                dish_id="D0001",
+                name="Masala Dosa",
+                quantity=2,
+                unit_price=120,
+                line_total=240,
+                veg_type="veg",
+                spice_level=2,
+                allergens=["dairy"],
+            )
+        ],
+        bill=Bill(subtotal=240, delivery_fee=30, total=270),
+        eta_minutes=35,
+        item_count=2,
+    )
+    note = Message(code="restaurant_closing_soon", severity="info", content="Closes soon")
+    for cart, messages in ((empty, []), (full, [note])):
+        _assert_matches_schema(
+            CartEnvelope, dump(ok(CartEnvelope, CartResult(cart=cart, messages=messages)))
+        )
+
+
+def test_failure_dumps_match_their_schema():
+    errors: list[Exception] = [
+        DomainError("allergen_conflict", "Contains peanut", details={"safe_alternatives": []}),
+        DomainError("cart_empty", "Your cart is empty.", severity="requires_buyer_input"),
+        _validation_error({"lines": [{"dish_id": "D1", "quantity": "x"}]}),
+        ValueError("naive datetime"),
+        RuntimeError("boom"),
+    ]
+    for err in errors:
+        _assert_matches_schema(CartEnvelope, dump(fail(CartEnvelope, err)))
+
+
+def test_schema_check_would_catch_a_dropped_required_nested_field():
+    out = dump(
+        ok(CartEnvelope, CartResult(cart=CART.model_copy(update={"cart_id": None}), messages=[]))
+    )
+    del out["cart"]["cart_id"]
+    with pytest.raises(jsonschema.ValidationError):
+        _assert_matches_schema(CartEnvelope, out)
 
 
 def test_ok_with_a_field_the_envelope_does_not_declare_raises():

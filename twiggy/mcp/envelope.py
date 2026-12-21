@@ -59,7 +59,18 @@ def fail[E: Envelope](model: type[E], err: Exception) -> E:
 
 
 def dump(env: Envelope) -> dict[str, Any]:
-    return env.model_dump(mode="json", exclude_none=True)
+    """JSON-ready dict of `env`, dropping `None` only where the schema makes a field optional.
+
+    Top-level None fields go (a failure carries no data, a success no `error`), and so does
+    `error.details` when absent. Nested data keeps explicit nulls: a nested field typed
+    `X | None` with no default is still required by its schema, so dropping it would make
+    the result fail validation in clients that check `structuredContent`.
+    """
+    out = {k: v for k, v in env.model_dump(mode="json").items() if v is not None}
+    error = out.get("error")
+    if error is not None and error.get("details") is None:
+        error.pop("details", None)
+    return out
 
 
 def _error_body(err: Exception) -> ErrorBody:
