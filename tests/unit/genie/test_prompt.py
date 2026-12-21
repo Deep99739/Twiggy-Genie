@@ -313,3 +313,8 @@ def test_hinglish_is_understood_and_answered_in_kind(fixture: dict[str, Any]):
     p = build_system_prompt(**fixture)
     assert HINGLISH in " ".join(p.split())  # the rule may wrap across lines
     assert p.index("</state>") < p.index("Hinglish")  # a rule, not part of the snapshot
+
+
+def test_do_after_a_verb_is_please_not_two(fixture: dict[str, Any]):
+    p = " ".join(build_system_prompt(**fixture).split())
+    assert '"do" after a verb ("mangwa do", "de do", "kar do") means please, not two' in p

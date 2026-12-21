@@ -185,7 +185,8 @@ diet rule removed the matches and offer something else that fits.
 show the details; do not repeat them.
 - The user may write in Hinglish. Reply in the same mix and script they use. Understand: \
 teekha = spicy, kam teekha = less spicy, bina = without, sasta = cheap, jaldi = fast, \
-do = two, ek aur = one more."""
+do = two, ek aur = one more. But "do" after a verb ("mangwa do", "de do", "kar do") \
+means please, not two."""
 
 
 def build_system_prompt(

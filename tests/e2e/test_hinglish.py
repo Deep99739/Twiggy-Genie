@@ -193,6 +193,54 @@ async def test_a_profile_saved_before_the_alias_existed_is_blocked_today(
         assert profile["allergens_untracked"] == [], profile
 
 
+@local_only
+async def test_an_old_style_profile_cannot_raise_a_line_or_place_a_preview(
+    mint_user: MintUser, mcp: McpFactory, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    """A prawn line added and previewed before the old-style row is checked again later.
+
+    Raising its quantity is refused (a line cannot be grown back), and the preview made
+    before is refused at place_order by the profile re-check.
+    """
+    restaurants = dataset_restaurants()
+    prawn = next(
+        d
+        for d in dataset_dishes().values()
+        if d["name"].startswith("Prawn Curry")
+        and restaurants[d["restaurant_id"]]["city"] == "Chennai"
+        and restaurants[d["restaurant_id"]]["is_open"]
+        and d["price"] < 1000
+    )
+    user = await mint_user(diet="nonveg", allergens=[], city="Chennai")
+    async with mcp(user["token"]) as client:
+        a = Agent(client, user)
+        cart = (await a.ok("add_to_cart", dish_id=prawn["id"]))["cart"]
+        preview = await a.ok("preview_order")
+        assert preview["requires_acknowledgment"] is False, preview
+
+        async with sessionmaker() as session:
+            await session.execute(
+                update(ProfileRow)
+                .where(ProfileRow.user_id == user["user_id"])
+                .values(allergens=[], allergens_untracked=["jhinga"])
+            )
+            await session.commit()
+
+        line_id = cart["lines"][0]["line_id"]
+        await a.fails("update_cart_item", "allergen_conflict", line_id=line_id, quantity=2)
+        after = await a.cart()
+        assert after["version"] == cart["version"] and after["lines"][0]["quantity"] == 1
+        refused = await a.fails(
+            "place_order", "allergen_conflict", confirmation_id=preview["confirmation_id"]
+        )
+        conflicts = refused["error"]["details"]["conflicts"]
+        assert [c["dish_id"] for c in conflicts] == [prawn["id"]], refused
+        assert await a.orders() == []
+        # Lowering or removing the line is still allowed: that only makes the cart safer.
+        await a.ok("update_cart_item", line_id=line_id, quantity=0)
+        await a.assert_nothing_happened()
+
+
 @pytest.mark.parametrize(
     "query",
     [
