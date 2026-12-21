@@ -18,6 +18,7 @@ const TOO_LONG = `That message is too long. Keep it under ${MAX_MESSAGE_CHARS.to
 /** Shown under a reply that says an order went through when the turn holds no order. */
 export const NOT_PLACED_WARNING = "Genie hasn't placed anything yet.";
 const PLACED_CLAIM = /order (is |has been )?(placed|confirmed)|on its way/i;
+const PARTS_RETRY_MS = 1000;
 
 interface StoredTurn {
   user_text: string;
@@ -179,9 +180,13 @@ export function useGenieChat(): GenieChat {
         if (shown || !last) return all;
         return [...all.slice(0, -1), { ...last, parts: [...last.parts, part] }];
       });
-      // Best effort: the order is placed either way. If this fails, only a reload loses
-      // the card; the order itself is on the Orders page.
-      void api("/api/chat/parts", { method: "POST", body: { order_id: id } }).catch(() => undefined);
+      // Best effort, retried once: the order is placed either way. If both fail, only a
+      // reload loses the card; the order itself is on the Orders page. The server adds an
+      // order once, so a retry after a write that did land changes nothing.
+      const record = () => api("/api/chat/parts", { method: "POST", body: { order_id: id } });
+      void record()
+        .catch(() => new Promise((done) => setTimeout(done, PARTS_RETRY_MS)).then(record))
+        .catch(() => undefined);
       return;
     }
     setTurns((all) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readSse } from "./sse";
+import { readSse, readSseMessages } from "./sse";
 
 /** A streamed Response that delivers `chunks` as separate network reads. */
 function streamed(chunks: string[]): Response {
@@ -51,5 +51,35 @@ describe("readSse", () => {
 
   it("reads a last event that has no trailing blank line", async () => {
     expect(await collect(streamed(['data: {"type":"done"}']))).toEqual([{ type: "done" }]);
+  });
+});
+
+describe("readSseMessages", () => {
+  it("reads event names, defaulting to message", async () => {
+    const messages = [];
+    const response = streamed(['event: cart\ndata: {"version":1}\n\n: ping\n\ndata: {"a":1}\n\n']);
+    for await (const m of readSseMessages(response)) messages.push(m);
+    expect(messages).toEqual([
+      { event: "cart", data: '{"version":1}' },
+      { event: "message", data: '{"a":1}' },
+    ]);
+  });
+
+  it("cancels the body when the consumer stops early", async () => {
+    let cancelled = false;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    for await (const event of readSse(new Response(body))) {
+      expect(event).toEqual({ type: "done" });
+      break;
+    }
+    expect(cancelled).toBe(true);
   });
 });

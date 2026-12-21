@@ -9,6 +9,9 @@ import { formatRupees } from "./profile";
 import type { ProfileEnvelope } from "./types";
 
 const REASK_THRESHOLD = 2000;
+/** The second-step button ignores clicks this long after it appears, so the second click
+ * of a fast double click on Confirm cannot land on it and skip the deliberate step. */
+export const ACK_DELAY_MS = 600;
 const STALE_CODES = new Set([
   "quote_stale",
   "confirmation_expired",
@@ -66,6 +69,18 @@ export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlace
   const [error, setError] = useState<string | null>(null);
   const [budget, setBudget] = useState<number | null>(null);
   const inFlight = useRef(false);
+  // The acknowledge button: disabled for ACK_DELAY_MS after it appears, and then it
+  // acts only on a click that began on it (a pointerdown or key press after the delay).
+  const [ackReady, setAckReady] = useState(false);
+  const ackShownAt = useRef(performance.now());
+  const ackArmed = useRef(false);
+
+  useEffect(() => {
+    if (step.kind !== "acknowledge") return;
+    const wait = Math.max(0, ACK_DELAY_MS - (performance.now() - ackShownAt.current));
+    const timer = setTimeout(() => setAckReady(true), wait);
+    return () => clearTimeout(timer);
+  }, [step]);
 
   const needsBudget = step.kind === "acknowledge" && step.reasons.includes("above_profile_budget");
   useEffect(() => {
@@ -96,6 +111,9 @@ export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlace
       if (!(e instanceof ApiError)) throw e;
       if (e.code === "budget_ack_required") {
         const details = ackDetails(e.body);
+        ackShownAt.current = performance.now();
+        ackArmed.current = false;
+        setAckReady(false);
         setStep({
           kind: "acknowledge",
           total: details.total ?? total,
@@ -117,5 +135,23 @@ export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlace
       ? `This is ${formatRupees(step.total)}, above ${limitText(step.reasons, budget)}. Place the order for ${formatRupees(step.total)}?`
       : null;
 
-  return { step, busy, error, place, question };
+  const arm = useCallback(() => {
+    if (performance.now() - ackShownAt.current >= ACK_DELAY_MS) ackArmed.current = true;
+  }, []);
+
+  /** Props for the acknowledge button; spread them onto it in place of onClick. */
+  const ackButton = {
+    ready: ackReady,
+    onPointerDown: arm,
+    onKeyDown: (e: { key: string }) => {
+      if (e.key === "Enter" || e.key === " ") arm();
+    },
+    onClick: () => {
+      if (!ackArmed.current) return; // a click that did not start on this button
+      ackArmed.current = false;
+      void place();
+    },
+  };
+
+  return { step, busy, error, place, question, ackButton };
 }

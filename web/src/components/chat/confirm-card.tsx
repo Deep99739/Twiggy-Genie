@@ -16,7 +16,7 @@ interface ConfirmCardProps {
 
 /** The priced cart the server previewed, and the only button that orders it. */
 export function ConfirmCard({ preview, stage, active, disabled, onPlaced, onRefresh }: ConfirmCardProps) {
-  const { step, busy, error, place, question } = usePlaceOrder(preview, stage, onPlaced);
+  const { step, busy, error, place, question, ackButton } = usePlaceOrder(preview, stage, onPlaced);
   const p = preview.order_preview;
   const live = active && step.kind !== "placed";
   const total = formatRupees(step.kind === "acknowledge" ? step.total : p.bill.total);
@@ -59,7 +59,13 @@ export function ConfirmCard({ preview, stage, active, disabled, onPlaced, onRefr
       {live && step.kind === "acknowledge" && (
         <div className="flex flex-col items-start gap-2">
           <p className="text-sm font-semibold">{question}</p>
-          <Button busy={busy} disabled={disabled} onClick={place}>
+          <Button
+            busy={busy}
+            disabled={disabled || !ackButton.ready}
+            onPointerDown={ackButton.onPointerDown}
+            onKeyDown={ackButton.onKeyDown}
+            onClick={ackButton.onClick}
+          >
             Place order for {total}
           </Button>
         </div>

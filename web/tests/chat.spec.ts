@@ -174,6 +174,23 @@ test("above ₹2,000 the card asks a second time before ordering", async ({ page
   expect(await orderCount(page)).toBe(1);
 });
 
+test("a fast double click above ₹2,000 never skips the second confirmation", async ({ page }) => {
+  await chatUser(page, "above-double");
+  await showPreview(page, 6);
+  await page.getByRole("button", { name: "Confirm order" }).dblclick();
+
+  // A click that lands on the new button the moment it appears is ignored.
+  const place = page.getByRole("button", { name: /^Place order for ₹/ });
+  await place.waitFor();
+  const box = await place.boundingBox();
+  expect(box).not.toBeNull();
+  if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(1500);
+  expect(await orderCount(page)).toBe(0);
+  await expect(place).toBeVisible();
+  await expect(orderCard(page)).toHaveCount(0);
+});
+
 test("a text claim of an order with no order shows a warning", async ({ page }) => {
   await chatUser(page, "claim");
   await script(page, { intent: SMALLTALK, steps: [{ text: "Your order is placed!" }] });
