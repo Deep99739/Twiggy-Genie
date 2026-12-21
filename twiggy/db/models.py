@@ -219,6 +219,11 @@ class CartLine(Base):
             postgresql_where=text("added_for IS NULL"),
         ),
         UniqueConstraint("cart_id", "dish_id", "added_for"),
+        # A guest line always carries its guest's profile, so it can never fall back to
+        # the owner's; an owner's line never carries one.
+        CheckConstraint(
+            "(added_for IS NULL) = (policy_profile IS NULL)", name="guest_line_has_profile"
+        ),
     )
     # Fetch created_at on insert so it is never lazy-loaded (which async sessions forbid).
     __mapper_args__ = {"eager_defaults": True}

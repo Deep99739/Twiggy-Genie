@@ -36,6 +36,7 @@ _CART_LINE: Spec = {
     "veg_type": None,
     "spice_level": None,
     "allergens": None,
+    "for_group_member": None,  # server-set; who it is for (guest text) is never shown
 }
 _ORDER_LINE: Spec = {"dish_id": None, "name": None, "quantity": None, "line_total": None}
 

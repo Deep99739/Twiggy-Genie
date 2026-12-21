@@ -155,6 +155,7 @@ def line_views(lines: list[tuple[CartLine, Dish]]) -> list[CartLineView]:
             spice_level=dish.spice_level,
             allergens=list(dish.allergens),
             untrusted_content=guest_line_content(line),
+            for_group_member=line.added_for is not None,
         )
         for line, dish in lines
     ]
@@ -226,6 +227,7 @@ async def cart_result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
         )
         messages.extend(_conflict_message(loaded.lines, profile))
         messages.extend(guest_untracked_messages(loaded.lines))
+        messages.extend(outside_owner_profile_messages(loaded.lines, profile))
     messages.extend(untracked_message(profile))
     return CartResult(cart=view, messages=messages)
 
@@ -366,6 +368,25 @@ def guest_untracked_messages(lines: list[tuple[CartLine, Dish]]) -> list[Message
             "so they cannot be checked. Confirm with the restaurant before ordering; the "
             "lines' untrusted_content lists them.",
         )
+    ]
+
+
+def outside_owner_profile_messages(
+    lines: list[tuple[CartLine, Dish]], owner: Profile
+) -> list[Message]:
+    """For each group guest's line whose dish breaks the cart owner's own diet or allergens:
+    a server-written warning naming the dish and why. The guest chose it for themselves and
+    it is checked against their profile, but the food arrives at one table and an agent
+    could join a group to get around a refusal, so the owner is always told."""
+    return [
+        Message(
+            code="group_line_outside_your_profile",
+            severity="requires_buyer_review",
+            content=f"{dish.name} is for a group member and does not fit your own profile "
+            f"({'; '.join(r.detail.rstrip('.') for r in reasons)}).",
+        )
+        for line, dish in lines
+        if line.policy_profile is not None and (reasons := profile_reasons(dish, owner))
     ]
 
 
@@ -662,11 +683,15 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
         quantities[dish_key] = quantities.get(dish_key, 0) + int(line["quantity"])
     keep: list[tuple[Dish, int]] = []
     skipped: list[tuple[Dish, list[BlockedReason]]] = []
-    for dish_key, quantity in quantities.items():
+    capped: list[Dish] = []
+    for dish_key, merged in quantities.items():
         dish = await ctx.session.get(Dish, dish_key)
         if dish is None or dish.restaurant_id != restaurant.id:
             continue  # no longer on this menu
+        quantity = min(merged, MAX_QTY_PER_LINE)  # several guests' lines can merge past it
         check_quantity(quantity, minimum=1)
+        if quantity < merged:
+            capped.append(dish)
         if reasons := profile_reasons(dish, profile):
             skipped.append((dish, reasons))
         else:
@@ -722,5 +747,14 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
             content=f"{dish.name} was left out: {' '.join(r.detail for r in reasons)}",
         )
         for dish, reasons in skipped
+    )
+    result.messages.extend(
+        Message(
+            code="quantity_capped",
+            severity="info",
+            content=f"{dish.name} was capped at {MAX_QTY_PER_LINE}, the most one line holds.",
+        )
+        for dish in capped
+        if any(d is dish for d, _ in keep)
     )
     return result

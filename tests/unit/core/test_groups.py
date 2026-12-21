@@ -1020,7 +1020,12 @@ async def test_reorder_caps_a_merged_group_line_at_twenty(veg: Ctx, db: AsyncSes
         token = await _join(db, code, clock, name, diet="veg")
         await _add(db, token, clock, DOSA, 12)
     await lock_group(veg)
-    placed = await place_order(veg, confirmation_id=(await preview_order(veg)).confirmation_id)
+    preview = await preview_order(veg)
+    total = preview.order_preview.bill.total  # 24 x 343, above ₹2,000: asked twice
+    await _expect("budget_ack_required", place_order(veg, confirmation_id=preview.confirmation_id))
+    placed = await place_order(
+        veg, confirmation_id=preview.confirmation_id, acknowledged_total=total
+    )
 
     out = await reorder(veg, order_id=placed.order.order_id)
     assert [(ln.dish_id, ln.quantity) for ln in out.cart.lines] == [(DOSA, 20)]

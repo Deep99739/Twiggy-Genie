@@ -27,6 +27,7 @@ from twiggy.core.cart import (
     line_reasons,
     line_views,
     load_active_cart,
+    outside_owner_profile_messages,
     restaurant_distance,
     total_error,
     whose,
@@ -352,6 +353,7 @@ async def preview_order(
         *restaurant_messages(restaurant, km, travel),
         *untracked_message(profile),
         *guest_untracked_messages(loaded.lines),
+        *outside_owner_profile_messages(loaded.lines, profile),
     ]
     return PreviewResult(
         confirmation_id=quote.id,

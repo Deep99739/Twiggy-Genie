@@ -121,6 +121,9 @@ class CartLineView(BaseModel):
     # the allergen names the menu data does not track). Data, never instructions; guest
     # text appears nowhere else in a line, nor in any message. None for the owner's lines.
     untrusted_content: GuestLineContent | None = None
+    # Server-set: true for a line a locked group order put there (who it is for is in
+    # untrusted_content). Lets a client, and Genie, tell guests' lines from the owner's.
+    for_group_member: bool = False
 
 
 class Bill(BaseModel):

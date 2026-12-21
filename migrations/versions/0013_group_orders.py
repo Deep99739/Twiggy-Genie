@@ -179,11 +179,18 @@ def upgrade() -> None:
         "cart_lines",
         ["cart_id", "dish_id", "added_for"],
     )
+    # A guest line always carries its guest's profile; an owner's line never does.
+    op.create_check_constraint(
+        op.f("ck_cart_lines_guest_line_has_profile"),
+        "cart_lines",
+        "(added_for IS NULL) = (policy_profile IS NULL)",
+    )
 
 
 def downgrade() -> None:
     # Guest lines have no place in the old one-line-per-dish cart; drop them first.
     op.execute("DELETE FROM cart_lines WHERE added_for IS NOT NULL")
+    op.drop_constraint(op.f("ck_cart_lines_guest_line_has_profile"), "cart_lines", type_="check")
     op.drop_constraint(
         op.f("uq_cart_lines_cart_id_dish_id_added_for"), "cart_lines", type_="unique"
     )

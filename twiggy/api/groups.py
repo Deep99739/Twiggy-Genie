@@ -36,19 +36,21 @@ from twiggy.api.v1 import rest_tool, status_for
 from twiggy.config import get_settings
 from twiggy.core.errors import DomainError
 from twiggy.core.groups import (
+    GUEST_ADD_IP_RATE_PER_MINUTE,
     GUEST_ADD_RATE_PER_MINUTE,
     JOIN_RATE_PER_MINUTE,
     GroupView,
     GuestAllergens,
     GuestAuthError,
+    authenticate_guest,
     guest_add_item,
     guest_menu,
     guest_view,
     join_group,
+    looks_like_guest_token,
     normalize_code,
 )
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
-from twiggy.core.tokens import hash_token
 from twiggy.core.types import DishView, Message, RestaurantRef
 from twiggy.mcp.envelope import Envelope, dump, fail, fail_internal, ok
 
@@ -245,14 +247,21 @@ async def menu(request: Request, code: str, clock: ClockDep) -> JSONResponse:
 
 
 @router.post("/{code}/items")
-async def set_item(request: Request, code: str, clock: ClockDep) -> JSONResponse:
+async def set_item(request: Request, code: str, clock: ClockDep, ip: ClientIpDep) -> JSONResponse:
     now = clock()
     token = _guest_token(request, code)
-    if not token:
+    # The token's shape, then the guest, before anything is counted: a made-up cookie
+    # never writes a rate-limit row.
+    if not token or not looks_like_guest_token(token):
         raise _unauthorized()
+    async with request_sessionmaker(request)() as session:
+        try:
+            member_id = await authenticate_guest(session, token, code=code)
+        except GuestAuthError:
+            raise _unauthorized() from None
     raw = await _body(request)
-    # Keyed by the token's hash, so the table never holds the token itself.
-    await _limited(request, f"group_add:guest:{hash_token(token)}", GUEST_ADD_RATE_PER_MINUTE, now)
+    await _limited(request, f"group_add:member:{member_id}", GUEST_ADD_RATE_PER_MINUTE, now)
+    await _limited(request, f"group_add:ip:{ip}", GUEST_ADD_IP_RATE_PER_MINUTE, now)
 
     async def work(session: AsyncSession) -> BaseModel:
         group = await guest_add_item(

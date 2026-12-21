@@ -80,6 +80,7 @@ MAX_ALLERGEN_CHARS = 40
 MAX_GUEST_TOKEN_CHARS = 128
 JOIN_RATE_PER_MINUTE = 30  # per client address
 GUEST_ADD_RATE_PER_MINUTE = 60  # per guest
+GUEST_ADD_IP_RATE_PER_MINUTE = 120  # per client address, across guests
 MAX_SAFE_ALTERNATIVES = 3
 
 _CODE = re.compile(rf"[A-Z2-7]{{{CODE_CHARS}}}")
@@ -484,6 +485,20 @@ async def lock_group(ctx: Ctx) -> CartResult:
             skipped.append((member, dish, reasons))
         else:
             keep.append((item, member, dish))
+    # The cap again, at today's prices (a dish may have been repriced since it was added):
+    # a guest's lines, in the order they added them, until the next would pass the cap.
+    over_cap: list[Dish] = []
+    if group.per_person_cap is not None:
+        spent: dict[str, int] = {}
+        within: list[tuple[GroupItem, GroupMember, Dish]] = []
+        for item, member, dish in keep:
+            would_be = spent.get(member.id, 0) + dish.price * item.quantity
+            if would_be > group.per_person_cap:
+                over_cap.append(dish)
+                continue
+            spent[member.id] = would_be
+            within.append((item, member, dish))
+        keep = within
     if not keep:
         raise DomainError(
             "cart_empty",
@@ -539,6 +554,15 @@ async def lock_group(ctx: Ctx) -> CartResult:
                 f"{' '.join(r.detail for r in reasons)}",
             )
             for _, dish, reasons in skipped
+        ),
+        *(
+            Message(
+                code="group_cap_exceeded",
+                severity="info",
+                content=f"A group member's {dish.name} was left out: at today's prices it "
+                f"would take them past the group's ₹{group.per_person_cap:,} per-person limit.",
+            )
+            for dish in over_cap
         ),
     ]
     return result
@@ -741,17 +765,29 @@ async def join_group(
     return token, await _view(session, group, now, you=member_id)
 
 
+def looks_like_guest_token(token: object) -> bool:
+    """A cheap shape check, before any database work."""
+    return (
+        isinstance(token, str)
+        and token.startswith(GUEST_TOKEN_PREFIX)
+        and len(token) <= MAX_GUEST_TOKEN_CHARS
+    )
+
+
+async def authenticate_guest(session: AsyncSession, token: object, *, code: object) -> str:
+    """The member id for a guest token of the group `code`; GuestAuthError otherwise."""
+    member, _ = await _guest(session, token, code=code)
+    return member.id
+
+
 async def _guest(
     session: AsyncSession, token: object, *, code: object = None, lock: bool = False
 ) -> tuple[GroupMember, GroupOrder]:
     """The guest a token belongs to and their group; GuestAuthError if there is none, or if
     `code` is given and is not that group's code."""
-    if (
-        not isinstance(token, str)
-        or not token.startswith(GUEST_TOKEN_PREFIX)
-        or len(token) > MAX_GUEST_TOKEN_CHARS
-    ):
+    if not looks_like_guest_token(token):
         raise GuestAuthError
+    assert isinstance(token, str)
     member = await session.scalar(
         select(GroupMember).where(GroupMember.token_hash == hash_token(token))
     )

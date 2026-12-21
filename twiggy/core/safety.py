@@ -133,6 +133,9 @@ _REASONS: dict[str, str] = {
     "group_cap_exceeded": "it would have gone over the group's per-person limit",
     "group_closed": "the group order was no longer open",
     "group_full": "the group order was full",
+    # Message codes, not refusals; listed so the wording table knows every code we emit.
+    "group_line_outside_your_profile": "a group member's dish does not fit your own profile",
+    "quantity_capped": "a line was capped at the most one line holds",
     "internal_error": "something went wrong on our side",
 }
 _DISH_CODES = frozenset({"allergen_conflict", "diet_conflict"})
