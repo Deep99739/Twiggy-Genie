@@ -13,6 +13,11 @@ FastMCP and gets 401 with `WWW-Authenticate: Bearer` and a plain explanation. Th
 ours rather than FastMCP's `TokenVerifier` because FastMCP's 401 text tells clients to
 "re-register", which is OAuth advice that does not apply to these tokens.
 
+The 401 also names the protected resource metadata (`resource_metadata=`, RFC 9728), so
+a connector such as Claude can sign the user in through OAuth (`twiggy.core.oauth`). The
+tokens that issues are personal tokens bound to `{APP_URL}/mcp`, which the guard names
+as the resource when it verifies.
+
 The guard also limits each user to MCP_RATE_PER_MINUTE requests a minute, across all of
 their tokens (429 with Retry-After), and each request body to MCP_MAX_BODY_BYTES (413),
 so a free eval token cannot be used to flood the server or make it buffer huge bodies.
@@ -48,6 +53,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
 from twiggy.config import get_settings
+from twiggy.core.oauth import resource_metadata_url, resource_url
 from twiggy.core.ratelimit import retry_after_seconds, window_start
 from twiggy.core.tokens import verify_bearer
 from twiggy.db.session import get_sessionmaker
@@ -128,10 +134,12 @@ def _bearer_token(headers: Headers) -> str | None:
 
 
 def _unauthorized(token_sent: bool) -> JSONResponse:
-    """401 per RFC 6750: `error` only when a token was sent and refused."""
-    challenge = "Bearer"
+    """401 per RFC 6750 (`error` only when a token was sent and refused), pointing at the
+    protected resource metadata (RFC 9728) so OAuth clients can find where to sign in."""
+    metadata = f'resource_metadata="{resource_metadata_url()}"'
+    challenge = f"Bearer {metadata}"
     if token_sent:
-        challenge = f'Bearer error="invalid_token", error_description="{TOKEN_HELP}"'
+        challenge = f'Bearer error="invalid_token", error_description="{TOKEN_HELP}", {metadata}'
     body = {
         "error": "invalid_token" if token_sent else "missing_token",
         "error_description": TOKEN_HELP,
@@ -220,6 +228,8 @@ class BearerGuard:
         self.app = app
         self._runtime = runtime
         self._counter = counter
+        # OAuth-issued tokens are valid here only: their audience is this resource.
+        self._resource = resource_url()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -257,7 +267,9 @@ class BearerGuard:
 
     async def _verify(self, token: str) -> str | None:
         async with self._runtime.sessionmaker() as session:
-            user_id = await verify_bearer(session, token, self._runtime.now())
+            user_id = await verify_bearer(
+                session, token, self._runtime.now(), resource=self._resource
+            )
             if user_id is not None:
                 await session.commit()  # last_used_at
         return user_id
