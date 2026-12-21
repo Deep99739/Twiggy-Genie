@@ -428,6 +428,27 @@ async def test_update_web_address_needs_make_default_true(db: AsyncSession, cloc
     assert e.value.code == "invalid_input"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"make_default": True, "label": "Office"},
+        {"make_default": True, "line": "MG Road"},
+        {"make_default": True, "city": "Pune"},
+        {"make_default": True, "is_default": True},
+    ],
+)
+async def test_update_web_address_refuses_other_keys(db: AsyncSession, clock: Clock, raw: Any):
+    """Nothing else can be changed here, so a body that tries is refused, not half-applied."""
+    ctx = await _ctx(db, clock)
+    flat, _ = await add_web_address(ctx, {"label": "Flat", "line": "FC Road", "city": "Pune"})
+    with pytest.raises(DomainError) as e:
+        await update_web_address(ctx, flat.address_id, raw)
+    assert e.value.code == "invalid_input"
+    unknown = sorted(set(raw) - {"make_default"})
+    assert (e.value.details or {}).get("unknown") == unknown
+    assert flat.address_id not in [a.id for a in await _defaults(db, ctx.user_id)]
+
+
 async def test_update_web_address_only_for_own_addresses(db: AsyncSession, clock: Clock):
     mine = await _ctx(db, clock)
     other = Ctx(session=db, user_id=await _sign_up(db, clock, "ravi@example.in"), now=clock.now)

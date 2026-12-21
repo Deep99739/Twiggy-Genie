@@ -347,9 +347,16 @@ async def update_web_address(
     ctx: Ctx, address_id: str, raw: dict[str, Any]
 ) -> tuple[AddressView, list[Message]]:
     """Change one of the caller's addresses. Only `{"make_default": true}` is supported:
-    a default is replaced by choosing another, never by un-setting it."""
+    a default is replaced by choosing another, never by un-setting it. Any other key is
+    refused rather than ignored, so a client never believes it changed something."""
     if not isinstance(raw, dict):
         raise _invalid("(body)", "The request body must be a JSON object.")
+    if unknown := sorted(set(raw) - {"make_default"}):
+        raise _invalid(
+            unknown[0],
+            'Only {"make_default": true} can be sent here; to change an address, add a new one.',
+            unknown=unknown,
+        )
     if _make_default(raw) is not True:
         raise _invalid("make_default", 'Send {"make_default": true} to make this the default.')
     return await set_default_address(ctx, address_id), []

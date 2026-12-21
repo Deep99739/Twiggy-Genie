@@ -1,9 +1,10 @@
+import asyncio
 import re
 from typing import Any
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
 from tests.support import Clock
@@ -16,6 +17,7 @@ from twiggy.core.users import (
     get_profile,
     list_addresses,
     resolve_address,
+    set_default_address,
     update_profile,
 )
 from twiggy.db.models import Address, ApiToken, User
@@ -303,3 +305,90 @@ async def test_address_isolation(make_user: MakeUser):
         await resolve_address(b, a_address.id)
     assert ei.value.code == "address_not_found"
     assert a_address.id not in {v.address_id for v in await list_addresses(b)}
+
+
+# --- address changes are serialised per user ----------------------------------------------------
+
+
+async def _committed_user_with_addresses(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock, extra: int
+) -> tuple[str, list[str]]:
+    """A committed Bengaluru user with `extra` addresses besides Home: (user_id, all ids)."""
+    async with sessionmaker() as s:
+        raw = {"diet": "veg", "city": "Bengaluru"}
+        user_id = (await create_eval_user(s, raw, clock.now())).user_id
+        ctx = Ctx(session=s, user_id=user_id, now=clock.now)
+        for n in range(extra):
+            await add_address(ctx, label=f"A{n}", line=f"Road {n}", city="Bengaluru")
+        ids = [v.address_id for v in await list_addresses(ctx)]
+        await s.commit()
+    return user_id, ids
+
+
+async def _defaults(sessionmaker: async_sessionmaker[AsyncSession], user_id: str) -> list[str]:
+    async with sessionmaker() as s:
+        rows = await s.scalars(
+            select(Address.id).where(Address.user_id == user_id, Address.is_default.is_(True))
+        )
+        return list(rows)
+
+
+async def test_parallel_default_changes_never_deadlock(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    user_id, ids = await _committed_user_with_addresses(sessionmaker, clock, extra=3)
+
+    async def make_default(address_id: str) -> str:
+        async with sessionmaker() as s:
+            view = await set_default_address(
+                Ctx(session=s, user_id=user_id, now=clock.now), address_id
+            )
+            await s.commit()
+            return view.address_id
+
+    async def add_default(n: int) -> str:
+        async with sessionmaker() as s:
+            view = await add_address(
+                Ctx(session=s, user_id=user_id, now=clock.now),
+                label=f"New{n}",
+                line=f"Lane {n}",
+                city="Bengaluru",
+                make_default=True,
+            )
+            await s.commit()
+            return view.address_id
+
+    calls = [make_default(ids[i % len(ids)]) for i in range(12)]
+    calls += [add_default(n) for n in range(4)]
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    assert not [r for r in results if isinstance(r, BaseException)], results
+    defaults = await _defaults(sessionmaker, user_id)
+    assert len(defaults) == 1 and defaults[0] in results
+
+
+async def test_a_city_change_and_default_changes_in_parallel(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    user_id, ids = await _committed_user_with_addresses(sessionmaker, clock, extra=0)
+
+    async def move(city: str) -> None:
+        async with sessionmaker() as s:
+            await update_profile(Ctx(session=s, user_id=user_id, now=clock.now), city=city)
+            await s.commit()
+
+    async def add_default(n: int) -> None:
+        async with sessionmaker() as s:
+            await add_address(
+                Ctx(session=s, user_id=user_id, now=clock.now),
+                label=f"New{n}",
+                line=f"Lane {n}",
+                city="Pune",
+                make_default=True,
+            )
+            await s.commit()
+
+    results = await asyncio.gather(
+        move("Pune"), add_default(1), move("Mumbai"), add_default(2), return_exceptions=True
+    )
+    assert not [r for r in results if isinstance(r, BaseException)], results
+    assert len(await _defaults(sessionmaker, user_id)) == 1

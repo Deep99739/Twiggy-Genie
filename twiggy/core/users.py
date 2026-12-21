@@ -275,9 +275,16 @@ async def list_addresses(ctx: Ctx) -> list[AddressView]:
 
 
 async def _lock_addresses(ctx: Ctx) -> None:
-    """Lock the caller's address rows, so two default changes cannot interleave."""
+    """Take the caller's address mutex: their `users` row, locked until the transaction
+    ends. Every change to the caller's addresses takes it first, so changes run one at a
+    time and each sees the last one committed (locking the address rows themselves, in no
+    fixed order, let two changes deadlock).
+
+    FOR NO KEY UPDATE, not FOR UPDATE: rows that reference the user (a quote, a cart line,
+    an order) take KEY SHARE on it when inserted, and must not wait on this.
+    """
     await ctx.session.execute(
-        select(Address.id).where(Address.user_id == ctx.user_id).with_for_update()
+        select(User.id).where(User.id == ctx.user_id).with_for_update(key_share=True)
     )
 
 

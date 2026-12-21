@@ -23,6 +23,7 @@ from tests.e2e.conftest import (
     MintUser,
     call,
     call_result,
+    local_only,
     post_token,
     remote,
     run_server,
@@ -159,6 +160,7 @@ def limited_server(
         yield url
 
 
+@local_only
 async def test_each_user_is_rate_limited(limited_server: str, mint_internal: MintInternal):
     """Over the per-user limit: 429 with Retry-After, whichever of the user's tokens is
     used; another user is unaffected."""

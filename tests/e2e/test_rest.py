@@ -1,5 +1,6 @@
 """/api/v1 end to end with bearer tokens: every route, the brief's flow and the status mapping."""
 
+import asyncio
 import secrets
 from typing import Any
 
@@ -247,3 +248,66 @@ async def test_users_are_isolated_over_rest(base_url: str, mint_token: MintToken
         assert (await ravi.get(f"/api/v1/orders/{order['order_id']}")).status_code == 404
         assert (await ravi.post(f"/api/v1/orders/{order['order_id']}/cancel")).status_code == 404
         assert (await ravi.get("/api/v1/orders")).json()["orders"] == []
+
+
+# --- addresses under concurrency ----------------------------------------------------------------
+
+
+async def test_parallel_default_changes_never_fail(base_url: str, mint_token: MintToken):
+    """Many make-default calls at once, by PATCH and by POST: every one succeeds and the
+    user ends with exactly one default address."""
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        for n in range(3):
+            r = await api.post(
+                "/api/v1/addresses", {"label": f"A{n}", "line": f"Road {n}", "city": "Bengaluru"}
+            )
+            assert r.status_code == 200, r.text
+        ids = [a["address_id"] for a in (await api.get("/api/v1/addresses")).json()["addresses"]]
+        calls = [
+            api.patch(f"/api/v1/addresses/{ids[i % len(ids)]}", {"make_default": True})
+            for i in range(16)
+        ]
+        calls += [
+            api.post(
+                "/api/v1/addresses",
+                {"label": f"N{n}", "line": f"Lane {n}", "city": "Bengaluru", "make_default": True},
+            )
+            for n in range(4)
+        ]
+        answers = await asyncio.gather(*calls)
+        assert [r.status_code for r in answers] == [200] * len(calls), [
+            r.text for r in answers if r.status_code != 200
+        ]
+        listed = (await api.get("/api/v1/addresses")).json()["addresses"]
+        default = (await api.get("/api/v1/profile")).json()["profile"]["default_address"]
+    assert default is not None and default == listed[0]
+    assert default["address_id"] in {r.json()["address"]["address_id"] for r in answers}
+    assert len(listed) == len(ids) + 4
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"make_default": True, "label": "Office"},
+        {"make_default": True, "city": "Pune"},
+        {"label": "Office"},
+        {},
+    ],
+)
+async def test_address_patch_takes_only_make_default(
+    base_url: str, mint_token: MintToken, body: dict[str, Any]
+):
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        added = await api.post(
+            "/api/v1/addresses", {"label": "Flat", "line": "FC Road", "city": "Bengaluru"}
+        )
+        flat = added.json()["address"]
+        r = await api.patch(f"/api/v1/addresses/{flat['address_id']}", body)
+        assert r.status_code == 400, r.text
+        _assert_envelope_error(r, "invalid_input")
+        default = (await api.get("/api/v1/profile")).json()["profile"]["default_address"]
+        assert default["address_id"] != flat["address_id"]  # nothing was applied
+        ok = await api.patch(f"/api/v1/addresses/{flat['address_id']}", {"make_default": True})
+        assert ok.status_code == 200 and ok.json()["address"] == flat
