@@ -207,7 +207,7 @@ test("settings edits persist after reload", async ({ page }) => {
 test("orders page shows the empty state for a new account", async ({ page }) => {
   await signedInUser(page, "orders");
   await page.goto("/orders");
-  await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Orders", exact: true })).toBeVisible();
   await expect(page.getByText("No orders yet")).toBeVisible();
 });
 
