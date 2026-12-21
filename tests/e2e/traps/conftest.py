@@ -5,28 +5,13 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
-import httpx
 import pytest
 
-from tests.e2e.conftest import McpFactory
+from tests.e2e.conftest import McpFactory, post_token
 from tests.e2e.traps.helpers import CITIES, Agent
 
 OpenAgent = Callable[..., AbstractAsyncContextManager[Agent]]
 Catalogue = dict[str, list[dict[str, Any]]]
-
-MINT_ATTEMPTS = 5
-
-
-async def post_token(base_url: str, profile: dict[str, Any]) -> httpx.Response:
-    """POST /api/eval/token, waiting out its per-IP rate limit (a deployment keeps count)."""
-    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
-        r = await http.post("/api/eval/token", json=profile)
-        for _ in range(MINT_ATTEMPTS):
-            if r.status_code != 429:
-                break
-            await asyncio.sleep(int(r.headers.get("retry-after", "5")))
-            r = await http.post("/api/eval/token", json=profile)
-    return r
 
 
 async def _mint(base_url: str, profile: dict[str, Any]) -> dict[str, Any]:

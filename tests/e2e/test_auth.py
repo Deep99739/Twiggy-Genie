@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import McpFactory, MintToken, call
+from tests.e2e.conftest import McpFactory, MintToken, call, local_only, sign_up
 from twiggy.core.constants import LOGIN_RATE_PER_MINUTE, SESSION_TTL_DAYS
 from twiggy.core.tokens import hash_token
 from twiggy.db.models import Session
@@ -39,9 +39,7 @@ async def _browser(base_url: str) -> AsyncIterator[httpx.AsyncClient]:
 
 
 async def _sign_up(http: httpx.AsyncClient, email: str | None = None) -> dict[str, Any]:
-    r = await http.post(
-        "/api/auth/signup", json={"email": email or _email(), "password": PASSWORD, "name": "A"}
-    )
+    r = await sign_up(http, {"email": email or _email(), "password": PASSWORD, "name": "A"})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -66,20 +64,21 @@ async def _mcp_status(base_url: str, token: str) -> int:
 
 
 async def test_signup_sets_a_safe_cookie(base_url: str):
+    local = f"A-{secrets.token_hex(4)}"
     async with _browser(base_url) as http:
-        r = await http.post(
-            "/api/auth/signup", json={"email": "A@B.in", "password": PASSWORD, "name": "A"}
-        )
+        r = await sign_up(http, {"email": f"{local}@B.in", "password": PASSWORD, "name": "A"})
     cookie = r.headers["set-cookie"].lower()
     assert r.status_code == 200 and "httponly" in cookie and "samesite=lax" in cookie
     assert cookie.startswith(f"{COOKIE}=") and "path=/" in cookie
     assert f"max-age={SESSION_TTL_DAYS * 86400}" in cookie
     body = r.json()
-    assert body == {"user_id": body["user_id"], "email": "a@b.in", "name": "A", "onboarded": False}
+    expected = {"email": f"{local.lower()}@b.in", "name": "A", "onboarded": False}
+    assert body == {"user_id": body["user_id"], **expected}
     assert body["user_id"].startswith("usr_")
     assert r.cookies[COOKIE] not in r.text
 
 
+@local_only
 async def test_signup_rejections(base_url: str):
     async with _browser(base_url) as http:
         email = _email()
@@ -108,6 +107,7 @@ async def test_signup_rejections(base_url: str):
         assert form.status_code == 415
 
 
+@local_only
 async def test_signup_is_rate_limited_per_ip(base_url: str):
     await _fresh_minute()
     async with _browser(base_url) as http:
@@ -165,6 +165,7 @@ async def test_login_sets_a_new_session(base_url: str):
         assert (await http.get("/api/auth/me")).json()["user_id"] == account["user_id"]
 
 
+@local_only
 async def test_login_errors_are_generic_and_rate_limited(base_url: str):
     await _fresh_minute()
     email = _email()
@@ -197,6 +198,7 @@ async def test_login_rejects_malformed_bodies(base_url: str):
         assert form.status_code == 415
 
 
+@local_only
 async def test_expired_session_is_refused(
     base_url: str, sessionmaker: async_sessionmaker[AsyncSession]
 ):

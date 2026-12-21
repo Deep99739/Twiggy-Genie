@@ -90,21 +90,28 @@ class ApiError(Exception):
         self.details = details
         self.envelope = envelope
 
-    def response(self) -> JSONResponse:
+    def response(self, *, envelope: bool = False) -> JSONResponse:
+        """The JSON answer; `envelope=True` forces the envelope shape."""
+        envelope = envelope or self.envelope
         error: dict[str, Any] = {"code": self.code, "message": self.message}
-        if self.envelope:
+        if envelope:
             error["severity"] = "recoverable"
         if self.details:
             error["details"] = self.details
         body: dict[str, Any] = {"error": error}
-        if self.envelope:
+        if envelope:
             body = {"ok": False, **body, "messages": []}
         return JSONResponse(body, status_code=self.status, headers=self.headers)
 
 
+ENVELOPE_PREFIX = "/api/v1/"
+
+
 async def api_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Answer an ApiError. Under /api/v1 it is always the tool envelope, so a client parses
+    one shape whether auth, the body check or the route itself refused the request."""
     assert isinstance(exc, ApiError)
-    return exc.response()
+    return exc.response(envelope=request.url.path.startswith(ENVELOPE_PREFIX))
 
 
 class BodyTooLarge(Exception):

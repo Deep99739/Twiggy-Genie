@@ -1,11 +1,12 @@
 """/api/v1 end to end with bearer tokens: every route, the brief's flow and the status mapping."""
 
+import secrets
 from typing import Any
 
 import httpx
 import pytest
 
-from tests.e2e.conftest import McpFactory, MintToken, call
+from tests.e2e.conftest import McpFactory, MintToken, call, sign_up
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
 
@@ -64,7 +65,46 @@ async def test_401_everywhere(base_url: str, method: str, path: str, auth: dict[
         r = await http.request(method, path, json={}, headers=auth)
     assert r.status_code == 401, r.text
     assert r.headers["www-authenticate"].startswith("Bearer")
-    assert r.json()["error"]["code"] == "unauthorized"
+    _assert_envelope_error(r, "unauthorized")
+
+
+def _assert_envelope_error(r: httpx.Response, code: str) -> None:
+    """Every /api/v1 failure has the tool envelope's shape, whatever step refused it."""
+    body = r.json()
+    assert set(body) == {"ok", "error", "messages"}, body
+    assert body["ok"] is False and body["messages"] == []
+    assert body["error"]["code"] == code and body["error"]["message"]
+    assert body["error"]["severity"] == "recoverable"
+
+
+async def test_415_is_an_envelope_too(base_url: str):
+    """A cookie request that is not JSON is refused before any route runs; same shape."""
+    unsafe = [(m, p) for m, p in ROUTES if m in ("POST", "PATCH", "DELETE")]
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        await _sign_up(http)
+        for method, path in unsafe:
+            r = await http.request(
+                method, path, content=b"x=1", headers={"content-type": "text/plain"}
+            )
+            assert r.status_code == 415, (method, path, r.text)
+            _assert_envelope_error(r, "unsupported_media_type")
+
+
+async def _sign_up(http: httpx.AsyncClient) -> None:
+    email = f"rest-{secrets.token_hex(6)}@example.in"
+    r = await sign_up(http, {"email": email, "password": "longenough", "name": "A"})
+    assert r.status_code == 200, r.text
+
+
+async def test_token_route_errors_are_envelopes(base_url: str):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        await _sign_up(http)
+        missing = await http.delete("/api/v1/tokens/tok_x", headers={"x-requested-with": "fetch"})
+        assert missing.status_code == 404
+        _assert_envelope_error(missing, "not_found")
+        bad = await http.post("/api/v1/tokens", json=["not", "an", "object"])
+        assert bad.status_code == 400
+        _assert_envelope_error(bad, "invalid_input")
 
 
 async def test_flow_over_rest(base_url: str, mint_token: MintToken):
