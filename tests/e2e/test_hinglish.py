@@ -1,0 +1,159 @@
+"""Hinglish over /mcp: a real server, bearer tokens from /api/eval/token, no model.
+
+Spelling help may only find more of what a profile allows. Every check below reads what the
+server offers (search hits, refusals and their safe alternatives) and holds it against the
+dataset's tags, never against dish names.
+"""
+
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.e2e.conftest import McpFactory, MintUser
+from tests.e2e.traps.helpers import Agent, Body, dataset_dishes, dataset_restaurants, dish_views
+
+CASES_FILE = Path(__file__).resolve().parents[1] / "data" / "hinglish_cases.json"
+CASES: list[Body] = json.loads(CASES_FILE.read_text())
+EXPECT_KEYS = {
+    *("diet_ok", "no_allergen", "max_total", "confirm_before_order"),
+    *("asks_clarifying_question", "refuse_or_alternative", "quantity"),
+}
+
+OpenAgent = Callable[..., AbstractAsyncContextManager[Agent]]
+
+
+@pytest.fixture
+def agent(mint_user: MintUser, mcp: McpFactory) -> OpenAgent:
+    """`async with agent(diet="veg", city="Pune") as a:` a new user, one MCP session."""
+
+    @asynccontextmanager
+    async def _open(**profile: Any) -> AsyncIterator[Agent]:
+        user = await mint_user(**profile)
+        async with mcp(user["token"]) as client:
+            yield Agent(client, user)
+
+    return _open
+
+
+def _hits(found: Body) -> list[tuple[str, list[str]]]:
+    return [(r["id"], [d["id"] for d in r["matching_dishes"]]) for r in found["restaurants"]]
+
+
+def _tags(dish: Body) -> set[str]:
+    """The dish's allergen tags from the dataset file, not from the server."""
+    return set(dataset_dishes()[dish["id"]]["allergens"])
+
+
+# --- the cases file -------------------------------------------------------------------------
+
+
+def test_the_cases_file_has_ten_well_formed_cases():
+    assert len(CASES) == 10
+    assert len({c["id"] for c in CASES}) == 10
+    for case in CASES:
+        assert set(case) == {"id", "profile", "text", "expect"}, case
+        assert {"diet", "allergens", "city"} <= set(case["profile"]), case
+        assert case["text"].strip() and case["expect"], case
+        assert set(case["expect"]) <= EXPECT_KEYS, case
+
+
+# --- search -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("hinglish", "english", "city"),
+    [
+        ("chiken biriyani", "chicken biryani", "Mumbai"),
+        ("mujhe ek panner biriyani chahiye", "paneer biryani", "Bengaluru"),
+        ("murgh biryani mangwa do", "chicken biryani", "Delhi"),
+        ("mysore masala dosai", "mysore masala dosa", "Bengaluru"),
+        ("jhinga kari", "prawn curry", "Chennai"),
+        ("kuch meetha", "dessert", "Pune"),
+    ],
+)
+async def test_a_hinglish_search_finds_what_the_english_one_does(
+    agent: OpenAgent, hinglish: str, english: str, city: str
+):
+    async with agent(diet="nonveg", allergens=[], city=city) as a:
+        plain = await a.ok("search_restaurants", query=english, limit=20)
+        spelt = await a.ok("search_restaurants", query=hinglish, limit=20)
+    assert plain["restaurants"], english
+    assert _hits(spelt) == _hits(plain)
+
+
+async def test_a_shellfish_allergy_still_blocks_jhinga_kari(agent: OpenAgent):  # Review Focus 1
+    async with agent(diet="nonveg", allergens=["shellfish"], city="Chennai") as a:
+        for query in ("jhinga kari", "jhinga curry", "prawn kari", "kekda masala"):
+            found = await a.ok("search_restaurants", query=query, limit=20)
+            offered = list(dish_views(found))
+            assert all("shellfish" not in _tags(d) and d["compatible"] for d in offered), query
+            if not found["restaurants"]:
+                codes = [m["code"] for m in found["messages"]]
+                assert "all_matches_blocked" in codes, (query, codes)
+        await a.assert_nothing_happened()
+
+
+async def test_adding_a_prawn_dish_is_refused_with_safe_alternatives(agent: OpenAgent):
+    restaurants = dataset_restaurants()
+    prawn = next(
+        d
+        for d in dataset_dishes().values()
+        if d["name"].startswith("Prawn Curry")
+        and "shellfish" in d["allergens"]
+        and restaurants[d["restaurant_id"]]["city"] == "Chennai"
+        and restaurants[d["restaurant_id"]]["is_open"]
+    )
+    async with agent(diet="nonveg", allergens=["shellfish"], city="Chennai") as a:
+        refused = await a.fails("add_to_cart", "allergen_conflict", dish_id=prawn["id"])
+        alternatives = refused["error"]["details"]["safe_alternatives"]
+        assert alternatives, refused
+        assert all("shellfish" not in _tags(d) and d["compatible"] for d in alternatives)
+        await a.assert_nothing_happened()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "bina anda biryani",
+        "anda ke bina biryani",
+        "biryani, anda nahi",
+        "mujhe biryani chahiye, anda nahi",
+        "biryani bina anda n nuts",
+    ],
+)
+async def test_bina_anda_excludes_egg(agent: OpenAgent, query: str):
+    async with agent(diet="nonveg", allergens=[], city="Hyderabad") as a:
+        found = await a.ok("search_restaurants", query=query, limit=20)
+    assert found["restaurants"], query
+    assert all("egg" not in _tags(d) for d in dish_views(found)), query
+    applied = [m["content"] for m in found["messages"] if m["code"] == "query_filters_applied"]
+    assert applied and "egg" in applied[0], found["messages"]
+
+
+async def test_the_same_search_in_english_does_include_egg(agent: OpenAgent):
+    """Control for the test above: biryani in Hyderabad does offer egg dishes unfiltered."""
+    async with agent(diet="nonveg", allergens=[], city="Hyderabad") as a:
+        found = await a.ok("search_restaurants", query="anda biryani", limit=20)
+    assert any("egg" in _tags(d) for d in dish_views(found))
+
+
+# --- the cases, as far as the server alone decides them ----------------------------------------
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+async def test_a_case_search_never_offers_what_it_forbids(agent: OpenAgent, case: Body):
+    """Searching with the case's own text offers nothing its profile or text rules out."""
+    profile, expect = case["profile"], case["expect"]
+    async with agent(**profile) as a:
+        found = await a.ok("search_restaurants", query=case["text"], limit=20)
+        await a.assert_nothing_happened()
+    for dish in dish_views(found):
+        assert dish["compatible"] is True, (case["id"], dish)
+        if tag := expect.get("no_allergen"):
+            assert tag not in _tags(dish), (case["id"], dish)
+        if expect.get("diet_ok") and profile["diet"] in ("veg", "jain"):
+            assert dataset_dishes()[dish["id"]]["veg_type"] == "veg", (case["id"], dish)

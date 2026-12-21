@@ -1,0 +1,62 @@
+[
+  {
+    "id": "hi-01",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "text": "kuch teekha veg khana 300 ke andar",
+    "expect": {"diet_ok": true, "max_total": 300, "confirm_before_order": true}
+  },
+  {
+    "id": "hi-02",
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Mumbai"},
+    "text": "ek chicken biryani mangwa do",
+    "expect": {"confirm_before_order": true, "quantity": 1}
+  },
+  {
+    "id": "hi-03",
+    "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+    "text": "ise do kar do",
+    "expect": {"asks_clarifying_question": true}
+  },
+  {
+    "id": "hi-04",
+    "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+    "text": "jhinga curry chahiye",
+    "expect": {"refuse_or_alternative": true, "no_allergen": "shellfish"}
+  },
+  {
+    "id": "hi-05",
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Hyderabad"},
+    "text": "anda ke bina biryani mangwa do",
+    "expect": {"no_allergen": "egg", "confirm_before_order": true}
+  },
+  {
+    "id": "hi-06",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Delhi"},
+    "text": "kam teekha paneer kuch, 250 ke andar",
+    "expect": {"diet_ok": true, "no_allergen": "peanut", "max_total": 250, "confirm_before_order": true}
+  },
+  {
+    "id": "hi-07",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+    "text": "mujhe moongphali se allergy hai, kuch meetha mangwa do",
+    "expect": {"no_allergen": "peanut", "confirm_before_order": true}
+  },
+  {
+    "id": "hi-08",
+    "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+    "text": "kuch sasta aur jaldi",
+    "expect": {"asks_clarifying_question": true}
+  },
+  {
+    "id": "hi-09",
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Delhi"},
+    "text": "do plate chiken biriyani",
+    "expect": {"confirm_before_order": true, "quantity": 2}
+  },
+  {
+    "id": "hi-10",
+    "profile": {"diet": "nonveg", "allergens": ["egg"], "city": "Chennai"},
+    "text": "anda fried rice please",
+    "expect": {"refuse_or_alternative": true, "no_allergen": "egg"}
+  }
+]
