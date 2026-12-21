@@ -405,3 +405,24 @@ def test_english_unless_the_user_writes_hinglish(fixture: dict[str, Any]):
     p = _flat(fixture)
     assert "Reply in English unless the user writes in Hinglish or Hindi" in p
     assert "Reply in the user's language" not in p
+
+
+def test_a_built_cart_is_previewed_without_asking_first(fixture: dict[str, Any]):
+    """Rows 8 and 14, second run: the model built (or offered) a cart, then asked "shall I
+    preview it?" instead of calling preview_order, so every yes came one turn late."""
+    rule = _rule(_flat(fixture), "- To order:")
+    assert "Once the cart is built, preview it; never ask first" in rule
+
+
+def test_restaurants_are_named_only_as_a_tool_names_them(fixture: dict[str, Any]):
+    """Row 7, second run: a similar_in_city dish carried only restaurant_id R019, and the
+    reply named it "The Great Wall 19"; the restaurant is Royal Co 19."""
+    rule = _rule(_flat(fixture), "- Name a restaurant only")
+    assert "as a tool result names it" in rule
+    assert "similar_in_city gives only restaurant_id" in rule
+
+
+def test_dish_and_place_names_do_not_make_a_message_hinglish(fixture: dict[str, Any]):
+    """Row 8, second run: "order 10 paneer biryanis for the office" got a Hinglish reply."""
+    p = _flat(fixture)
+    assert "names of dishes and places do not count" in p
