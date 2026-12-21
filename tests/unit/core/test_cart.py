@@ -19,7 +19,7 @@ from twiggy.core.constants import MAX_CART_LINES, MAX_CART_TOTAL_INR, MAX_QTY_PE
 from twiggy.core.errors import DomainError
 from twiggy.core.policy import check_dish
 from twiggy.core.types import Ctx
-from twiggy.core.users import create_eval_user
+from twiggy.core.users import create_eval_user, update_profile
 from twiggy.db.models import Cart, CartLine, Dish, Restaurant
 
 # R001 (Bengaluru, open): veg dishes without peanut, all priced 343.
@@ -460,6 +460,78 @@ async def test_load_active_cart(veg: Ctx):
         ("D0006", 1, "D0006"),
     ]
     assert all(isinstance(line, CartLine) and isinstance(d, Dish) for line, d in loaded.lines)
+
+
+# --- carts that changed under the user ----------------------------------------------------
+
+
+async def _reprice(db: AsyncSession, dish_id: str, price: int) -> None:
+    """Change a dish's price inside the test transaction (rolled back with it)."""
+    dish = await db.get(Dish, dish_id)
+    assert dish is not None
+    dish.price = price
+    await db.flush()
+
+
+async def test_an_over_cap_cart_can_still_shrink(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0001", quantity=5)
+    await add_to_cart(veg, dish_id="D0006", quantity=5)
+    await _reprice(db, "D0001", 6000)  # cart is now 30000 + 1715, over the cap
+    assert (await view_cart(veg)).cart.bill.total > MAX_CART_TOTAL_INR
+
+    same = (await update_cart_item(veg, dish_id="D0001", quantity=5)).cart
+    assert same.version == 2  # no-op
+    with pytest.raises(DomainError) as e:
+        await update_cart_item(veg, dish_id="D0006", quantity=6)
+    assert e.value.code == "cart_limit_exceeded"
+    cart = (await update_cart_item(veg, dish_id="D0001", quantity=4)).cart
+    assert cart.version == 3 and cart.bill.total == 24000 + 1715  # still over, but smaller
+    await _reprice(db, "D0001", 7000)  # 28000 + 1715: over again
+    cart = (await update_cart_item(veg, dish_id="D0006", quantity=0)).cart
+    assert cart.version == 4 and [line.dish_id for line in cart.lines] == ["D0001"]
+    assert cart.bill.total == 28000  # removal allowed though the rest is over the cap
+    cart = (await update_cart_item(veg, dish_id="D0001", quantity=3)).cart
+    assert cart.version == 5 and cart.bill.total == 21000
+
+
+async def test_rejected_first_add_leaves_no_cart(veg: Ctx, db: AsyncSession):
+    await _reprice(db, "D0001", 2000)
+    with pytest.raises(DomainError) as e:
+        await add_to_cart(veg, dish_id="D0001", quantity=13)  # 26000
+    assert e.value.code == "cart_limit_exceeded"
+    assert await db.scalar(select(func.count()).select_from(Cart)) == 0
+
+
+async def test_a_line_that_no_longer_fits_the_profile(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0003", quantity=2)  # Rava Upma: gluten, tree nut
+    await add_to_cart(veg, dish_id="D0001")
+    assert "profile_conflict" not in _codes(await view_cart(veg))
+    await update_profile(veg, allergens=["peanut", "wheat"])
+
+    result = await view_cart(veg)
+    conflicts = [m for m in result.messages if m.code == "profile_conflict"]
+    assert len(conflicts) == 1 and conflicts[0].severity == "requires_buyer_input"
+    assert "Rava Upma" in conflicts[0].content and "gluten" in conflicts[0].content
+    assert "Mysore Masala Dosa" not in conflicts[0].content
+
+    with pytest.raises(DomainError) as e:
+        await update_cart_item(veg, dish_id="D0003", quantity=3)
+    assert e.value.code == "allergen_conflict"
+    assert e.value.details is not None
+    alts = e.value.details["safe_alternatives"]
+    assert alts and all(a["compatible"] for a in alts)
+    with pytest.raises(DomainError) as e:
+        await add_to_cart(veg, dish_id="D0003")
+    assert e.value.code == "allergen_conflict"
+    assert (await view_cart(veg)).cart.version == 2
+
+    cart = (await update_cart_item(veg, dish_id="D0003", quantity=1)).cart
+    assert cart.version == 3 and cart.lines[0].quantity == 1
+    # Raising a line that still fits is fine.
+    cart = (await update_cart_item(veg, dish_id="D0001", quantity=2)).cart
+    assert cart.version == 4
+    result = await update_cart_item(veg, dish_id="D0003", quantity=0)
+    assert "profile_conflict" not in _codes(result) and result.cart.version == 5
 
 
 # --- concurrency --------------------------------------------------------------------------

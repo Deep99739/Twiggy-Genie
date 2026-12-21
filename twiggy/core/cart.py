@@ -195,6 +195,7 @@ async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
             ),
             item_count=sum(line.quantity for line, _ in loaded.lines),
         )
+        messages.extend(_conflict_message(loaded.lines, profile))
     messages.extend(untracked_message(profile))
     return CartResult(cart=view, messages=messages)
 
@@ -228,6 +229,37 @@ def _total_error(total: int) -> DomainError:
     )
 
 
+def _profile_reasons(dish: Dish, profile: Profile) -> list[BlockedReason]:
+    """Why this dish does not fit the caller's diet and allergens; empty if it does."""
+    return check_dish(
+        veg_type=dish.veg_type,
+        jain_friendly=dish.jain_friendly,
+        allergens=dish.allergens,
+        diet=profile.diet,
+        profile_allergens=profile.allergens,
+    )[1]
+
+
+def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> list[Message]:
+    """Lines added before a profile change that no longer fit it."""
+    found = [
+        f"{dish.name} no longer fits your profile "
+        f"({'; '.join(r.detail.rstrip('.') for r in reasons)})"
+        for _, dish in lines
+        if (reasons := _profile_reasons(dish, profile))
+    ]
+    if not found:
+        return []
+    return [
+        Message(
+            code="profile_conflict",
+            severity="requires_buyer_input",
+            content=f"{'; '.join(found)}. Remove {'it' if len(found) == 1 else 'them'} "
+            "before ordering.",
+        )
+    ]
+
+
 async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[DishView]:
     """Up to three dishes from the same restaurant that fit the profile, nearest in price."""
     origin = await _default_origin(ctx)
@@ -240,7 +272,7 @@ async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[Dis
 
 
 async def _blocked_error(
-    ctx: Ctx, dish: Dish, profile: Profile, reasons: list[BlockedReason]
+    ctx: Ctx, dish: Dish, profile: Profile, reasons: list[BlockedReason], verb: str = "added"
 ) -> DomainError:
     alternatives = await _safe_alternatives(ctx, dish, profile)
     hint = (
@@ -250,7 +282,7 @@ async def _blocked_error(
     )
     return DomainError(
         reasons[0].code,
-        f"{dish.name} cannot be added: {' '.join(r.detail for r in reasons)}{hint}",
+        f"{dish.name} cannot be {verb}: {' '.join(r.detail for r in reasons)}{hint}",
         details={
             "dish_id": dish.id,
             "blocked_reasons": [r.model_dump() for r in reasons],
@@ -284,7 +316,12 @@ async def add_to_cart(
             "not_found", f"No dish with id {dish_id!r}.", details={"dish_id": dish_id}
         )
     restaurant = await ctx.session.get(Restaurant, dish.restaurant_id)
-    assert restaurant is not None, "dish without a restaurant"
+    if restaurant is None:  # the foreign key forbids this; refuse rather than trust it
+        raise DomainError(
+            "not_found",
+            f"No restaurant for dish {dish_id!r}.",
+            details={"dish_id": dish_id, "restaurant_id": dish.restaurant_id},
+        )
     if not restaurant.is_open:
         raise DomainError(
             "restaurant_closed",
@@ -292,15 +329,13 @@ async def add_to_cart(
             details={"restaurant_id": restaurant.id},
         )
     profile = await get_profile(ctx)
-    compatible, reasons = check_dish(
-        veg_type=dish.veg_type,
-        jain_friendly=dish.jain_friendly,
-        allergens=dish.allergens,
-        diet=profile.diet,
-        profile_allergens=profile.allergens,
-    )
-    if not compatible:
+    reasons = _profile_reasons(dish, profile)
+    if reasons:
         raise await _blocked_error(ctx, dish, profile, reasons)
+    # This line alone already breaks the cap whatever the cart holds: refuse before a
+    # cart row is created, so a refused first add leaves nothing behind.
+    if dish.price * quantity + DELIVERY_FEE_INR > MAX_CART_TOTAL_INR:
+        raise _total_error(dish.price * quantity + DELIVERY_FEE_INR)
 
     loaded = await _lock_or_create(ctx)
     cart, lines = loaded.cart, loaded.lines
@@ -356,8 +391,9 @@ async def update_cart_item(
     """Set a line's quantity, picked by `line_id` or `dish_id`; 0 removes the line.
 
     Setting the quantity it already has changes nothing, including the version.
-    The dish was checked against the profile when it was added, so this does not check
-    it again; preview and placement do.
+    Lowering or removing a line is always allowed, even when the cart is over the total
+    cap or the dish no longer fits the profile. Raising it re-checks the dish against
+    the current profile (it may have changed since the add) and the total cap.
     """
     if (line_id is None) == (dish_id is None):
         raise DomainError(
@@ -385,12 +421,17 @@ async def update_cart_item(
     line, dish = match
     cart = loaded.cart
     others = [(ln, d) for ln, d in loaded.lines if ln is not line]
-    total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR
-    if total > MAX_CART_TOTAL_INR:
-        raise _total_error(total)
-
     if quantity == line.quantity:
         return await _result(ctx)  # nothing changes, so the version stays
+    if quantity > line.quantity:
+        profile = await get_profile(ctx)
+        reasons = _profile_reasons(dish, profile)
+        if reasons:
+            raise await _blocked_error(ctx, dish, profile, reasons, verb="increased")
+        total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR
+        if total > MAX_CART_TOTAL_INR:
+            raise _total_error(total)
+
     if quantity == 0:
         await ctx.session.execute(delete(CartLine).where(CartLine.id == line.id))
         if not others:
