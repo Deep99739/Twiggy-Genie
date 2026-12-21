@@ -290,6 +290,68 @@ async def test_search_loads_the_catalogue_in_two_queries(veg: Ctx, db: AsyncSess
     assert len(catalogue) == 2  # restaurants once, dishes once
 
 
+# --- search: full-sentence queries -----------------------------------------------------
+
+
+async def test_full_sentence_query_is_tolerated(make_user: MakeUser):
+    pune = await make_user(diet="veg", allergens=[], city="Pune", budget=400)  # intent 5, verbatim
+    out = await search_restaurants(pune, query="order 10 paneer biryanis for the office")
+    assert out.scope == "other_cities" and out.restaurants
+    assert all("Paneer Biryani" in d.name for r in out.restaurants for d in r.matching_dishes)
+    ignored = next(m for m in out.messages if m.code == "ignored_words")
+    assert ignored.severity == "info" and "office" in ignored.content
+    assert "paneer" not in ignored.content and "biryani" not in ignored.content
+    assert out.did_you_mean is None
+
+
+async def test_numbers_do_not_count_toward_food(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    plain = await search_restaurants(hyd, query="paneer biryani", limit=20)
+    counted = await search_restaurants(hyd, query="2 paneer biryani", limit=20)
+    assert counted.scope == "city" and _ids(counted) == _ids(plain)
+
+
+async def test_restaurant_lookups_still_work(veg: Ctx):
+    out = await search_restaurants(veg, query="Spice House 7")
+    assert out.restaurants == [] and out.did_you_mean is not None
+    assert out.did_you_mean[0].id == "R007"
+    assert "ignored_words" not in _codes(out)
+    out = await search_restaurants(veg, query="Dosa Junction 7")
+    assert _ids(out) == ["R007"] and "ignored_words" not in _codes(out)
+    out = await search_restaurants(veg, query="7")
+    assert _ids(out) == ["R007"]
+
+
+async def test_query_of_only_unknown_words_counts_as_no_query(veg: Ctx):
+    out = await search_restaurants(veg, query="something spicy under 300")
+    baseline = await search_restaurants(veg)
+    assert out.restaurants and out.scope == "city" and out.did_you_mean is None
+    assert _ids(out) == _ids(baseline)
+    ignored = next(m for m in out.messages if m.code == "ignored_words")
+    for word in ("spicy", "under", "300"):
+        assert word in ignored.content
+    assert "something" not in ignored.content  # filler, dropped silently
+
+
+async def test_filters_that_remove_everything_are_explained(veg: Ctx):
+    out = await search_restaurants(veg, max_price=1)
+    assert out.restaurants == [] and out.total_matches == 0 and out.scope == "city"
+    msg = next(m for m in out.messages if m.code == "no_match_with_filters")
+    assert msg.severity == "info" and "max_price" in msg.content
+    assert "all_matches_blocked" not in _codes(out)
+
+    out = await search_restaurants(veg, query="masala dosa", max_eta_minutes=1, veg_only=True)
+    msg = next(m for m in out.messages if m.code == "no_match_with_filters")
+    assert "max_eta_minutes" in msg.content and "veg_only" in msg.content
+    assert "max_price" not in msg.content
+
+
+async def test_blocked_profile_is_not_reported_as_filters(veg: Ctx):
+    out = await search_restaurants(veg, query="butter chicken", max_price=1)
+    assert "all_matches_blocked" in _codes(out)
+    assert "no_match_with_filters" not in _codes(out)
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

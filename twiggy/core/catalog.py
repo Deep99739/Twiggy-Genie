@@ -282,11 +282,51 @@ def _candidates(
 ) -> list[_Candidate]:
     if not words:
         return [_Candidate(r, dishes.get(r.id, [])) for r in pool]
-    food = [_Candidate(r, _food_match(r, dishes.get(r.id, []), words)) for r in pool]
-    food = [c for c in food if c.matching]
-    if food:
-        return food
+    # Numbers are quantities as far as food goes ("10 paneer biryanis"); they only
+    # identify restaurants by name.
+    food_words = [w for w in words if not w.isdigit()]
+    if food_words:
+        food = [_Candidate(r, _food_match(r, dishes.get(r.id, []), food_words)) for r in pool]
+        food = [c for c in food if c.matching]
+        if food:
+            return food
     return [_Candidate(r, dishes.get(r.id, [])) for r in pool if _strong_name_match(r, words)]
+
+
+def _vocabulary(restaurants: Iterable[Restaurant], dishes: Iterable[Dish]) -> set[str]:
+    """Every word of every restaurant name, cuisine and dish name in the catalogue."""
+    vocab: set[str] = set()
+    for r in restaurants:
+        vocab.update(_split(r.name), _split(r.cuisine))
+    for d in dishes:
+        vocab.update(_split(d.name))
+    return vocab
+
+
+def _known_words(words: list[str], vocab: set[str]) -> tuple[list[str], list[str]]:
+    """Split query words into those matching something in the catalogue and the rest."""
+    known: list[str] = []
+    unknown: list[str] = []
+    for w in words:
+        (known if any(_word_matches_word(w, v) for v in vocab) else unknown).append(w)
+    return known, unknown
+
+
+def _filters_message(filters: _DishFilters) -> Message:
+    given = {
+        "veg_only": filters.veg_only or None,
+        "max_price": filters.max_price,
+        "min_spice_level": filters.min_spice,
+        "max_spice_level": filters.max_spice,
+        "max_eta_minutes": filters.max_eta,
+    }
+    active = [f"{name}={value}" for name, value in given.items() if value is not None]
+    return Message(
+        code="no_match_with_filters",
+        severity="info",
+        content=f"Matches exist, but none pass your filters ({', '.join(active)}). "
+        "Relax one of them to see results.",
+    )
 
 
 def _blocked_message(views: Sequence[DishView], profile: Profile) -> Message:
@@ -354,16 +394,32 @@ async def search_restaurants(
     cuisine_words = _split(cuisine or "")
     filters = _DishFilters(veg_only, max_price, min_spice_level, max_spice_level, max_eta_minutes)
 
-    # Two catalogue queries. Every city's dishes are needed only when a fallback can run.
-    may_fall_back = bool(words or cuisine_words)
+    # Two catalogue queries. Every city's dishes are needed only for a query (to build
+    # the vocabulary) or a cuisine (for the fallback).
     restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
     city_ids = [r.id for r in restaurants if r.city == caller.city]
     dish_query = select(Dish).order_by(Dish.id)
-    if not may_fall_back:
+    if not (words or cuisine_words):
         dish_query = dish_query.where(Dish.restaurant_id.in_(city_ids))
+    all_dishes = list(await ctx.session.scalars(dish_query))
     dishes: dict[str, list[Dish]] = {}
-    for dish in await ctx.session.scalars(dish_query):
+    for dish in all_dishes:
         dishes.setdefault(dish.restaurant_id, []).append(dish)
+
+    messages = _untracked_message(profile)
+    if words:
+        # Full sentences are common ("order 10 paneer biryanis for the office"): words
+        # that match nothing anywhere in the catalogue are dropped, and said so.
+        words, unknown = _known_words(words, _vocabulary(restaurants, all_dishes))
+        if unknown:
+            messages.append(
+                Message(
+                    code="ignored_words",
+                    severity="info",
+                    content=f"Ignored words that match nothing on the menu: {', '.join(unknown)}.",
+                )
+            )
+    may_fall_back = bool(words or cuisine_words)
 
     def in_pool(r: Restaurant) -> bool:
         return (
@@ -410,7 +466,6 @@ async def search_restaurants(
         )
     hits.sort(key=lambda h: (not h.is_open, -h.rating, h.eta_minutes, h.id))
 
-    messages = _untracked_message(profile)
     similar: list[DishView] = []
     if scope == "other_cities":
         messages.append(
@@ -428,6 +483,8 @@ async def search_restaurants(
         similar = _similar_in_city(city_restaurants, dishes, words, caller, filters, include_closed)
     if candidates and not compatible_seen:
         messages.append(_blocked_message(all_views, profile))
+    elif candidates and not hits:
+        messages.append(_filters_message(filters))
 
     did_you_mean = _suggestions(city_restaurants, words) if not candidates and words else None
     return SearchResult(
