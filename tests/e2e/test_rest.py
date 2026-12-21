@@ -252,6 +252,45 @@ async def test_users_are_isolated_over_rest(base_url: str, mint_token: MintToken
 
 # --- addresses under concurrency ----------------------------------------------------------------
 
+RACE_ROUNDS = 8
+
+
+async def test_an_address_move_racing_a_preview_never_misdelivers(
+    base_url: str, mint_token: MintToken
+):
+    """A preview and a city change fired together: the order is placed exactly as
+    previewed (same address, same line and city) or refused; never sent somewhere else."""
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    outcomes: list[str] = []
+    async with http:
+        for n in range(RACE_ROUNDS):
+            cart = (await api.get("/api/v1/cart")).json()["cart"]
+            if not cart["lines"]:
+                added = await api.post("/api/v1/cart/items", {"dish_id": "D0001"})
+                assert added.status_code == 200, added.text
+            city = "Pune" if n % 2 == 0 else "Bengaluru"
+            previewed, moved = await asyncio.gather(
+                api.post("/api/v1/orders/preview"), api.patch("/api/v1/profile", {"city": city})
+            )
+            assert moved.status_code == 200, moved.text
+            assert previewed.status_code == 200, previewed.text
+            preview = previewed.json()
+            placed = await api.post(
+                "/api/v1/orders", {"confirmation_id": preview["confirmation_id"]}
+            )
+            if placed.status_code == 200:
+                order = placed.json()["order"]
+                assert order["deliver_to"] == preview["order_preview"]["deliver_to"], (n, order)
+                outcomes.append("placed")
+            else:
+                assert placed.status_code == 409, placed.text
+                code = placed.json()["error"]["code"]
+                assert code in {"quote_stale", "confirmation_superseded"}, placed.text
+                outcomes.append(code)
+        profile = (await api.get("/api/v1/profile")).json()["profile"]
+    assert profile["default_address"]["city"] == profile["city"], profile
+    assert len(outcomes) == RACE_ROUNDS
+
 
 async def test_parallel_default_changes_never_fail(base_url: str, mint_token: MintToken):
     """Many make-default calls at once, by PATCH and by POST: every one succeeds and the

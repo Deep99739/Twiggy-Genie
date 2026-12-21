@@ -228,6 +228,9 @@ class Quote(Base):
     cart_id: Mapped[str] = mapped_column(Text, ForeignKey("carts.id", ondelete="CASCADE"))
     cart_version: Mapped[int] = mapped_column(Integer)
     quote_hash: Mapped[str] = mapped_column(Text)
+    # The delivery address's own hash, so a refusal can say the address moved. Null only
+    # on quotes issued before it existed.
+    address_hash: Mapped[str | None] = mapped_column(Text)
     address_id: Mapped[str] = mapped_column(Text, ForeignKey("addresses.id"))
     total: Mapped[int] = mapped_column(Integer)
     requires_ack: Mapped[bool] = mapped_column(Boolean)

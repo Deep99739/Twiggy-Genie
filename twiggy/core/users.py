@@ -288,6 +288,15 @@ async def _lock_addresses(ctx: Ctx) -> None:
     )
 
 
+async def hold_addresses(ctx: Ctx) -> None:
+    """Wait for any change to the caller's addresses in flight, and keep new ones from
+    starting until this transaction ends. Address reads that come after it see committed
+    contents that cannot move underneath the caller (FOR SHARE on the mutex row)."""
+    await ctx.session.execute(
+        select(User.id).where(User.id == ctx.user_id).with_for_update(read=True)
+    )
+
+
 async def _clear_default(ctx: Ctx, keep: str | None = None) -> None:
     """Un-default every address of the caller except `keep`. Runs before a new default
     is set, so the one-default-per-user index never sees two."""

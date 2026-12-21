@@ -2,10 +2,11 @@
 
 `preview_order` prices the caller's cart for one of their addresses and stores a quote
 bound to it: the cart version it saw and a SHA-256 hash of everything that was priced
-(user, restaurant, lines with unit prices, address, delivery fee, total). The quote's id
-is the confirmation id. `place_order` later recomputes the hash with `build_quote_input`
-and refuses if anything moved. Only one quote per user is active at a time: a new
-preview supersedes the earlier ones. Nothing here commits.
+(user, restaurant, lines with unit prices, the delivery address's contents, delivery fee,
+total). A second hash of the address alone lets `place_order` say which part moved. The
+quote's id is the confirmation id. `place_order` later recomputes the hash with
+`build_quote_input` and refuses if anything moved. Only one quote per user is active at a
+time: a new preview supersedes the earlier ones. Nothing here commits.
 """
 
 import hashlib
@@ -14,7 +15,7 @@ import secrets
 from datetime import UTC, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import update
 
 from twiggy.core.cart import (
@@ -44,7 +45,7 @@ from twiggy.core.types import (
     Profile,
     RestaurantRef,
 )
-from twiggy.core.users import get_profile, resolve_address
+from twiggy.core.users import get_profile, hold_addresses, resolve_address
 from twiggy.db.models import Address, Quote
 
 AckReason = Literal["above_2000", "above_profile_budget"]
@@ -63,6 +64,38 @@ class QuoteLine(BaseModel):
     unit_price: int
 
 
+COORDINATE_DECIMALS = 6  # about 0.1 m; rounding keeps the hash stable across float noise
+
+
+class QuoteAddress(BaseModel):
+    """The delivery address as previewed: what the user was shown, and where it goes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    address_id: str
+    label: str
+    line: str
+    city: str
+    lat: float
+    lng: float
+
+    @field_validator("lat", "lng")
+    @classmethod
+    def _rounded(cls, value: float) -> float:
+        return round(value, COORDINATE_DECIMALS)
+
+    @classmethod
+    def of(cls, address: Address) -> "QuoteAddress":
+        return cls(
+            address_id=address.id,
+            label=address.label,
+            line=address.line,
+            city=address.city,
+            lat=address.lat,
+            lng=address.lng,
+        )
+
+
 class QuoteInput(BaseModel):
     """Everything a quote's hash covers."""
 
@@ -71,7 +104,7 @@ class QuoteInput(BaseModel):
     user_id: str
     restaurant_id: str
     lines: list[QuoteLine]
-    address_id: str
+    address: QuoteAddress
     delivery_fee: int
     total: int
 
@@ -95,12 +128,24 @@ class PreviewResult(BaseModel):
     messages: list[Message]
 
 
-def compute_quote_hash(q: QuoteInput) -> str:
-    """SHA-256 hex of the canonical JSON of the quote input, lines sorted by dish id."""
-    data = q.model_dump()
-    data["lines"] = sorted(data["lines"], key=lambda line: line["dish_id"])
+def _sha256_json(data: object) -> str:
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def compute_quote_hash(q: QuoteInput) -> str:
+    """SHA-256 hex of the canonical JSON of the quote input, lines sorted by dish id.
+
+    Coordinates are already rounded to COORDINATE_DECIMALS by `QuoteAddress`.
+    """
+    data = q.model_dump()
+    data["lines"] = sorted(data["lines"], key=lambda line: line["dish_id"])
+    return _sha256_json(data)
+
+
+def compute_address_hash(address: QuoteAddress) -> str:
+    """SHA-256 hex of the canonical JSON of the delivery address alone."""
+    return _sha256_json(address.model_dump())
 
 
 def build_quote_input(ctx: Ctx, loaded: LoadedCart, address: Address) -> QuoteInput:
@@ -118,7 +163,7 @@ def build_quote_input(ctx: Ctx, loaded: LoadedCart, address: Address) -> QuoteIn
             ),
             key=lambda line: line.dish_id,
         ),
-        address_id=address.id,
+        address=QuoteAddress.of(address),
         delivery_fee=bill.delivery_fee,
         total=bill.total,
     )
@@ -205,6 +250,10 @@ async def preview_order(
         raise ValueError("ctx.now() must return a timezone-aware datetime")
     # Locked so the version stored with the quote is the one that was priced.
     loaded = await load_active_cart(ctx, for_update=True)
+    # Cart first, then the caller's addresses: a city change in flight finishes before
+    # the address is read, and none can start until this preview commits (and so is
+    # visible to the change, which supersedes it).
+    await hold_addresses(ctx)
     if loaded is None or not loaded.lines:
         raise DomainError("cart_empty", "Your cart is empty. Add dishes before previewing.")
     restaurant = loaded.restaurant
@@ -252,6 +301,7 @@ async def preview_order(
         cart_id=loaded.cart.id,
         cart_version=loaded.cart.version,
         quote_hash=compute_quote_hash(quote_input),
+        address_hash=compute_address_hash(quote_input.address),
         address_id=address.id,
         total=total,
         requires_ack=bool(reasons),

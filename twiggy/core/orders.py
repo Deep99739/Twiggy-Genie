@@ -28,6 +28,7 @@ from twiggy.core.quotes import (
     AckReason,
     ack_reasons_for,
     build_quote_input,
+    compute_address_hash,
     compute_quote_hash,
     profile_conflict_error,
 )
@@ -163,16 +164,22 @@ def _check_usable(quote: Quote, now: datetime) -> None:
 
 
 def _stale(reason: str) -> DomainError:
-    return DomainError(
-        "quote_stale",
-        "The cart or its prices changed after the preview. Call preview_order again and "
-        "show the user the new total.",
-        details={"reason": reason},
-    )
+    if reason == "address_changed":
+        message = (
+            "The delivery address changed after the preview. Call preview_order again and "
+            "show the user where the order will go."
+        )
+    else:
+        message = (
+            "The cart or its prices changed after the preview. Call preview_order again and "
+            "show the user the new total."
+        )
+    return DomainError("quote_stale", message, details={"reason": reason})
 
 
 async def _check_fresh(ctx: Ctx, quote: Quote, loaded: LoadedCart | None) -> tuple[Address, int]:
-    """Check 5: the cart, its prices and the address are exactly what was previewed.
+    """Check 5: the cart, its prices and the address (its id and contents) are exactly
+    what was previewed.
 
     Returns the delivery address and the total.
     """
@@ -192,7 +199,8 @@ async def _check_fresh(ctx: Ctx, quote: Quote, loaded: LoadedCart | None) -> tup
         raise
     quote_input = build_quote_input(ctx, loaded, address)
     if compute_quote_hash(quote_input) != quote.quote_hash:
-        raise _stale("prices_changed")
+        moved = quote.address_hash != compute_address_hash(quote_input.address)
+        raise _stale("address_changed" if moved else "prices_changed")
     if quote_input.total > MAX_CART_TOTAL_INR:
         raise total_error(quote_input.total)
     return address, quote_input.total

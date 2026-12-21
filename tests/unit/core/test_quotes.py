@@ -14,9 +14,11 @@ from twiggy.core.cart import add_to_cart, clear_cart, load_active_cart, view_car
 from twiggy.core.errors import DomainError
 from twiggy.core.quotes import (
     PreviewResult,
+    QuoteAddress,
     QuoteInput,
     QuoteLine,
     build_quote_input,
+    compute_address_hash,
     compute_quote_hash,
     preview_order,
 )
@@ -143,7 +145,15 @@ async def test_build_quote_input(veg: Ctx):
         ("D0001", 3, 343),
         ("D0006", 1, 343),
     ]  # sorted by dish id, not insertion order
-    assert (q.address_id, q.delivery_fee, q.total) == (address.id, 0, 1372)
+    assert (q.delivery_fee, q.total) == (0, 1372)
+    assert q.address.model_dump() == {
+        "address_id": address.id,
+        "label": "Home",
+        "line": "Bengaluru city centre",
+        "city": "Bengaluru",
+        "lat": 12.968,
+        "lng": 77.5871,
+    }
 
 
 # --- refusals -----------------------------------------------------------------------------
@@ -408,6 +418,19 @@ async def test_far_restaurant_is_passed_through(veg: Ctx, db: AsyncSession):
 # --- the hash -----------------------------------------------------------------------------
 
 
+def _address(**overrides: object) -> QuoteAddress:
+    values: dict[str, object] = {
+        "address_id": "adr_a",
+        "label": "Home",
+        "line": "Bengaluru city centre",
+        "city": "Bengaluru",
+        "lat": 12.968,
+        "lng": 77.5871,
+        **overrides,
+    }
+    return QuoteAddress(**values)  # type: ignore[arg-type]
+
+
 def _input(**overrides: object) -> QuoteInput:
     values: dict[str, object] = {
         "user_id": "usr_a",
@@ -416,7 +439,7 @@ def _input(**overrides: object) -> QuoteInput:
             QuoteLine(dish_id="D0002", quantity=1, unit_price=200),
             QuoteLine(dish_id="D0001", quantity=2, unit_price=343),
         ],
-        "address_id": "adr_a",
+        "address": _address(),
         "delivery_fee": 0,
         "total": 886,
         **overrides,
@@ -448,7 +471,12 @@ def test_hash_is_order_independent_and_sensitive():
             ]
         ),
         _input(lines=[QuoteLine(dish_id="D0001", quantity=2, unit_price=343)]),
-        _input(address_id="adr_b"),
+        _input(address=_address(address_id="adr_b")),
+        _input(address=_address(label="Flat")),
+        _input(address=_address(line="Pune city centre")),
+        _input(address=_address(city="Pune")),
+        _input(address=_address(lat=18.5204)),
+        _input(address=_address(lng=73.8567)),
         _input(user_id="usr_b"),
         _input(restaurant_id="R002"),
         _input(delivery_fee=10),
@@ -460,7 +488,14 @@ def test_hash_is_order_independent_and_sensitive():
 
 def test_hash_is_sha256_of_canonical_json():
     canonical = {
-        "address_id": "adr_a",
+        "address": {
+            "address_id": "adr_a",
+            "city": "Bengaluru",
+            "label": "Home",
+            "lat": 12.968,
+            "line": "Bengaluru city centre",
+            "lng": 77.5871,
+        },
         "delivery_fee": 0,
         "lines": [
             {"dish_id": "D0001", "quantity": 2, "unit_price": 343},
@@ -472,6 +507,38 @@ def test_hash_is_sha256_of_canonical_json():
     }
     text = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     assert compute_quote_hash(_input()) == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_hash_rounds_coordinates_to_six_places():
+    base = compute_quote_hash(_input())
+    noisy = _input(address=_address(lat=12.968 + 1e-9, lng=77.5871 - 1e-9))
+    assert compute_quote_hash(noisy) == base
+    moved = _input(address=_address(lat=12.968 + 1e-5))
+    assert compute_quote_hash(moved) != base
+
+
+def test_address_hash_covers_only_the_address():
+    base = compute_address_hash(_address())
+    assert re.fullmatch(r"[0-9a-f]{64}", base)
+    assert compute_address_hash(_input(total=1).address) == base
+    assert compute_address_hash(_address(line="FC Road")) != base
+
+
+async def test_stored_quote_binds_the_address_contents(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0001")
+    p = await preview_order(veg)
+    quote = await _quote(db, p.confirmation_id)
+    address = await resolve_address(veg, None)
+    assert quote.address_hash == compute_address_hash(
+        QuoteAddress(
+            address_id=address.id,
+            label=address.label,
+            line=address.line,
+            city=address.city,
+            lat=address.lat,
+            lng=address.lng,
+        )
+    )
 
 
 async def test_hash_changes_when_the_cart_is_repriced(veg: Ctx, db: AsyncSession):

@@ -23,7 +23,7 @@ from twiggy.core.orders import (
 from twiggy.core.quotes import PreviewResult, build_quote_input, compute_quote_hash, preview_order
 from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user, resolve_address, update_profile
-from twiggy.db.models import Cart, Dish, Order, Quote
+from twiggy.db.models import Address, Cart, Dish, Order, Quote
 
 CHALLENGE_TAIL = "Ask the user to confirm this exact amount, then call place_order again with"
 
@@ -334,6 +334,91 @@ async def test_cart_cleared_after_preview(veg: Ctx, previewed: PreviewResult, db
     await update_cart_item(veg, dish_id="D0001", quantity=0)
     assert (await _place_error(veg, previewed.confirmation_id)).code == "quote_stale"
     assert await count_orders(db) == 0
+
+
+async def test_address_changed_after_preview(veg: Ctx, previewed: PreviewResult, db: AsyncSession):
+    # Moved without superseding the quote, as a change racing the preview once could.
+    address = await db.get(Address, previewed.order_preview.deliver_to.address_id)
+    assert address is not None
+    address.line, address.city, address.lat, address.lng = "Pune city centre", "Pune", 18.5, 73.8
+    await db.flush()
+    e = await _place_error(veg, previewed.confirmation_id)
+    assert e.code == "quote_stale" and (e.details or {}).get("reason") == "address_changed"
+    assert "address" in e.message and await count_orders(db) == 0
+
+
+async def test_relabelled_address_is_stale_too(
+    veg: Ctx, previewed: PreviewResult, db: AsyncSession
+):
+    address = await db.get(Address, previewed.order_preview.deliver_to.address_id)
+    assert address is not None
+    address.label = "Office"
+    await db.flush()
+    e = await _place_error(veg, previewed.confirmation_id)
+    assert e.code == "quote_stale" and (e.details or {}).get("reason") == "address_changed"
+
+
+async def test_price_change_is_reported_as_prices(
+    veg: Ctx, previewed: PreviewResult, db: AsyncSession
+):
+    await _reprice(db, "D0001", 344)
+    e = await _place_error(veg, previewed.confirmation_id)
+    assert (e.details or {}).get("reason") == "prices_changed"
+
+
+async def _is_waiting(task: asyncio.Task[object]) -> bool:
+    await asyncio.sleep(0.4)
+    return not task.done()
+
+
+async def test_preview_waits_for_an_address_move_in_flight(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    """A preview never prices the address a concurrent city change is about to move."""
+    uid, _ = await _commit_cart(sessionmaker, clock)
+    async with sessionmaker() as mover:
+        await update_profile(Ctx(session=mover, user_id=uid, now=clock.now), city="Pune")
+
+        async def preview() -> PreviewResult:
+            async with sessionmaker() as s:
+                p = await preview_order(Ctx(session=s, user_id=uid, now=clock.now))
+                await s.commit()
+                return p
+
+        task = asyncio.create_task(preview())
+        assert await _is_waiting(task)  # held until the move commits
+        await mover.commit()
+        p = await task
+    assert (p.order_preview.deliver_to.city, p.order_preview.deliver_to.line) == (
+        "Pune",
+        "Pune city centre",
+    )
+    placed = await _as_caller(sessionmaker, clock, uid, p.confirmation_id)
+    assert isinstance(placed, PlaceResult) and placed.order.deliver_to.city == "Pune"
+
+
+async def test_address_move_waits_for_a_preview_in_flight_and_supersedes_it(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    """A city change that starts during a preview waits for it, then retires its quote."""
+    uid, _ = await _commit_cart(sessionmaker, clock)
+    async with sessionmaker() as previewer:
+        p = await preview_order(Ctx(session=previewer, user_id=uid, now=clock.now))
+        assert p.order_preview.deliver_to.city == "Bengaluru"
+
+        async def move() -> None:
+            async with sessionmaker() as s:
+                await update_profile(Ctx(session=s, user_id=uid, now=clock.now), city="Pune")
+                await s.commit()
+
+        task = asyncio.create_task(move())
+        assert await _is_waiting(task)  # held until the preview commits
+        await previewer.commit()
+        await task
+    placed = await _as_caller(sessionmaker, clock, uid, p.confirmation_id)
+    assert isinstance(placed, DomainError) and placed.code == "confirmation_superseded"
+    async with sessionmaker() as s:
+        assert await count_orders(s) == 0
 
 
 async def test_over_the_cap_is_refused_even_with_a_matching_hash(
