@@ -1,5 +1,6 @@
 """parse_intent: one structured-output call, a safe fallback on junk, provider errors raised."""
 
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -13,6 +14,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RunUsage
 
 from twiggy.config import get_settings
 from twiggy.genie.intent import FALLBACK_INTENT, INTENT_INSTRUCTIONS, Intent, parse_intent
@@ -136,3 +138,32 @@ async def test_provider_errors_propagate():
 
     with pytest.raises(ModelHTTPError):
         await _parse(FunctionModel(rate_limited))
+
+
+async def test_a_fallback_is_logged_without_the_message(
+    allow_mocks: None, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="twiggy.genie.intent")
+    secret = "my address is 12 Secret Lane"
+    await _parse(mock_model([MockStep(text="junk")]), secret)
+    (record,) = [r for r in caplog.records if r.name == "twiggy.genie.intent"]
+    assert record.levelno == logging.INFO and "fell back" in record.getMessage()
+    assert "OutputRetriesExceeded" in record.getMessage()  # which kind of failure
+    assert secret not in caplog.text
+
+
+async def test_a_good_parse_logs_nothing(allow_mocks: None, caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.INFO, logger="twiggy.genie.intent")
+    args = {"kind": "order", "has_target": True, "has_constraints": False}
+    args["refers_to_previous"] = False
+    await _parse(mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])]))
+    assert [r for r in caplog.records if r.name == "twiggy.genie.intent"] == []
+
+
+async def test_usage_is_added_to_the_callers_counter(allow_mocks: None):
+    args = {"kind": "order", "has_target": True, "has_constraints": False}
+    args["refers_to_previous"] = False
+    usage = RunUsage(requests=2)
+    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    await parse_intent(model, "dosa", cart_item_count=0, last_assistant_text="", usage=usage)
+    assert usage.requests == 3

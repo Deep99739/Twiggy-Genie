@@ -1,17 +1,23 @@
 """What the user's message asks for, as a typed `Intent`, from one structured-output call.
 
 The intent feeds `decide`, which settles ask-or-act in plain code. If the model's output
-does not validate, `parse_intent` returns `FALLBACK_INTENT`, which makes the turn act rather
-than ask. Provider and transport errors (a 429 when every pooled key is cooling down, a
+does not validate (or the provider filtered or cut it off), `parse_intent` returns
+`FALLBACK_INTENT`, which makes the turn act rather than ask, and logs that it did (never the
+message). A fallback says nothing about allergies: its empty `declared_allergens` must not
+be read as "none". Provider and transport errors (a 429 when every pooled key is cooling down, a
 timeout) are not swallowed: the chat route reports them.
 """
 
+import logging
 from typing import Literal
 
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
+
+logger = logging.getLogger(__name__)
 
 IntentKind = Literal[
     "order", "edit_cart", "checkout", "reorder", "track", "cancel", "question", "smalltalk"
@@ -74,14 +80,26 @@ def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str) -> str
 
 
 async def parse_intent(
-    model: Model, text: str, *, cart_item_count: int, last_assistant_text: str
+    model: Model,
+    text: str,
+    *,
+    cart_item_count: int,
+    last_assistant_text: str,
+    usage: RunUsage | None = None,
 ) -> Intent:
-    """The intent of `text`, or `FALLBACK_INTENT` if the model's output does not validate."""
+    """The intent of `text`, or `FALLBACK_INTENT` if the model's output does not validate.
+
+    `usage`, if given, is the caller's counter: this call's requests and tokens are added
+    to it.
+    """
     prompt = _prompt(text, cart_item_count=cart_item_count, last_assistant_text=last_assistant_text)
     try:
-        result = await _agent.run(prompt, model=model)
+        result = await _agent.run(prompt, model=model, usage=usage)
     except ModelAPIError:
         raise  # provider or transport trouble is the caller's to report
-    except UnexpectedModelBehavior:
+    except UnexpectedModelBehavior as e:
+        # Invalid output, a content filter or a token limit. The class name says which; the
+        # message is the user's text, so it is never logged.
+        logger.info("intent parse fell back to act (%s)", type(e).__name__)
         return FALLBACK_INTENT.model_copy(deep=True)
     return result.output
