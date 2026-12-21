@@ -32,6 +32,7 @@ from twiggy.core.quotes import (
     compute_address_hash,
     compute_quote_hash,
     profile_conflict_error,
+    spend_limit_error,
 )
 from twiggy.core.tokens import new_id
 from twiggy.core.types import (
@@ -269,8 +270,9 @@ async def place_order(
     """Place the order a preview confirmed, after the spec's ten checks, in order.
 
     1. invalid id  2. replay if consumed  3. superseded  4. expired  5. stale cart,
-    prices or address (and the total cap)  6. restaurant closed  7. profile conflict
-    8. first budget challenge  9. acknowledged total mismatch  10. consume and create.
+    prices or address (and the total cap)  6. restaurant closed  7. profile conflict,
+    then the agent spend limit (`over_spend_limit`)  8. first budget challenge
+    9. acknowledged total mismatch  10. consume and create.
     """
     now = _now(ctx)
     # Cart first, then quote: the lock order preview_order uses.
@@ -295,6 +297,9 @@ async def place_order(
     profile = await get_profile(ctx)
     if (conflict := profile_conflict_error(loaded, profile)) is not None:
         raise conflict
+    # Lowering the limit supersedes previews above it; this holds even if that is missed.
+    if (limit_error := spend_limit_error(total, profile.agent_spend_limit)) is not None:
+        raise limit_error
 
     reasons = _ack_reasons(quote, total, profile.budget)
     if reasons:
