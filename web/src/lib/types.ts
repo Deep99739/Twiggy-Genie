@@ -40,6 +40,7 @@ export interface Profile {
   budget: number | null;
   city: City | null;
   default_address: Address | null;
+  memory_enabled: boolean;
 }
 
 export interface ProfileEnvelope {
@@ -75,9 +76,22 @@ export interface OrderSummary {
   placed_at: string;
 }
 
+/** The basket the user has ordered at least twice (twiggy/core/memory.py). */
+export interface Usual {
+  order_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  lines: { dish_id: string; name: string; quantity: number }[];
+  times_ordered: number;
+  last_ordered_at: string;
+  total_now: number;
+}
+
 export interface OrdersEnvelope {
   ok: true;
   orders: OrderSummary[];
+  /** Absent when there is no usual or memory is off. */
+  usual?: Usual | null;
   messages: Message[];
 }
 

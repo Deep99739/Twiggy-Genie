@@ -12,6 +12,7 @@ const RUNNING: Record<string, string> = {
   update_cart_item: "Updating your cart…",
   preview_order: "Pricing your order…",
   place_order: "Placing your order…",
+  reorder: "Rebuilding a past order…",
 };
 
 const POLICY_REFUSALS = new Set(["allergen_conflict", "diet_conflict"]);
@@ -69,6 +70,12 @@ function doneLabel(name: string, input: Record<string, unknown>, result: Envelop
     }
     case "place_order":
       return "Order placed";
+    case "reorder": {
+      const count = record(r.cart).item_count;
+      const items = typeof count === "number" ? plural(count, "item", "items") : "done";
+      const left = list(r.messages).filter((m) => POLICY_REFUSALS.has(String(record(m).code))).length;
+      return left > 0 ? `Cart rebuilt: ${items}, ${left} left out` : `Cart rebuilt: ${items}`;
+    }
     default:
       return "Done";
   }

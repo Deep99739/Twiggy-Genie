@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { PageHeading } from "../components/app-layout";
+import { MemorySettings } from "../components/memory-settings";
 import { ProfileForm } from "../components/profile-form";
 import { TokenManager } from "../components/token-manager";
 import { Button } from "../components/ui/button";
@@ -29,6 +30,17 @@ export function SettingsPage() {
           <ProfileForm profile={profile} mode="settings" onSaved={setProfile} />
         ) : (
           !error && <p className="text-sm text-muted">Loading your profile…</p>
+        )}
+      </SettingsSection>
+      <SettingsSection
+        id="memory"
+        title="What Genie remembers"
+        about="Genie learns your usual from orders you repeat, and offers it when you start a chat. Only you see it."
+      >
+        {profile ? (
+          <MemorySettings profile={profile} onSaved={setProfile} />
+        ) : (
+          !error && <p className="text-sm text-muted">Loading…</p>
         )}
       </SettingsSection>
       <SettingsSection

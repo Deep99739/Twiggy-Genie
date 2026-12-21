@@ -62,4 +62,16 @@ describe("toolLabel", () => {
     expect(toolLabel("preview_order", {}, "done", { ok: true })).toBe("Order ready to confirm");
     expect(toolLabel("get_menu", {}, "error", { ok: false })).toBe("Couldn't finish that step");
   });
+
+  it("says what reorder did, naming what was left out", () => {
+    expect(toolLabel("reorder", {}, "running")).toBe("Rebuilding a past order…");
+    const cart = { item_count: 3, lines: [{}, {}] };
+    expect(toolLabel("reorder", { order_id: "ord_1" }, "done", { ok: true, cart, messages: [] })).toBe(
+      "Cart rebuilt: 3 items",
+    );
+    const skipped = [{ code: "allergen_conflict", severity: "info", content: "x" }];
+    expect(
+      toolLabel("reorder", {}, "done", { ok: true, cart: { item_count: 1 }, messages: skipped }),
+    ).toBe("Cart rebuilt: 1 item, 1 left out");
+  });
 });

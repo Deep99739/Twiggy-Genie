@@ -1,15 +1,18 @@
 import { type FormEvent, Fragment, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeading } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
+import { OpeningChips } from "../components/opening-chips";
 import { TurnView } from "../components/chat/message";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
 import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { Order } from "../lib/genie-types";
+import { openingChips } from "../lib/opening-chips";
 import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
 import { useLive } from "../lib/use-live";
 import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
+import { useUsual } from "../lib/use-usual";
 
 export function ChatPage() {
   const chat = useGenieChat();
@@ -24,6 +27,8 @@ export function ChatPage() {
   const { user } = useAuth();
   const status = useStatusLines(user?.user_id ?? "", chat.turns, chat.loading, live.orders);
   const liveOrders = useMemo(() => new Map(live.orders.map((o) => [o.order_id, o])), [live.orders]);
+  const { usual } = useUsual();
+  const opening = useMemo(() => openingChips(usual), [usual]);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -103,7 +108,10 @@ export function ChatPage() {
         )}
         {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
         {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
-          <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+          <div className="flex flex-col gap-3">
+            <OpeningChips chips={opening} disabled={blocked} onPick={submit} />
+            <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+          </div>
         )}
 
         <ol role="log" aria-label="Conversation" aria-live="polite" className="flex flex-col gap-6 pb-6">
