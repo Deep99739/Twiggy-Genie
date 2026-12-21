@@ -2,6 +2,7 @@
 
 import type { Envelope } from "../../lib/genie-types";
 import { formatRupees } from "../../lib/profile";
+import { STEPS } from "../../lib/status-lines";
 
 export type TraceState = "running" | "done" | "error";
 
@@ -13,7 +14,10 @@ const RUNNING: Record<string, string> = {
   preview_order: "Pricing your order…",
   place_order: "Placing your order…",
   reorder: "Rebuilding a past order…",
+  track_order: "Checking your order…",
 };
+
+const STATUS_WORDS = new Map<string, string>([...STEPS.map((s) => [s.status, s.label] as const), ["CANCELLED", "Cancelled"]]);
 
 const POLICY_REFUSALS = new Set(["allergen_conflict", "diet_conflict"]);
 
@@ -75,6 +79,11 @@ function doneLabel(name: string, input: Record<string, unknown>, result: Envelop
       const items = typeof count === "number" ? plural(count, "item", "items") : "done";
       const left = list(r.messages).filter((m) => POLICY_REFUSALS.has(String(record(m).code))).length;
       return left > 0 ? `Cart rebuilt: ${items}, ${left} left out` : `Cart rebuilt: ${items}`;
+    }
+    case "track_order": {
+      const status = record(r.order).status;
+      const words = typeof status === "string" ? STATUS_WORDS.get(status) : undefined;
+      return words ? `Checked your order: ${words}` : "Checked your order";
     }
     default:
       return "Done";

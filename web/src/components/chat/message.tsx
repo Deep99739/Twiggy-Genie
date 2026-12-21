@@ -94,6 +94,7 @@ export function TurnView({ turn, latest, live, streaming, activePreview, onSend,
             key={i}
             preview={part.preview}
             stage={part.stage}
+            limit={part.limit}
             active={part === activePreview}
             disabled={streaming}
             onPlaced={onPlaced}

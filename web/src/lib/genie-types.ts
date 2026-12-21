@@ -75,6 +75,13 @@ export interface PreviewData {
 
 export type PreviewStage = "confirm" | "confirm_again";
 
+/** On a `confirm_again` preview from a typed or spoken yes: the limit the server named
+ * when it refused to place the order (the reasons at placement, and the budget then). */
+export interface PreviewLimit {
+  reasons: AckReason[];
+  budget: number | null;
+}
+
 export interface Order {
   order_id: string;
   status: OrderStatus;
@@ -93,7 +100,7 @@ export type GenieEvent =
   | { type: "tool_start"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_end"; id: string; name: string; ok: boolean; result: Envelope; ms: number }
   | { type: "clarify"; question: string; chips: string[] }
-  | { type: "preview"; stage: PreviewStage; preview: PreviewData }
+  | { type: "preview"; stage: PreviewStage; preview: PreviewData; limit?: PreviewLimit }
   | { type: "order"; order: Order }
   | { type: "notice"; code: string; content: string }
   | { type: "usage"; [field: string]: unknown }

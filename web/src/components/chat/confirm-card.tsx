@@ -1,4 +1,4 @@
-import type { Order, PreviewData, PreviewStage } from "../../lib/genie-types";
+import type { Order, PreviewData, PreviewLimit, PreviewStage } from "../../lib/genie-types";
 import { formatRupees } from "../../lib/profile";
 import { usePlaceOrder } from "../../lib/use-place-order";
 import { Button } from "../ui/button";
@@ -6,6 +6,8 @@ import { Button } from "../ui/button";
 interface ConfirmCardProps {
   preview: PreviewData;
   stage: PreviewStage;
+  /** The server's placement-time limit, on a confirm_again preview from a yes. */
+  limit?: PreviewLimit;
   /** Only the latest preview with no order after it can be confirmed. */
   active: boolean;
   /** A turn is streaming: wait for it before ordering. */
@@ -15,8 +17,8 @@ interface ConfirmCardProps {
 }
 
 /** The priced cart the server previewed, and the only button that orders it. */
-export function ConfirmCard({ preview, stage, active, disabled, onPlaced, onRefresh }: ConfirmCardProps) {
-  const { step, busy, error, place, question, ackButton } = usePlaceOrder(preview, stage, onPlaced);
+export function ConfirmCard({ preview, stage, limit, active, disabled, onPlaced, onRefresh }: ConfirmCardProps) {
+  const { step, busy, error, place, question, ackButton } = usePlaceOrder(preview, stage, onPlaced, limit);
   const p = preview.order_preview;
   const live = active && step.kind !== "placed";
   const total = formatRupees(step.kind === "acknowledge" ? step.total : p.bill.total);

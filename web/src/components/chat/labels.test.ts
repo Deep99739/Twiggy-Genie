@@ -74,4 +74,21 @@ describe("toolLabel", () => {
       toolLabel("reorder", {}, "done", { ok: true, cart: { item_count: 1 }, messages: skipped }),
     ).toBe("Cart rebuilt: 1 item, 1 left out");
   });
+
+  it("names the order's status after a track_order call", () => {
+    expect(toolLabel("track_order", {}, "running")).toBe("Checking your order…");
+    expect(toolLabel("track_order", {}, "done", { ok: true, order: { status: "PREPARING" } })).toBe(
+      "Checked your order: Preparing",
+    );
+    expect(toolLabel("track_order", {}, "done", { ok: true, order: { status: "OUT_FOR_DELIVERY" } })).toBe(
+      "Checked your order: Out for delivery",
+    );
+    expect(toolLabel("track_order", {}, "done", { ok: true, order: { status: "CANCELLED" } })).toBe(
+      "Checked your order: Cancelled",
+    );
+    expect(toolLabel("track_order", {}, "done", { ok: true })).toBe("Checked your order");
+    expect(toolLabel("track_order", {}, "done", { ok: true, order: { status: "<b>odd</b>" } })).toBe(
+      "Checked your order",
+    );
+  });
 });

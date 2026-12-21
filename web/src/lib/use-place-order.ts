@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
-import type { AckReason, Order, PreviewData, PreviewStage } from "./genie-types";
+import type { AckReason, Order, PreviewData, PreviewLimit, PreviewStage } from "./genie-types";
 import { formatRupees } from "./profile";
 import type { ProfileEnvelope } from "./types";
 
@@ -50,6 +50,19 @@ export function limitText(reasons: AckReason[], budget: number | null): string {
   return budget === null ? "your budget" : `your ${formatRupees(budget)} budget`;
 }
 
+function isReasons(value: unknown): value is AckReason[] {
+  return Array.isArray(value) && value.every((r) => typeof r === "string");
+}
+
+/** The acknowledge step a `confirm_again` card opens with: the server's placement-time
+ * reasons and budget when the preview event carries `limit`, else the card's own reasons
+ * (and the budget, if needed, is read from the profile). */
+export function ackStart(preview: PreviewData, limit: PreviewLimit | undefined): { reasons: AckReason[]; budget: number | null } {
+  const reasons = isReasons(limit?.reasons) ? limit.reasons : preview.acknowledgment_reasons;
+  const budget = typeof limit?.budget === "number" ? limit.budget : null;
+  return { reasons, budget };
+}
+
 function ackDetails(body: unknown): { total?: number; reasons?: AckReason[] } {
   const error = (body as { error?: { details?: { total?: unknown; reasons?: unknown } } } | null)?.error;
   const total = error?.details?.total;
@@ -60,14 +73,20 @@ function ackDetails(body: unknown): { total?: number; reasons?: AckReason[] } {
   };
 }
 
-export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlaced: (order: Order) => void) {
+export function usePlaceOrder(
+  preview: PreviewData,
+  stage: PreviewStage,
+  onPlaced: (order: Order) => void,
+  limit?: PreviewLimit,
+) {
   const total = preview.order_preview.bill.total;
+  const [start] = useState(() => ackStart(preview, limit));
   const [step, setStep] = useState<ConfirmStep>(() =>
-    stage === "confirm_again" ? { kind: "acknowledge", total, reasons: preview.acknowledgment_reasons } : { kind: "confirm" },
+    stage === "confirm_again" ? { kind: "acknowledge", total, reasons: start.reasons } : { kind: "confirm" },
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [budget, setBudget] = useState<number | null>(null);
+  const [budget, setBudget] = useState<number | null>(start.budget);
   const inFlight = useRef(false);
   // The acknowledge button: disabled for ACK_DELAY_MS after it appears, and then it
   // acts only on a click that began on it (a pointerdown or key press after the delay).
@@ -82,7 +101,7 @@ export function usePlaceOrder(preview: PreviewData, stage: PreviewStage, onPlace
     return () => clearTimeout(timer);
   }, [step]);
 
-  const needsBudget = step.kind === "acknowledge" && step.reasons.includes("above_profile_budget");
+  const needsBudget = step.kind === "acknowledge" && step.reasons.includes("above_profile_budget") && budget === null;
   useEffect(() => {
     if (!needsBudget) return;
     let live = true;
