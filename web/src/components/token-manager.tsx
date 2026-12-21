@@ -227,26 +227,44 @@ function NewToken({ minted, onDone }: { minted: MintedToken; onDone(): void }) {
   );
 }
 
-function useCopy(): [boolean, (text: string) => Promise<void>] {
-  const [copied, setCopied] = useState(false);
+const COPY_FAILED = "Couldn't copy — select and copy manually";
+
+type CopyState = "idle" | "copied" | "failed";
+
+function useCopy(): [CopyState, (text: string) => Promise<void>] {
+  const [state, setState] = useState<CopyState>("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = useCallback(async (text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Denied permission, an insecure origin or no clipboard API: say so, don't throw.
+      setState("failed");
+      return;
+    }
+    setState("copied");
+    timer.current = window.setTimeout(() => setState("idle"), 2000);
   }, []);
-  return [copied, copy];
+  return [state, copy];
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, copy] = useCopy();
+  const [state, copy] = useCopy();
+  const copied = state === "copied";
   return (
-    <Button variant="secondary" onClick={() => copy(text)} className="shrink-0">
-      {copied ? <Check aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />}
-      {copied ? "Copied" : label}
-    </Button>
+    <div className="flex shrink-0 flex-col items-end gap-1">
+      <Button variant="secondary" onClick={() => copy(text)}>
+        {copied ? <Check aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />}
+        {copied ? "Copied" : label}
+      </Button>
+      {state === "failed" && (
+        <p role="alert" className="text-xs font-medium text-danger">
+          {COPY_FAILED}
+        </p>
+      )}
+    </div>
   );
 }
 

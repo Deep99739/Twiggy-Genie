@@ -18,6 +18,7 @@ INDEX = "<!doctype html><html><body><div id='root'>twiggy-web</div></body></html
 ASSET = "console.log('twiggy');"
 ASSET_PATH = "/assets/index-AbC123.js"
 LONG_CACHE = "public, max-age=31536000, immutable"
+SECRET = "outside-the-build"
 
 
 @pytest.fixture(scope="module")
@@ -27,6 +28,9 @@ def web_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     (dist / "assets").mkdir()
     (dist / "assets" / "index-AbC123.js").write_text(ASSET)
     (dist / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text(SECRET)
+    (dist / "leak.txt").symlink_to(outside)
     with run_server(tmp_path_factory, WEB_DIST_DIR=str(dist)) as url:
         yield url
 
@@ -57,6 +61,12 @@ def test_root_files_are_served_as_themselves(web_server: str) -> None:
     r = httpx.get(f"{web_server}/favicon.svg")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/svg")
+
+
+def test_a_symlink_out_of_the_build_is_not_served(web_server: str) -> None:
+    r = httpx.get(f"{web_server}/leak.txt")
+    assert r.status_code == 404
+    assert SECRET not in r.text
 
 
 @pytest.mark.parametrize("path", ["/assets/missing-123.js", "/robots.txt", "/missing.png"])

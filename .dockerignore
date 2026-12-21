@@ -1,6 +1,8 @@
 # Secrets and local state
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 .git
 .venv
@@ -12,8 +14,7 @@
 **/__pycache__
 
 # Notes and planning that stay on this machine
-docs/superpowers
-docs/design-notes.md
+docs
 research_notes
 reports
 REQUIREMENTS.md

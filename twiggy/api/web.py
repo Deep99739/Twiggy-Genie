@@ -43,13 +43,20 @@ class _HashedAssets(StaticFiles):
 
 
 def _root_file(dist: Path, path: str) -> Path | None:
-    """A file at the top of the build (favicon.svg, say), or None. Only the top level and
-    only plain names, so a path can never reach outside `dist`."""
+    """A file at the top of the build (favicon.svg, say), or None. Only the top level, only
+    plain names, and only a file that resolves inside `dist`: a symlink out of the build is
+    never followed."""
     name = path.lstrip("/")
     if not name or "/" in name or name.startswith("."):
         return None
     candidate = dist / name
-    return candidate if candidate.is_file() else None
+    if not candidate.is_file():
+        return None
+    try:
+        candidate.resolve().relative_to(dist.resolve())
+    except ValueError:
+        return None
+    return candidate
 
 
 def mount_web_app(app: FastAPI, dist: Path) -> bool:
