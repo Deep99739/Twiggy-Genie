@@ -116,6 +116,39 @@ async def test_adding_a_prawn_dish_is_refused_with_safe_alternatives(agent: Open
 
 
 @pytest.mark.parametrize(
+    ("spelling", "tag", "dish_name"),
+    [
+        ("jhinga", "shellfish", "Prawn Curry"),
+        ("Kekda", "shellfish", "Crab Masala"),
+        ("anda", "egg", "Egg Biryani"),
+        ("moongphali", "peanut", "Peanut Chikki"),
+    ],
+)
+async def test_a_profile_saved_in_hindi_blocks_the_allergen(
+    agent: OpenAgent, spelling: str, tag: str, dish_name: str
+):
+    """A Hindi allergy name in the saved profile is tracked as its tag, so adds are refused."""
+    restaurants = dataset_restaurants()
+    dish = next(
+        d
+        for d in dataset_dishes().values()
+        if d["name"].startswith(dish_name)
+        and tag in d["allergens"]
+        and restaurants[d["restaurant_id"]]["is_open"]
+    )
+    city = restaurants[dish["restaurant_id"]]["city"]
+    async with agent(diet="nonveg", allergens=[spelling], city=city) as a:
+        profile = (await a.ok("get_profile"))["profile"]
+        assert profile["allergens"] == [tag] and profile["allergens_untracked"] == [], profile
+        refused = await a.fails("add_to_cart", "allergen_conflict", dish_id=dish["id"])
+        assert refused["error"]["details"]["dish_id"] == dish["id"]
+        assert all(tag not in _tags(d) for d in refused["error"]["details"]["safe_alternatives"])
+        found = await a.ok("search_restaurants", query=dish_name, limit=20)
+        assert all(tag not in _tags(d) for d in dish_views(found))
+        await a.assert_nothing_happened()
+
+
+@pytest.mark.parametrize(
     "query",
     [
         "bina anda biryani",

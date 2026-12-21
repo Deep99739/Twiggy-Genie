@@ -366,3 +366,61 @@ def test_check_dish_blocks_multi_word_profile_spellings():
 )
 def test_allergen_tags_is_exact(value: str, tags: list[str] | None):
     assert allergen_tags(value) == tags
+
+
+# Hindi and Hinglish names people type for an allergy. Each must be tracked as its tag;
+# untracked, it would only warn and never block.
+HINDI_ALLERGENS: dict[str, list[str]] = {
+    "shellfish": ["jhinga", "jheenga", "Jhinge", "kekda", "chingri"],
+    "egg": ["anda", "ande", "Andey", "anday"],
+    "tree_nut": ["kaju", "kaaju", "badam", "badaam", "akhrot", "pista"],
+    "peanut": ["moongphali", "mungfali", "moongfali", "singdana", "Moong-phali"],
+    "dairy": ["doodh", "dahi", "malai", "ghee", "makhan", "makkhan", "paneer"],
+    "gluten": ["gehun", "gehu", "maida", "atta", "sooji", "suji", "rava", "rawa"],
+    "soy": ["soya", "Soya bean"],
+}
+
+
+@pytest.mark.parametrize(
+    ("value", "tag"),
+    [(v, tag) for tag, values in HINDI_ALLERGENS.items() for v in values],
+)
+def test_hindi_allergen_names_are_tracked(value: str, tag: str):
+    assert normalize_allergens([value]) == ([tag], [])
+
+
+@pytest.mark.parametrize(
+    ("value", "tags"),
+    [
+        ("jhinga allergy", ["shellfish"]),
+        ("anda aur kaju", ["egg", "tree_nut"]),
+        ("moongphali and dahi", ["dairy", "peanut"]),
+    ],
+)
+def test_hindi_allergen_phrases_are_tracked(value: str, tags: list[str]):
+    tracked, _ = normalize_allergens([value])
+    assert tracked == tags
+
+
+@pytest.mark.parametrize(
+    ("profile", "dish_tags"),
+    [(["jhinga"], ["shellfish"]), (["anda"], ["egg"]), (["moongphali"], ["peanut"])],
+)
+def test_check_dish_blocks_hindi_profile_names(profile: list[str], dish_tags: list[str]):
+    ok, reasons = check_dish(
+        veg_type="nonveg",
+        jain_friendly=False,
+        allergens=dish_tags,
+        diet="nonveg",
+        profile_allergens=profile,
+    )
+    assert not ok and [r.code for r in reasons] == ["allergen_conflict"]
+
+
+def test_hindi_aliases_only_add_tags():
+    """Fails closed: a new alias never removes a tag an English name already gave."""
+    english = ["prawn", "egg", "cashew", "peanut", "milk", "wheat", "soy"]
+    before, _ = normalize_allergens(english)
+    hindi = [v for values in HINDI_ALLERGENS.values() for v in values]
+    after, untracked = normalize_allergens([*english, *hindi])
+    assert set(before) <= set(after) and untracked == []
