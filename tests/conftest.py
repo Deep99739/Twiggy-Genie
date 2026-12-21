@@ -7,10 +7,13 @@ import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Connection, MetaData, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from tests.support import Clock
+from twiggy.api.app import create_app
+from twiggy.api.deps import get_clock
 from twiggy.config import get_settings
 from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user
@@ -112,6 +115,17 @@ async def veg(make_user: MakeUser) -> Ctx:
     return await make_user(diet="veg", allergens=["peanut"], city="Bengaluru")
 
 
+@pytest_asyncio.fixture
+async def client(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+) -> AsyncIterator[AsyncClient]:
+    """HTTP client on the real app, wired to the test database and the test clock."""
+    app = create_app(sessionmaker=sessionmaker)
+    app.dependency_overrides[get_clock] = lambda: clock.now
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
 @pytest.fixture
 def internal_secret(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """Configure INTERNAL_TOKEN_SECRET for one test."""
@@ -119,4 +133,13 @@ def internal_secret(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setenv("INTERNAL_TOKEN_SECRET", secret)
     get_settings.cache_clear()
     yield secret
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def trusted_hops(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """Run one test as if behind a single reverse proxy (TRUSTED_PROXY_HOPS=1)."""
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    get_settings.cache_clear()
+    yield 1
     get_settings.cache_clear()
