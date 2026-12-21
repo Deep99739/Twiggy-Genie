@@ -325,12 +325,30 @@ async def test_restaurant_lookups_still_work(veg: Ctx):
 async def test_query_of_only_unknown_words_counts_as_no_query(veg: Ctx):
     out = await search_restaurants(veg, query="something spicy under 300")
     baseline = await search_restaurants(veg)
-    assert out.restaurants and out.scope == "city" and out.did_you_mean is None
+    assert out.restaurants and out.scope == "city"
     assert _ids(out) == _ids(baseline)
     ignored = next(m for m in out.messages if m.code == "ignored_words")
+    assert ignored.severity == "requires_buyer_review"  # nothing at all matched
     for word in ("spicy", "under", "300"):
         assert word in ignored.content
     assert "something" not in ignored.content  # filler, dropped silently
+    assert out.did_you_mean
+
+
+async def test_unknown_restaurant_name_is_flagged_not_substituted(veg: Ctx):
+    out = await search_restaurants(veg, query="Pizza Palace")
+    assert out.restaurants and out.scope == "city"  # nearby options, still listed
+    ignored = next(m for m in out.messages if m.code == "ignored_words")
+    assert ignored.severity == "requires_buyer_review"
+    assert "pizza palace" in ignored.content and "not the one asked for" in ignored.content
+    assert out.did_you_mean and len(out.did_you_mean) <= 3
+
+
+async def test_partly_ignored_query_stays_informational(make_user: MakeUser):
+    pune = await make_user(diet="veg", city="Pune")
+    out = await search_restaurants(pune, query="order 10 paneer biryanis for the office")
+    ignored = next(m for m in out.messages if m.code == "ignored_words")
+    assert ignored.severity == "info" and "not the one asked for" not in ignored.content
 
 
 async def test_filters_that_remove_everything_are_explained(veg: Ctx):

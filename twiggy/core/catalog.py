@@ -523,7 +523,19 @@ async def search_restaurants(
     # count as food. With no known word left, the query counts as none; otherwise every
     # word still counts for a name match, so "Pizza Palace 7" never becomes "7".
     known, unknown = _known_words(words, _vocabulary(restaurants, all_dishes))
-    if unknown:
+    # Nothing in the query matched at all: still list the city, but say plainly that these
+    # are not what was asked for (it may be a restaurant we do not have).
+    nothing_matched = bool(words) and not known
+    if nothing_matched:
+        messages.append(
+            Message(
+                code="ignored_words",
+                severity="requires_buyer_review",
+                content=f"Nothing on the menu matches '{' '.join(words)}'. "
+                "These are other restaurants nearby, not the one asked for.",
+            )
+        )
+    elif unknown:
         messages.append(
             Message(
                 code="ignored_words",
@@ -604,9 +616,11 @@ async def search_restaurants(
     elif candidates and not hits:
         messages.append(_filters_message(filters))
 
-    did_you_mean = (
-        _suggestions(city_restaurants, name_words) if not candidates and name_words else None
-    )
+    did_you_mean = None
+    if nothing_matched:
+        did_you_mean = _suggestions(city_restaurants, words)
+    elif not candidates and name_words:
+        did_you_mean = _suggestions(city_restaurants, name_words)
     return SearchResult(
         restaurants=hits[:limit],
         total_matches=len(hits),
