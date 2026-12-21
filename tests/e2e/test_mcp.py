@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from typing import Any
 
 import httpx
@@ -11,14 +12,13 @@ from mcp_types import CallToolResult, TextContent
 
 from tests.e2e.conftest import (
     McpFactory,
+    MintInternal,
     MintToken,
     MintUser,
     call,
     call_result,
-    remote,
     wait_until,
 )
-from twiggy.core.tokens import mint_internal_token
 from twiggy.mcp.tools import TOOLS, TOOLS_BY_NAME
 
 RPC = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -26,9 +26,7 @@ HDR = {"content-type": "application/json", "accept": "application/json, text/eve
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}
 EXPECTED_TOOLS = [t.name for t in TOOLS]
 
-needs_local_server = pytest.mark.skipif(
-    remote(), reason="needs the local server's INTERNAL_TOKEN_SECRET"
-)
+TOKEN_HELP = "Missing or invalid bearer token. Get one from POST /api/eval/token."
 
 
 async def _post(base_url: str, headers: dict[str, str], body: Any = RPC) -> httpx.Response:
@@ -135,21 +133,78 @@ async def test_cors_headers_on_answers_and_on_401(base_url: str, mint_token: Min
     assert denied.headers["access-control-allow-origin"] == "*"
 
 
-@needs_local_server
-async def test_internal_tokens(base_url: str, mint_user: MintUser, mcp: McpFactory):
+async def test_internal_tokens(
+    base_url: str, mint_user: MintUser, mint_internal: MintInternal, mcp: McpFactory
+):
     user = await mint_user(**VEG)
     now = datetime.now(UTC)
-    good = mint_internal_token(user["user_id"], now)
+    good = mint_internal(user["user_id"], now)
     async with mcp(good) as c:
         assert (await call(c, "get_profile"))["profile"]["diet"] == "veg"
 
-    expired = mint_internal_token(user["user_id"], now - timedelta(minutes=10))
+    expired = mint_internal(user["user_id"], now - timedelta(minutes=10))
     forged = good[:-4] + ("0000" if not good.endswith("0000") else "1111")
     other_user = good.replace(user["user_id"], "usr_" + "0" * 24, 1)  # signature no longer fits
-    for token in (expired, forged, other_user):
+    ghost = mint_internal("usr_" + "0" * 24, now)  # correctly signed, but nobody is behind it
+    for token in (expired, forged, other_user, ghost):
         r = await _post(base_url, {"authorization": f"Bearer {token}"})
         assert r.status_code == 401, token
         assert r.headers["www-authenticate"].startswith("Bearer")
+
+
+async def test_401_explains_itself_plainly(base_url: str):
+    invalid = await _post(base_url, {"authorization": "Bearer twg_wrong"})
+    challenge = invalid.headers["www-authenticate"]
+    assert challenge.startswith("Bearer ") and 'error="invalid_token"' in challenge
+    assert TOKEN_HELP in challenge
+    assert invalid.json()["error_description"] == TOKEN_HELP
+    missing = await _post(base_url, {})
+    assert missing.headers["www-authenticate"].startswith("Bearer")
+    assert "error=" not in missing.headers["www-authenticate"]  # RFC 6750: no error when absent
+    for r in (invalid, missing):
+        assert "register" not in r.text.lower() + r.headers["www-authenticate"].lower()
+
+
+async def test_other_methods_and_paths(base_url: str, mint_token: MintToken):
+    """Pinned: what /mcp does with requests that are not plain authorised POSTs."""
+    bearer = {"authorization": f"Bearer {await mint_token()}"}
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
+        assert (await http.delete(f"{base_url}/mcp")).status_code == 401
+        assert (await http.get(f"{base_url}/mcp")).status_code == 401
+        # Authorised, but stateless: no GET stream to open.
+        assert (await http.get(f"{base_url}/mcp", headers=bearer)).status_code == 405
+        slash = await http.post(f"{base_url}/mcp/", headers=HDR, json=RPC)
+        assert slash.status_code == 307
+        assert slash.headers["location"] == f"{base_url}/mcp"
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
+        followed = await http.post(f"{base_url}/mcp/", headers=HDR, json=RPC)
+    assert followed.status_code == 401 and followed.url.path == "/mcp"
+
+
+async def test_server_identifies_as_twiggy(base_url: str, mcp: McpFactory, mint_token: MintToken):
+    """Our name and version, never the framework's, on modern and legacy handshakes."""
+    expected = {"name": "Twiggy", "version": version("twiggy")}
+    token = await mint_token()
+    async with mcp(token) as c:
+        info = c.server_info
+        assert info is not None
+        assert {"name": info.name, "version": info.version} == expected
+        result = await call_result(c, "view_cart")
+    meta_info = (result.meta or {}).get("io.modelcontextprotocol/serverInfo")
+    assert meta_info is None or meta_info == expected
+
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "e2e", "version": "0"},
+        },
+    }
+    r = await _post(base_url, {"authorization": f"Bearer {token}"}, initialize)
+    assert _rpc_result(r)["serverInfo"] == expected
 
 
 # --- the tool list -------------------------------------------------------------------------

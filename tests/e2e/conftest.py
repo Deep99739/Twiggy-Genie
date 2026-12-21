@@ -1,54 +1,46 @@
 """End-to-end fixtures: a real server on a real port, driven by the real MCP client.
 
-`live_server` runs uvicorn on 127.0.0.1:8765 in a background thread, on the seeded test
-database. Set BASE_URL to point the same tests at a server that is already running (a
-deployment, say); the local server is then not started and nothing local is touched.
+`live_server` starts the production app (`uvicorn --factory twiggy.api.app:create_app`)
+in its own process, on a free port, with its own environment: DATABASE_URL is the seeded
+test database, orders move at one simulated minute per second, and INTERNAL_TOKEN_SECRET
+is a fixed test value. Nothing about it depends on this process's settings, so test order,
+monkeypatching and parallel runs cannot change how it behaves.
 
-The live server shares this process's settings, so it sets ORDER_SIM_SECONDS_PER_MINUTE
-and INTERNAL_TOKEN_SECRET in the environment for as long as it runs. End-to-end tests are
-moved to the end of the run so those values never reach a unit test.
+Set BASE_URL to point the same tests at a server that is already running (a deployment,
+say); no local server is started then. Either way the tests only talk HTTP to `base_url`.
 """
 
 import asyncio
 import os
 import socket
-import threading
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from mcp_types import CallToolResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.pool import NullPool
 
-from twiggy.api.app import create_app
 from twiggy.config import get_settings
-from twiggy.db.session import make_engine, make_sessionmaker
+from twiggy.core.tokens import mint_internal_token
 
 HOST = "127.0.0.1"
-PORT = 8765
-E2E_DIR = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 TEST_INTERNAL_SECRET = "e2e-internal-token-secret"
-LIVE_ENV = {
-    "ORDER_SIM_SECONDS_PER_MINUTE": "1",
-    "INTERNAL_TOKEN_SECRET": TEST_INTERNAL_SECRET,
-}
+STARTUP_SECONDS = 30
 
 MintUser = Callable[..., Awaitable[dict[str, Any]]]
 MintToken = Callable[..., Awaitable[str]]
+MintInternal = Callable[[str, datetime], str]
 McpFactory = Callable[[str], AbstractAsyncContextManager[Client[StreamableHttpTransport]]]
-
-
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Run end-to-end tests after everything else (stable order otherwise)."""
-    items.sort(key=lambda item: Path(str(item.path)).is_relative_to(E2E_DIR))
 
 
 def remote() -> bool:
@@ -56,52 +48,84 @@ def remote() -> bool:
     return bool(os.environ.get("BASE_URL"))
 
 
-def _port_is_free() -> bool:
+def _free_port() -> int:
     with socket.socket() as s:
-        return s.connect_ex((HOST, PORT)) != 0
+        s.bind((HOST, 0))
+        return s.getsockname()[1]
+
+
+def _server_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.update(
+        DATABASE_URL=get_settings().TEST_DATABASE_URL,
+        ORDER_SIM_SECONDS_PER_MINUTE="1",
+        INTERNAL_TOKEN_SECRET=TEST_INTERNAL_SECRET,
+        PYTHONUNBUFFERED="1",
+    )
+    return env
+
+
+def _wait_for_health(url: str, proc: subprocess.Popen[bytes], log: Path) -> None:
+    deadline = time.monotonic() + STARTUP_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        try:
+            if httpx.get(f"{url}/api/health", timeout=1).status_code == 200:
+                return
+        except httpx.TransportError:
+            pass
+        time.sleep(0.1)
+    tail = log.read_text(errors="replace")[-4000:]
+    pytest.fail(f"the live server did not become healthy at {url}:\n{tail}")
+
+
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=15)
 
 
 @pytest.fixture(scope="session")
-def live_server(sessionmaker: async_sessionmaker[AsyncSession]) -> Iterator[str]:
-    """uvicorn on 127.0.0.1:8765, on the test database. Yields its base URL.
+def live_server(
+    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """The app in its own uvicorn process on the test database. Yields its base URL.
 
     Depends on `sessionmaker` so the test database is migrated and seeded first, and so
     the per-test truncation in tests/conftest.py cleans up what each e2e test created.
     """
     if remote():
         pytest.skip("BASE_URL is set: testing the server there, not a local one")
-    if not _port_is_free():
-        pytest.fail(f"port {PORT} is in use; stop whatever is listening on it")
-
-    saved = {name: os.environ.get(name) for name in LIVE_ENV}
-    os.environ.update(LIVE_ENV)
-    get_settings.cache_clear()
-
-    # Its own engine: asyncpg connections belong to one event loop, and the server runs
-    # its own loop in its own thread. NullPool leaves nothing to dispose across loops.
-    engine = make_engine(get_settings().TEST_DATABASE_URL, poolclass=NullPool)
-    app = create_app(sessionmaker=make_sessionmaker(engine))
-    server = uvicorn.Server(
-        uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", lifespan="on")
-    )
-    thread = threading.Thread(target=server.run, name="e2e-uvicorn", daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 15
-        while not server.started:
-            if not thread.is_alive() or time.monotonic() > deadline:
-                pytest.fail("the live server did not start")
-            time.sleep(0.05)
-        yield f"http://{HOST}:{PORT}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=15)
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        get_settings.cache_clear()
+    port = _free_port()
+    url = f"http://{HOST}:{port}"
+    log = tmp_path_factory.mktemp("live-server") / "uvicorn.log"
+    command = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "--factory",
+        "twiggy.api.app:create_app",
+        "--host",
+        HOST,
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
+    ]
+    with log.open("wb") as out:
+        proc = subprocess.Popen(
+            command, cwd=ROOT, env=_server_env(), stdout=out, stderr=subprocess.STDOUT
+        )
+        try:
+            _wait_for_health(url, proc, log)
+            yield url
+        finally:
+            _stop(proc)
 
 
 @pytest.fixture
@@ -133,6 +157,21 @@ def mint_token(mint_user: MintUser) -> MintToken:
         return (await mint_user(**profile))["token"]
 
     return _mint
+
+
+@pytest.fixture
+def mint_internal(monkeypatch: pytest.MonkeyPatch) -> Iterator[MintInternal]:
+    """`mint_internal(user_id, now)`: a `twi_` token the local live server accepts.
+
+    Signs with the live server's test secret through a settings override scoped to the
+    test. Needs the local server: a remote one has a secret the tests do not know.
+    """
+    if remote():
+        pytest.skip("BASE_URL is set: the remote server's INTERNAL_TOKEN_SECRET is unknown")
+    monkeypatch.setenv("INTERNAL_TOKEN_SECRET", TEST_INTERNAL_SECRET)
+    get_settings.cache_clear()
+    yield mint_internal_token
+    get_settings.cache_clear()  # monkeypatch restores the variable after this
 
 
 @pytest.fixture
