@@ -307,17 +307,26 @@ class RegistryTool(Tool):
         `twiggy.mcp.elicit` for the whole round trip.
         """
         secret = self._runtime.elicit_secret
-        now = self._runtime.now()
-        gate = elicit.decide(
-            get_context(), user_id=user_id, arguments=arguments, secret=secret, now=now
-        )
+        try:
+            now = self._runtime.now()
+            gate = elicit.decide(
+                get_context(), user_id=user_id, arguments=arguments, secret=secret, now=now
+            )
+        except Exception as err:
+            # Nothing has run yet. Refuse rather than fall back to `off`: if the user's
+            # answer could not be read, placing anyway might ignore a no.
+            return _result(dump(fail_internal(Envelope, err)))
         with elicit.gate(gate):
             envelope = await self._call(user_id, arguments)
         error = envelope.get("error") or {}
         if gate == "ask" and secret is not None and error.get("code") == "confirmation_pending":
-            details = error.get("details") or {}
-            state = elicit.seal_state(secret, user_id, str(details["confirmation_id"]), now)
-            return InputRequiredToolResult(elicit.input_required(details, state))
+            try:
+                details = error.get("details") or {}
+                state = elicit.seal_state(secret, user_id, str(details["confirmation_id"]), now)
+                return InputRequiredToolResult(elicit.input_required(details, state))
+            except Exception as err:
+                # The asking call rolled back, so nothing was ordered; say so plainly.
+                return _result(dump(fail_internal(Envelope, err)))
         return _result(envelope)
 
 

@@ -112,7 +112,12 @@ def open_state(
     if not (expiry_text.isascii() and expiry_text.isdigit() and len(expiry_text) <= 12):
         return False
     expiry = int(expiry_text)
-    if not hmac.compare_digest(mac, _mac(secret, user_id, confirmation_id, expiry)):
+    # compare_digest raises TypeError on a non-ASCII str; a MAC we made is hex, so anything
+    # else is simply not ours.
+    if not mac.isascii():
+        return False
+    expected = _mac(secret, user_id, confirmation_id, expiry)
+    if not hmac.compare_digest(mac.encode("ascii"), expected.encode("ascii")):
         return False
     return now.timestamp() < expiry
 

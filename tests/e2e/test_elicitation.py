@@ -9,7 +9,7 @@ widget, served as a `ui://` resource.
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -18,6 +18,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.server.auth import AccessToken
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
     CallToolResult,
@@ -30,9 +31,20 @@ from mcp_types import ElicitResult as WireElicitResult
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import McpFactory, MintToken, MintUser, call, local_only
+from tests.e2e.conftest import (
+    McpFactory,
+    MintToken,
+    MintUser,
+    call,
+    local_only,
+    post_token,
+    remote,
+    run_server,
+)
 from twiggy.core.constants import CONFIRMATION_TTL_SECONDS
 from twiggy.db.models import AuditEvent
+from twiggy.mcp import elicit as elicit_module
+from twiggy.mcp import server as server_module
 from twiggy.mcp.elicit import (
     CONFIRM_FIELD,
     STATE_TTL_SECONDS,
@@ -41,6 +53,7 @@ from twiggy.mcp.elicit import (
     seal_state,
 )
 from twiggy.mcp.server import ORDER_PREVIEW_URI
+from twiggy.mcp.tools import TOOLS
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
 D0001 = "D0001"  # Mysore Masala Dosa at R001: ₹343, veg, no allergens
@@ -60,23 +73,29 @@ def answer(action: Literal["accept", "decline", "cancel"], confirm: bool = True)
     return reply
 
 
+@asynccontextmanager
+async def _eliciting_client(
+    base_url: str, token: str, reply: Reply, prompts: list[str]
+) -> AsyncIterator[Client[StreamableHttpTransport]]:
+    async def handler(message: str, *_: Any) -> ElicitResult[Any]:
+        prompts.append(message)
+        return await reply(message)
+
+    transport = StreamableHttpTransport(f"{base_url}/mcp", auth=token)
+    async with Client(transport, timeout=30, elicitation_handler=handler) as client:
+        assert client.protocol_version == "2026-07-28"
+        yield client
+
+
 @pytest.fixture
 def mcp_with_elicitation(base_url: str) -> ElicitingFactory:
     """`async with mcp_with_elicitation(token, reply, prompts) as c:` a client that
     declares elicitation, answers every prompt with `reply` and records each message."""
 
-    @asynccontextmanager
-    async def _connect(
+    def _connect(
         token: str, reply: Reply, prompts: list[str]
-    ) -> AsyncIterator[Client[StreamableHttpTransport]]:
-        async def handler(message: str, *_: Any) -> ElicitResult[Any]:
-            prompts.append(message)
-            return await reply(message)
-
-        transport = StreamableHttpTransport(f"{base_url}/mcp", auth=token)
-        async with Client(transport, timeout=30, elicitation_handler=handler) as client:
-            assert client.protocol_version == "2026-07-28"
-            yield client
+    ) -> AbstractAsyncContextManager[Client[StreamableHttpTransport]]:
+        return _eliciting_client(base_url, token, reply, prompts)
 
     return _connect
 
@@ -290,6 +309,62 @@ async def test_state_sealed_for_one_user_is_refused_for_another(
         assert len(await _orders(a)) == 1
 
 
+async def test_replaying_an_accepted_state_after_placing_orders_nothing_more(
+    mcp_with_elicitation: ElicitingFactory, mint_token: MintToken
+):
+    async with mcp_with_elicitation(await mint_token(**VEG), answer("accept"), []) as c:
+        cid = await _preview(c)
+        first = await c.session.call_tool(
+            "place_order", {"confirmation_id": cid}, allow_input_required=True
+        )
+        key, _ = _ask(first)
+        assert isinstance(first, InputRequiredResult) and first.request_state is not None
+        yes: InputResponses = {
+            key: WireElicitResult(action="accept", content={CONFIRM_FIELD: True})
+        }
+        results: list[dict[str, Any]] = []
+        for _ in range(2):
+            result = await c.session.call_tool(
+                "place_order",
+                {"confirmation_id": cid},
+                input_responses=yes,
+                request_state=first.request_state,
+                allow_input_required=True,
+            )
+            assert isinstance(result, CallToolResult) and result.structured_content is not None
+            results.append(result.structured_content)
+        placed, replay = results
+        assert placed["ok"] is True and not placed.get("already_placed"), placed
+        assert replay["ok"] is True and replay["already_placed"] is True, replay
+        assert replay["order"]["order_id"] == placed["order"]["order_id"]
+        assert len(await _orders(c)) == 1
+
+
+@pytest.fixture(scope="module")
+def server_without_secret(
+    sessionmaker: async_sessionmaker[AsyncSession], tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[str]:
+    """The app with INTERNAL_TOKEN_SECRET empty, on the seeded test database."""
+    if remote():
+        pytest.skip("BASE_URL is set: starts its own local server")
+    with run_server(tmp_path_factory, INTERNAL_TOKEN_SECRET="") as url:
+        yield url
+
+
+async def test_without_the_secret_the_gate_is_off(server_without_secret: str):
+    r = await post_token(server_without_secret, VEG)
+    assert r.status_code == 200, r.text
+    prompts: list[str] = []
+    async with _eliciting_client(
+        server_without_secret, r.json()["token"], answer("decline"), prompts
+    ) as c:
+        cid = await _preview(c)
+        placed = await call(c, "place_order", confirmation_id=cid)
+        assert placed["ok"] is True and placed["order"]["status"] == "PLACED", placed
+        assert len(await _orders(c)) == 1
+    assert prompts == []
+
+
 SECRET = b"s" * 32
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 
@@ -310,11 +385,80 @@ def test_sealed_state_binds_the_user_the_id_and_a_short_expiry():
     assert state.startswith("elicit.v1|")
 
 
+@pytest.mark.parametrize(
+    "mac", ["é" * 64, "\ud800" * 64, "０" * 64], ids=["latin", "surrogate", "fullwidth"]
+)
+def test_a_non_ascii_mac_is_a_refusal_not_an_error(mac: str):
+    expiry = seal_state(SECRET, "usr_a", "cnf_1", NOW).split("|")[1]
+    assert not open_state(SECRET, f"elicit.v1|{expiry}|{mac}", "usr_a", "cnf_1", NOW)
+
+
 def test_the_request_state_key_is_derived_not_random():
     assert request_state_key(SECRET) == request_state_key(SECRET)
     assert request_state_key(SECRET) != request_state_key(b"t" * 32)
     assert len(request_state_key(SECRET)) == 32
     assert request_state_key(SECRET) != SECRET
+
+
+# --- place_order never raises out of the tool call -----------------------------------------------
+
+
+def _boom(*_: Any, **__: Any) -> Any:
+    raise RuntimeError("unexpected")
+
+
+def _pending(details: dict[str, Any]) -> dict[str, Any]:
+    error = {
+        "code": "confirmation_pending",
+        "message": "Waiting for the user.",
+        "severity": "requires_buyer_input",
+        "details": details,
+    }
+    return {"ok": False, "error": error, "messages": []}
+
+
+GOOD = {"confirmation_id": "cnf_1", "restaurant": "R", "lines": [], "total": 1, "deliver_to": "H"}
+
+
+@pytest.mark.parametrize(
+    ("broken", "details"),
+    [
+        ("decide", GOOD),
+        ("seal_state", GOOD),
+        ("input_required", GOOD),
+        (None, {k: v for k, v in GOOD.items() if k != "confirmation_id"}),
+        (None, {**GOOD, "lines": [{"no_name": 1}]}),
+    ],
+    ids=["decide", "seal", "prompt", "no-id", "bad-lines"],
+)
+async def test_an_unexpected_failure_is_an_internal_error_not_an_exception(
+    monkeypatch: pytest.MonkeyPatch, broken: str | None, details: dict[str, Any]
+):
+    """Every failure here is at least as strict as before: nothing is placed."""
+    runtime = server_module._Runtime(None, lambda: NOW)  # pyright: ignore[reportPrivateUsage]
+    runtime.elicit_secret = SECRET
+    spec = next(t for t in TOOLS if t.name == "place_order")
+    tool = server_module.RegistryTool.from_def(spec, runtime)
+    calls: list[str] = []
+
+    async def fake_call(self: Any, user_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        calls.append(elicit_module.current_gate())
+        return _pending(details)
+
+    token = AccessToken(token="t", client_id="usr_a", scopes=[])
+    monkeypatch.setattr(server_module, "get_access_token", lambda: token)
+    monkeypatch.setattr(server_module, "get_context", lambda: object())
+    monkeypatch.setattr(server_module.RegistryTool, "_call", fake_call)
+    monkeypatch.setattr(elicit_module, "decide", lambda *_, **__: "ask")
+    if broken is not None:
+        monkeypatch.setattr(elicit_module, broken, _boom)
+
+    result = await tool.run({"confirmation_id": "cnf_1"})
+
+    assert result.is_error is True
+    assert result.structured_content is not None
+    assert result.structured_content["error"]["code"] == "internal_error"
+    assert calls == ([] if broken == "decide" else ["ask"])
 
 
 # --- the widget --------------------------------------------------------------------------------
