@@ -139,6 +139,16 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("butterless naan", {"dairy"}, False, False, ["naan"], []),
     ("no paneer", {"dairy"}, False, False, [], []),
     ("no nuts or cream", {"dairy", *NUTS}, False, False, [], []),
+    # ...and when a word joiner (and, or, &, /) makes it part of a list, in any order
+    ("cheese and egg free", {"egg", "dairy"}, False, False, [], []),
+    ("milk and nut free", {"dairy", *NUTS}, False, False, [], []),
+    ("butter and egg free naan", {"egg", "dairy"}, False, False, ["naan"], []),
+    ("cheese or egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese & egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese/egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese, butter and egg free", {"egg", "dairy"}, False, False, [], []),
+    # fails closed: a list joined by "and" anywhere after the dish word excludes it
+    ("ice cream, nut and egg free", {"egg", "dairy", *NUTS}, False, False, ["ice"], []),
 ]
 
 

@@ -20,9 +20,12 @@ dropped and reported as not applied ("no chicken"). A negation, a diet word or a
 always ends a list unconsumed, so "no egg, veg" is veg-only and excludes egg.
 
 Some dairy aliases are dishes in their own right ("cream", "cheese", "butter"). In a
-marker run they count only for the allergen the run ends on: "cheese free" and "cheese
-and butter free" exclude dairy, but in "ice cream, nut free" or "cheese gluten free
-pizza" the dish word stays a food word and only the marked allergen is excluded.
+marker run they always count for the allergen the run ends on ("cheese free", "cheese
+and butter free"), and they count whenever a word joiner ("and", "or", "&", "/") comes
+after them in the run, which makes them part of a list ("cheese and egg free", "cheese,
+butter and egg free"). Only when the dish word is linked to a different allergen by
+adjacency or commas alone ("ice cream, nut free", "cheese gluten free pizza") does it
+stay a food word, with only the marked allergen excluded. Ambiguous lists fail closed.
 """
 
 import re
@@ -42,6 +45,8 @@ FILLER_WORDS = frozenset(
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/]")
 _JOINERS = frozenset({",", "&", "/", "and", "or"})
+# Joiners that make a list; a comma alone may just separate a dish from a marked allergen.
+_LIST_JOINERS = _JOINERS - {","}
 _NEGATIONS = frozenset({"no", "without", "not", "allergic"})
 _MARKERS = frozenset({"free", "less"})
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
@@ -139,12 +144,13 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
     """Allergens from tokens[i] up to a marker, joined or adjacent, or None.
 
     A dish word whose tags are not all the marked allergen's (the one right before the
-    marker) is kept as a food word instead of being excluded.
+    marker) is kept as a food word instead of being excluded, unless a list joiner
+    ("and", "or", "&", "/") follows it within the run (see the module docstring).
     """
-    terms: list[tuple[list[Allergen], list[str]]] = []
+    terms: list[tuple[list[Allergen], list[str], int]] = []  # tags, words, joiner index
     j = i
     while found := _allergen(tokens, j):
-        terms.append((found[0], tokens[j : j + found[1]]))
+        terms.append((found[0], tokens[j : j + found[1]], j + found[1]))
         j += found[1]
         k = j
         while k < len(tokens) and tokens[k] in _JOINERS:
@@ -158,8 +164,9 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
     exclude: list[Allergen] = []
     food: list[str] = []
     kept = 0
-    for tags, words in terms:
-        if _is_dish_word(words) and not set(tags) <= marked:
+    for tags, words, after in terms:
+        listed = any(t in _LIST_JOINERS for t in tokens[after:j])
+        if _is_dish_word(words) and not set(tags) <= marked and not listed:
             food += words
         else:
             exclude += tags
