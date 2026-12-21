@@ -20,7 +20,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import EvalUser, MakeEvalUser, local_only
+from tests.e2e.conftest import EvalUser, MakeEvalUser, local_only, sign_up
 from twiggy.core.constants import CHAT_TURNS_PER_MINUTE
 from twiggy.db.models import ChatTurn
 
@@ -662,3 +662,116 @@ async def test_chat_turns_are_rate_limited_per_user(base_url: str, make_eval_use
     assert 1 <= int(refused.headers["retry-after"]) <= 60
     assert refused.headers["content-type"].startswith("application/json")
     assert (await post(other.token)).status_code == 200
+
+
+# --- POST /api/chat/parts: the Confirm button's order, kept in the history (Task 6) -----------
+
+
+async def _confirm_over_rest(chat: Chat, token: str, rest: Any) -> str:
+    """Show a preview in the chat, then place it over REST (the Confirm button)."""
+    shown = await previewed(chat, token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    r = await rest(token, "POST", "/api/v1/orders", json={"confirmation_id": confirmation_id})
+    assert r.status_code == 200, r.text
+    return r.json()["order"]["order_id"]
+
+
+def _order_parts(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [p for t in turns for p in t["parts"] if p["type"] == "order"]
+
+
+async def test_a_confirmed_order_is_added_to_the_latest_turn(chat: Chat, token: str, rest: Any):
+    order_id = await _confirm_over_rest(chat, token, rest)
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    assert r.status_code == 200, r.text
+    assert r.json()["appended"] is True
+    part = r.json()["part"]
+    assert part["type"] == "order" and part["order"]["order_id"] == order_id
+
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert len(turns) == 1
+    assert turns[0]["parts"][-1] == part
+    server = (await rest(token, "GET", f"/api/v1/orders/{order_id}")).json()["order"]
+    assert part["order"]["bill"] == server["bill"] and part["order"]["lines"] == server["lines"]
+
+
+async def test_the_order_part_is_built_by_the_server_not_the_client(
+    chat: Chat, token: str, rest: Any
+):
+    order_id = await _confirm_over_rest(chat, token, rest)
+    forged = {"order_id": order_id, "order": {"order_id": order_id, "bill": {"total": 1}}}
+    r = await rest(token, "POST", "/api/chat/parts", json=forged)
+    assert r.status_code == 200, r.text
+    (part,) = _order_parts((await rest(token, "GET", "/api/chat")).json()["turns"])
+    assert part["order"]["bill"]["total"] != 1
+    assert part["order"]["bill"]["total"] == 343 + part["order"]["bill"]["delivery_fee"]
+
+
+async def test_the_same_order_is_never_added_twice(chat: Chat, token: str, rest: Any):
+    order_id = await _confirm_over_rest(chat, token, rest)
+    first, second = await asyncio.gather(
+        rest(token, "POST", "/api/chat/parts", json={"order_id": order_id}),
+        rest(token, "POST", "/api/chat/parts", json={"order_id": order_id}),
+    )
+    assert first.status_code == 200 and second.status_code == 200
+    assert sorted([first.json()["appended"], second.json()["appended"]]) == [False, True]
+    again = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    assert again.status_code == 200 and again.json()["appended"] is False
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert [p["order"]["order_id"] for p in _order_parts(turns)] == [order_id]
+
+
+async def test_an_order_the_chat_already_shows_is_not_added_again(
+    chat: Chat, token: str, rest: Any
+):
+    """A typed yes stores its own order part; recording it again changes nothing."""
+    await previewed(chat, token)
+    placed = await chat(token, "yes")
+    order_id = placed.of("order")[0]["order"]["order_id"]
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    assert r.status_code == 200 and r.json()["appended"] is False
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert [p["order"]["order_id"] for p in _order_parts(turns)] == [order_id]
+
+
+async def test_someone_elses_order_is_not_found(
+    chat: Chat, token: str, rest: Any, make_eval_user: MakeEvalUser
+):
+    other = await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru")
+    their_order = await _confirm_over_rest(chat, other.token, rest)
+    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
+    for order_id in (their_order, "ord_does_not_exist"):
+        r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+        assert r.status_code == 404, r.text
+        assert r.json()["error"]["code"] == "not_found"
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert _order_parts(turns) == []
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"order_id": ""}, {"order_id": 5}, ["ord_x"], {"type": "order"}]
+)
+async def test_parts_takes_only_an_order_id(token: str, rest: Any, body: Any):
+    r = await rest(token, "POST", "/api/chat/parts", json=body)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "invalid_input"
+
+
+async def test_parts_with_no_chat_yet_is_a_conflict(chat: Chat, token: str, rest: Any):
+    order_id = await _confirm_over_rest(chat, token, rest)
+    assert (await rest(token, "DELETE", "/api/chat")).status_code == 200
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "no_chat_turn"
+
+
+async def test_parts_needs_auth_and_json_from_a_cookie_session(base_url: str):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        assert (await http.post("/api/chat/parts", json={"order_id": "x"})).status_code == 401
+        email = f"parts-{time.time_ns()}@example.com"
+        signed = await sign_up(
+            http, {"email": email, "password": "correct horse battery", "name": "A"}
+        )
+        assert signed.status_code == 200, signed.text
+        form = await http.post("/api/chat/parts", data={"order_id": "ord_x"})
+        assert form.status_code == 415

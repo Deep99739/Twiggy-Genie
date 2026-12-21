@@ -7,6 +7,13 @@ the route checks, in order: who is calling (a bearer token, or the session cooki
 the CSRF rule), the body, the mock header, and the per-user turn limit. A refusal is a
 plain JSON error, never a stream. `GET` lists the caller's turns; `DELETE` clears them.
 
+`POST /api/chat/parts` takes `{"order_id": str}` and records that order on the caller's
+latest turn, for an order placed outside the stream (the chat's Confirm button posts to
+/api/v1/orders). The client names the order and nothing else: the server reads it back
+through `track_order` (so it must be the caller's, else 404) and stores its own `order`
+part, the same one a typed yes stores. An order already shown in any turn is never added
+again, so a retry, a double click or a typed yes that placed it change nothing.
+
 Tests script the models with the `x-genie-mock` header: base64 JSON
 `{"intent": Intent | null, "steps": [MockStep, ...]}`. It is read only when
 ALLOW_MOCK_MODELS is set (production refuses to start with it); otherwise it is ignored
@@ -35,11 +42,14 @@ from twiggy.db.models import ChatTurn
 from twiggy.genie.agent import run_turn
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 from twiggy.genie.models import MockStep, MockToolCall, mock_model
+from twiggy.genie.stream import order as order_part
 from twiggy.genie.stream import sse
+from twiggy.mcp.tools import run_tool
 
 router = APIRouter(prefix="/api/chat")
 
 MOCK_HEADER = "x-genie-mock"
+MAX_ORDER_ID_CHARS = 100
 HISTORY_LIMIT = 200  # turns GET returns, newest kept
 STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 # A comment line (": ping") this often while a turn is quiet (a slow model call, say), so
@@ -161,3 +171,52 @@ async def clear(request: Request, user_id: UserDep) -> JSONResponse:
         await session.execute(delete(ChatTurn).where(ChatTurn.user_id == user_id))
         await session.commit()
     return JSONResponse({"ok": True})
+
+
+def _order_id(body: Any) -> str:
+    order_id = body.get("order_id") if isinstance(body, dict) else None
+    if not isinstance(order_id, str) or not order_id.strip() or len(order_id) > MAX_ORDER_ID_CHARS:
+        raise ApiError(
+            422,
+            "invalid_input",
+            'Send {"order_id": id} for an order you placed.',
+            details={"field": "order_id"},
+        )
+    return order_id
+
+
+@router.post("/parts")
+async def add_order_part(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    order_id = _order_id(await read_json(request))
+    maker = request_sessionmaker(request)
+    tracked = await run_tool(maker, user_id, "track_order", {"order_id": order_id}, clock)
+    if tracked.get("ok") is not True:
+        code = (tracked.get("error") or {}).get("code")
+        if code in {"not_found", "invalid_input"}:
+            raise ApiError(404, "not_found", "No order with that id.")
+        raise ApiError(500, "internal_error", "Could not read that order. Try again.")
+    part = order_part(tracked["order"])
+
+    async with maker() as session:
+        # The latest turn, locked: two requests for one order append it once.
+        turn = await session.scalar(
+            select(ChatTurn)
+            .where(ChatTurn.user_id == user_id)
+            .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
+            .limit(1)
+            .with_for_update()
+        )
+        if turn is None:
+            raise ApiError(409, "no_chat_turn", "There is no chat to add the order to.")
+        shown = await session.scalar(
+            select(ChatTurn.id)
+            .where(
+                ChatTurn.user_id == user_id,
+                ChatTurn.parts.contains([{"type": "order", "order": {"order_id": order_id}}]),
+            )
+            .limit(1)
+        )
+        if shown is None:
+            turn.parts = [*turn.parts, part]
+            await session.commit()
+    return JSONResponse({"ok": True, "appended": shown is None, "part": part})
