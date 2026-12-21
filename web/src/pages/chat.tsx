@@ -8,7 +8,7 @@ export function ChatPage() {
     <div className="max-w-[48rem]">
       <PageHeading title="Chat with Genie" />
       <div className="flex flex-col items-start gap-4 rounded-panel border border-dashed border-line px-6 py-10">
-        <MessageCircle aria-hidden="true" size={28} strokeWidth={1.6} className="text-leaf" />
+        <MessageCircle aria-hidden="true" size={28} strokeWidth={1.6} className="text-primary" />
         <div>
           <h2 className="text-lg font-bold">Genie is almost ready</h2>
           <p className="mt-1 max-w-[46ch] text-sm text-muted">
@@ -17,7 +17,7 @@ export function ChatPage() {
         </div>
         <Link
           to="/settings#connect"
-          className="inline-flex min-h-11 items-center rounded-control bg-leaf px-4 text-sm font-semibold text-paper hover:bg-leaf-deep"
+          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-surface hover:bg-primary-strong"
         >
           Connect an assistant
         </Link>

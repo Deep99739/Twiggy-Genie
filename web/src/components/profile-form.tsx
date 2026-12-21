@@ -135,13 +135,13 @@ export function ProfileForm({ profile, mode, onSaved }: ProfileFormProps) {
           {ALLERGENS.map((a) => (
             <label
               key={a.value}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border border-line bg-paper py-1.5 pr-4 pl-3 text-sm transition-colors select-none hover:border-ink/40 has-checked:border-chili/50 has-checked:bg-chili-soft has-checked:text-chili has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-turmeric"
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface py-1.5 pr-4 pl-3 text-sm transition-colors select-none hover:border-ink/40 has-checked:border-danger/50 has-checked:bg-danger-soft has-checked:text-danger has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent"
             >
               <input
                 type="checkbox"
                 checked={allergens.has(a.value)}
                 onChange={(e) => toggleAllergen(a.value, e.target.checked)}
-                className="size-4 cursor-pointer appearance-none rounded-[4px] border-[1.5px] border-muted bg-paper bg-center bg-no-repeat outline-none checked:border-chili checked:bg-chili checked:bg-[url('data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20d=%22M4%208.5l2.5%202.5L12%205.5%22%20fill=%22none%22%20stroke=%22white%22%20stroke-width=%222%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E')]"
+                className="size-4 cursor-pointer appearance-none rounded-[4px] border-[1.5px] border-muted bg-surface bg-center bg-no-repeat outline-none checked:border-danger checked:bg-danger checked:bg-[url('data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20d=%22M4%208.5l2.5%202.5L12%205.5%22%20fill=%22none%22%20stroke=%22white%22%20stroke-width=%222%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E')]"
               />
               {a.label}
             </label>
@@ -189,7 +189,7 @@ function DietChoice({ value, onChange, error }: { value: Diet | null; onChange(d
         {DIETS.map((d) => (
           <label
             key={d.value}
-            className="flex cursor-pointer items-start gap-3 rounded-control border border-line bg-paper px-3.5 py-3 transition-colors hover:border-ink/40 has-checked:border-leaf has-checked:bg-leaf-soft has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-turmeric"
+            className="flex cursor-pointer items-start gap-3 rounded-control border border-line bg-surface px-3.5 py-3 transition-colors hover:border-ink/40 has-checked:border-primary has-checked:bg-primary-soft has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent"
           >
             <input
               type="radio"
@@ -199,7 +199,7 @@ function DietChoice({ value, onChange, error }: { value: Diet | null; onChange(d
               value={d.value}
               checked={value === d.value}
               onChange={() => onChange(d.value)}
-              className="mt-0.5 size-[18px] shrink-0 cursor-pointer appearance-none rounded-full border-[1.5px] border-muted bg-paper outline-none checked:border-[5px] checked:border-leaf"
+              className="mt-0.5 size-[18px] shrink-0 cursor-pointer appearance-none rounded-full border-[1.5px] border-muted bg-surface outline-none checked:border-[5px] checked:border-primary"
             />
             <span className="flex min-w-0 flex-col">
               <span className="flex items-center gap-2 text-sm font-semibold">
@@ -214,7 +214,7 @@ function DietChoice({ value, onChange, error }: { value: Diet | null; onChange(d
         ))}
       </div>
       {error && (
-        <p id={`${name}-error`} className="text-xs font-medium text-chili">
+        <p id={`${name}-error`} className="text-xs font-medium text-danger">
           {error}
         </p>
       )}

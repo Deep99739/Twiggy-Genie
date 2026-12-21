@@ -126,7 +126,7 @@ export function TokenManager() {
             No tokens yet. Create one to connect Claude Desktop, Cursor or another MCP client.
           </p>
         ) : (
-          <ul className="divide-y divide-line rounded-panel border border-line bg-paper">
+          <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
             {tokens.map((t) => (
               <TokenRow key={t.id} token={t} onRevoke={() => onRevoke(t)} />
             ))}
@@ -192,7 +192,7 @@ function NewToken({ minted, onDone }: { minted: MintedToken; onDone(): void }) {
   return (
     <section
       aria-labelledby="new-token-heading"
-      className="animate-reveal flex flex-col gap-5 rounded-panel border-2 border-turmeric bg-paper p-5 sm:p-6"
+      className="animate-reveal flex flex-col gap-5 rounded-panel border-2 border-accent bg-surface p-5 sm:p-6"
     >
       <div>
         <h3 id="new-token-heading" ref={headingRef} tabIndex={-1} className="text-lg font-bold outline-none">
@@ -262,7 +262,7 @@ function CopyRow({ label, value, copyLabel }: { label: string; value: string; co
           aria-label={label}
           value={value}
           onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 rounded-control border border-line bg-steel px-3 py-2.5 font-mono text-sm"
+          className="min-w-0 flex-1 rounded-control border border-line bg-canvas px-3 py-2.5 font-mono text-sm"
         />
         <CopyButton text={value} label={copyLabel} />
       </div>
@@ -283,7 +283,7 @@ function Snippet({ title, where, code }: { title: string; where: string; code: s
       <pre
         aria-label={`${title} config`}
         tabIndex={0}
-        className="overflow-x-auto rounded-control bg-leaf-deep p-4 font-mono text-xs leading-relaxed text-paper/90"
+        className="overflow-x-auto rounded-control bg-primary-strong p-4 font-mono text-xs leading-relaxed text-surface/90"
       >
         <code>{code}</code>
       </pre>

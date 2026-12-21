@@ -1,7 +1,7 @@
 import { type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, useId } from "react";
 
 const CONTROL =
-  "block w-full rounded-control border bg-paper px-3.5 py-2.5 text-base text-ink placeholder:text-muted/70 transition-colors aria-[invalid=true]:border-chili border-line hover:border-ink/40";
+  "block w-full rounded-control border bg-surface px-3.5 py-2.5 text-base text-ink placeholder:text-muted/70 transition-colors aria-[invalid=true]:border-danger border-line hover:border-ink/40";
 
 interface FieldFrameProps {
   id: string;
@@ -26,7 +26,7 @@ function FieldFrame({ id, label, hint, error, optional, children }: FieldFramePr
         </p>
       )}
       {error && (
-        <p id={`${id}-error`} className="text-xs font-medium text-chili">
+        <p id={`${id}-error`} className="text-xs font-medium text-danger">
           {error}
         </p>
       )}

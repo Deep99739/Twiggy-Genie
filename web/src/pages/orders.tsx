@@ -11,12 +11,12 @@ import type { OrderStatus, OrderSummary, OrdersEnvelope } from "../lib/types";
 const ORDERS_SHOWN = 20; // the API's most per request
 
 const STATUS: Record<OrderStatus, { label: string; tone: string }> = {
-  PLACED: { label: "Placed", tone: "bg-turmeric-soft text-ink" },
-  ACCEPTED: { label: "Accepted", tone: "bg-turmeric-soft text-ink" },
-  PREPARING: { label: "Preparing", tone: "bg-turmeric-soft text-ink" },
-  OUT_FOR_DELIVERY: { label: "Out for delivery", tone: "bg-leaf text-paper" },
-  DELIVERED: { label: "Delivered", tone: "bg-leaf-soft text-leaf" },
-  CANCELLED: { label: "Cancelled", tone: "bg-steel text-muted" },
+  PLACED: { label: "Placed", tone: "bg-accent-soft text-ink" },
+  ACCEPTED: { label: "Accepted", tone: "bg-accent-soft text-ink" },
+  PREPARING: { label: "Preparing", tone: "bg-accent-soft text-ink" },
+  OUT_FOR_DELIVERY: { label: "Out for delivery", tone: "bg-primary text-surface" },
+  DELIVERED: { label: "Delivered", tone: "bg-primary-soft text-primary" },
+  CANCELLED: { label: "Cancelled", tone: "bg-canvas text-muted" },
 };
 
 const PLACED_AT = new Intl.DateTimeFormat("en-IN", {
@@ -57,7 +57,7 @@ export function OrdersPage() {
       {orders === null && !error && <p className="text-sm text-muted">Loading orders…</p>}
       {orders?.length === 0 && <EmptyOrders />}
       {orders && orders.length > 0 && (
-        <ul className="divide-y divide-line rounded-panel border border-line bg-paper">
+        <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
           {orders.map((o) => (
             <OrderRow key={o.order_id} order={o} />
           ))}
@@ -95,7 +95,7 @@ function OrderRow({ order }: { order: OrderSummary }) {
 function EmptyOrders() {
   return (
     <div className="flex flex-col items-start gap-4 rounded-panel border border-dashed border-line px-6 py-10">
-      <ReceiptText aria-hidden="true" size={28} strokeWidth={1.6} className="text-leaf" />
+      <ReceiptText aria-hidden="true" size={28} strokeWidth={1.6} className="text-primary" />
       <div>
         <h2 className="text-lg font-bold">No orders yet</h2>
         <p className="mt-1 max-w-[46ch] text-sm text-muted">
@@ -104,7 +104,7 @@ function EmptyOrders() {
       </div>
       <Link
         to="/chat"
-        className="inline-flex min-h-11 items-center rounded-control bg-leaf px-4 text-sm font-semibold text-paper hover:bg-leaf-deep"
+        className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-surface hover:bg-primary-strong"
       >
         Open chat
       </Link>

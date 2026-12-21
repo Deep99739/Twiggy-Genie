@@ -3,10 +3,10 @@ import type { ComponentProps } from "react";
 type Variant = "primary" | "secondary" | "quiet" | "danger";
 
 const VARIANTS: Record<Variant, string> = {
-  primary: "bg-leaf text-paper hover:bg-leaf-deep disabled:bg-leaf/60",
-  secondary: "bg-paper text-ink border border-line hover:border-ink/40 disabled:text-muted",
-  quiet: "text-leaf hover:bg-leaf-soft disabled:text-muted",
-  danger: "bg-chili text-paper hover:bg-chili/90 disabled:bg-chili/60",
+  primary: "bg-primary text-surface hover:bg-primary-strong disabled:bg-primary/60",
+  secondary: "bg-surface text-ink border border-line hover:border-ink/40 disabled:text-muted",
+  quiet: "text-primary hover:bg-primary-soft disabled:text-muted",
+  danger: "bg-danger text-surface hover:bg-danger/90 disabled:bg-danger/60",
 };
 
 export interface ButtonProps extends ComponentProps<"button"> {

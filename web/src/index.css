@@ -1,47 +1,29 @@
-@import "@fontsource-variable/bricolage-grotesque/opsz.css";
 @import "tailwindcss";
 
-/* Design tokens. One family (Bricolage Grotesque), set by optical size: display text at
-   opsz 96, body text at opsz 14. */
+/* Placeholder theme: neutral colours and the system font. Components use these semantic
+   names only, so a redesign changes this block, not the components. */
 @theme {
-  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  --color-leaf: #1f4d3a;
-  --color-leaf-deep: #163a2b;
-  --color-leaf-soft: #dfe9e2;
-  --color-steel: #eceeeb;
-  --color-paper: #ffffff;
-  --color-ink: #18211c;
-  --color-muted: #56655c;
-  --color-line: #cfd7d1;
-  --color-turmeric: #efb23a;
-  --color-turmeric-soft: #fbefd2;
-  --color-chili: #b3261e;
-  --color-chili-soft: #f8e3e1;
-  --color-mark-veg: #1d8a3c;
-  --color-mark-nonveg: #8a3417;
-  --color-mark-egg: #c27c0e;
+  --color-primary: #171717;
+  --color-primary-strong: #000000;
+  --color-primary-soft: #f0f0f0;
+  --color-canvas: #fafafa;
+  --color-surface: #ffffff;
+  --color-ink: #171717;
+  --color-muted: #525252;
+  --color-line: #d4d4d4;
+  --color-accent: #2563eb;
+  --color-accent-soft: #eff6ff;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #fef2f2;
+  --color-mark-veg: #15803d;
+  --color-mark-nonveg: #92400e;
+  --color-mark-egg: #b45309;
 
-  --text-xs: 0.8125rem;
-  --text-xs--line-height: 1.4;
-  --text-sm: 0.9375rem;
-  --text-sm--line-height: 1.5;
-  --text-base: 1rem;
-  --text-base--line-height: 1.55;
-  --text-lg: 1.25rem;
-  --text-lg--line-height: 1.4;
-  --text-xl: 1.5625rem;
-  --text-xl--line-height: 1.2;
-  --text-2xl: 1.953rem;
-  --text-2xl--line-height: 1.12;
-  --text-3xl: 2.441rem;
-  --text-3xl--line-height: 1.05;
-  --text-4xl: 3.815rem;
-  --text-4xl--line-height: 0.98;
-
-  --radius-control: 0.625rem;
-  --radius-panel: 1rem;
+  --radius-control: 0.5rem;
+  --radius-panel: 0.75rem;
 
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
 }
@@ -52,30 +34,26 @@
     -webkit-text-size-adjust: 100%;
   }
   body {
-    @apply bg-steel text-ink font-sans antialiased;
-    font-optical-sizing: auto;
-    font-variation-settings: "opsz" 14;
+    @apply bg-canvas text-ink font-sans antialiased;
   }
   h1,
   h2,
   h3 {
     text-wrap: balance;
-    font-variation-settings: normal;
   }
   :focus-visible {
-    outline: 3px solid var(--color-turmeric);
+    outline: 3px solid var(--color-accent);
     outline-offset: 2px;
   }
   ::selection {
-    background: var(--color-turmeric-soft);
+    background: var(--color-accent-soft);
   }
 }
 
-/* Display type: large optical size, tight tracking. */
+/* Headings. */
 @utility display {
-  font-variation-settings: "opsz" 96;
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
 }
 
 @utility tabular {

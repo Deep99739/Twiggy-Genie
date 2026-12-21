@@ -64,7 +64,7 @@ export function LoginPage() {
       </form>
       <p className="mt-8 text-sm text-muted">
         New to Twiggy?{" "}
-        <Link to="/signup" className="font-semibold text-leaf underline decoration-leaf/30 underline-offset-4 hover:decoration-leaf">
+        <Link to="/signup" className="font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
           Create an account
         </Link>
       </p>
