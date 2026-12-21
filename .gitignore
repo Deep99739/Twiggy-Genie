@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Env
+.env
+
+# Node / web
+node_modules/
+web/dist/
+
+# Eval output
+eval/results/*/transcripts/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local tooling
+.remember/
+.superpowers/
