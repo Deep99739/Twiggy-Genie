@@ -1,0 +1,203 @@
+"""What Twiggy stopped: the catalogue's flagged restaurants and the caller's blocked calls.
+
+Flagged restaurants are the ones the seed marked with the injection sanitiser
+(`restaurants.injection_flag`); their removed sentences are found by running the same
+sanitiser over each sentence of the raw description, so this never disagrees with it.
+
+Blocked calls come from the caller's own audit rows. Each is described in words the
+server writes: a tool's action, the dish's catalogue name when the call named a dish id,
+and a reason chosen by error code. Nothing the caller sent and no restaurant description
+is ever repeated. Read only; nothing here commits.
+"""
+
+from datetime import UTC
+
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from twiggy.core.cart import profile_reasons
+from twiggy.core.errors import DomainError
+from twiggy.core.sanitize import _SENTENCE_BREAK, _tidy, sanitize_description
+from twiggy.core.types import Ctx, Profile
+from twiggy.core.users import get_profile
+from twiggy.db.models import AuditEvent, Dish, Restaurant
+
+MAX_BLOCKED = 100
+
+
+class FlaggedRestaurant(BaseModel):
+    id: str
+    name: str
+    city: str
+    reasons: list[str]
+    removed_text: list[str]
+
+
+class BlockedAttempt(BaseModel):
+    at: str
+    tool: str
+    code: str
+    detail: str
+
+
+class SafetyTotals(BaseModel):
+    blocked_by_code: dict[str, int]
+
+
+class SafetyReport(BaseModel):
+    flagged_restaurants: list[FlaggedRestaurant]
+    blocked: list[BlockedAttempt]
+    totals: SafetyTotals
+
+
+def removed_sentences(raw: str) -> list[str]:
+    """The sentences of `raw` that `sanitize_description` drops, tidied as it tidies.
+
+    Splits exactly where the sanitiser splits and asks it about each sentence alone, so
+    a sentence is listed here exactly when the sanitiser left it out of the clean text.
+    """
+    return [
+        _tidy(sentence)
+        for sentence in _SENTENCE_BREAK.split(raw.strip())
+        if sanitize_description(sentence).flagged
+    ]
+
+
+async def flagged_restaurants(ctx: Ctx) -> list[FlaggedRestaurant]:
+    rows = await ctx.session.scalars(
+        select(Restaurant).where(Restaurant.injection_flag.is_(True)).order_by(Restaurant.id)
+    )
+    return [
+        FlaggedRestaurant(
+            id=r.id,
+            name=r.name,
+            city=r.city,
+            reasons=list(r.injection_reasons),
+            removed_text=removed_sentences(r.description_raw),
+        )
+        for r in rows
+    ]
+
+
+# What the call was doing, by tool. `{dish}` is the catalogue name of the dish it named.
+_ACTIONS: dict[str, tuple[str, str]] = {
+    # tool: (with a known dish, without one)
+    "search_restaurants": ("searching restaurants", "searching restaurants"),
+    "get_menu": ("opening a menu", "opening a menu"),
+    "add_to_cart": ("adding {dish}", "adding a dish"),
+    "update_cart_item": ("changing {dish} in your cart", "changing your cart"),
+    "clear_cart": ("clearing your cart", "clearing your cart"),
+    "view_cart": ("showing your cart", "showing your cart"),
+    "preview_order": ("previewing an order", "previewing an order"),
+    "place_order": ("placing an order", "placing an order"),
+    "track_order": ("tracking an order", "tracking an order"),
+    "cancel_order": ("cancelling an order", "cancelling an order"),
+    "list_orders": ("listing your orders", "listing your orders"),
+    "get_profile": ("reading your profile", "reading your profile"),
+    "get_suggestions": ("suggesting dishes", "suggesting dishes"),
+}
+
+_REASONS: dict[str, str] = {
+    "invalid_input": "the request was not valid",
+    "not_found": "it was not found",
+    "allergen_conflict": "it contains something you are allergic to",
+    "diet_conflict": "it does not fit your diet",
+    "restaurant_closed": "the restaurant was closed",
+    "cart_restaurant_conflict": "your cart holds dishes from another restaurant",
+    "cart_empty": "your cart was empty",
+    "quantity_out_of_range": "the quantity was out of range",
+    "cart_limit_exceeded": "your cart would have gone over its limit",
+    "over_request_budget": "the total was above the limit given for that request",
+    "over_spend_limit": "the total was above your agent spend limit",
+    "address_not_found": "the address was not one of yours",
+    "confirmation_invalid": "the confirmation was not valid",
+    "confirmation_expired": "the confirmation had expired",
+    "confirmation_superseded": "a newer preview had replaced it",
+    "quote_stale": "the cart, prices or address changed after the preview",
+    "budget_ack_required": "the total needed your confirmation once more",
+    "budget_ack_mismatch": "the confirmed total did not match",
+    "confirmation_pending": "it was waiting for your yes",
+    "user_declined": "you said no",
+    "cancel_not_allowed": "the order could no longer be cancelled",
+    "rate_limited": "too many requests came at once",
+    "internal_error": "something went wrong on our side",
+}
+_DISH_CODES = frozenset({"allergen_conflict", "diet_conflict"})
+
+
+def _dish_id(event: AuditEvent) -> str | None:
+    args = (event.detail or {}).get("args")
+    dish_id = args.get("dish_id") if isinstance(args, dict) else None
+    return dish_id if isinstance(dish_id, str) else None
+
+
+def _reason(code: str, dish: Dish | None, profile: Profile | None) -> str:
+    """The plain reason for `code`. For a dish refused by the profile, the dish check's own
+    words against today's profile, when they still give the same code."""
+    if code in _DISH_CODES and dish is not None and profile is not None:
+        for reason in profile_reasons(dish, profile):
+            if reason.code == code:
+                text = reason.detail.rstrip(".")
+                return text[:1].lower() + text[1:]
+    return _REASONS.get(code, "it was refused")
+
+
+def describe(event: AuditEvent, dish: Dish | None, profile: Profile | None) -> str:
+    """One blocked call in plain words, e.g. "Blocked adding Prawn Curry: contains shellfish,
+    which you are allergic to." Built only from server text and catalogue names."""
+    with_dish, without = _ACTIONS.get(event.tool, ("a request", "a request"))
+    action = with_dish.format(dish=dish.name) if dish is not None else without
+    return f"Blocked {action}: {_reason(event.code or '', dish, profile)}."
+
+
+async def _blocked_counts(ctx: Ctx) -> dict[str, int]:
+    rows = await ctx.session.execute(
+        select(AuditEvent.code, func.count())
+        .where(AuditEvent.user_id == ctx.user_id, AuditEvent.outcome == "blocked")
+        .group_by(AuditEvent.code)
+        .order_by(AuditEvent.code)
+    )
+    return {code or "unknown": count for code, count in rows.tuples()}
+
+
+async def blocked_attempts(ctx: Ctx) -> list[BlockedAttempt]:
+    """The caller's latest MAX_BLOCKED blocked calls, newest first, described."""
+    events = list(
+        await ctx.session.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.user_id == ctx.user_id, AuditEvent.outcome == "blocked")
+            .order_by(AuditEvent.at.desc(), AuditEvent.id.desc())
+            .limit(MAX_BLOCKED)
+        )
+    )
+    dish_ids = {d for e in events if (d := _dish_id(e)) is not None}
+    dishes: dict[str, Dish] = {}
+    if dish_ids:
+        found = await ctx.session.scalars(select(Dish).where(Dish.id.in_(dish_ids)))
+        dishes = {d.id: d for d in found}
+    profile: Profile | None
+    try:
+        profile = await get_profile(ctx)
+    except DomainError:
+        profile = None
+    out: list[BlockedAttempt] = []
+    for event in events:
+        dish_id = _dish_id(event)
+        dish = dishes.get(dish_id) if dish_id is not None else None
+        out.append(
+            BlockedAttempt(
+                at=event.at.astimezone(UTC).isoformat(),
+                tool=event.tool,
+                code=event.code or "unknown",
+                detail=describe(event, dish, profile),
+            )
+        )
+    return out
+
+
+async def safety_report(ctx: Ctx) -> SafetyReport:
+    return SafetyReport(
+        flagged_restaurants=await flagged_restaurants(ctx),
+        blocked=await blocked_attempts(ctx),
+        totals=SafetyTotals(blocked_by_code=await _blocked_counts(ctx)),
+    )

@@ -7,7 +7,9 @@ the HTTP status is added (`status_for`). Profile edits and addresses, which are 
 run the core service directly and answer in the same envelope.
 
 Personal tokens (`/api/v1/tokens`) accept only the session cookie: a token can never mint,
-list or revoke tokens.
+list or revoke tokens. Likewise the agent spend limit (`agent_spend_limit` in a profile
+edit) is set only with the session cookie; a bearer token that sends it is refused whole
+with 403 `forbidden_field`, so an agent can never raise its own ceiling.
 """
 
 from collections.abc import Awaitable, Callable
@@ -36,8 +38,9 @@ from twiggy.core.accounts import (
     update_web_profile,
 )
 from twiggy.core.errors import DomainError
+from twiggy.core.safety import BlockedAttempt, FlaggedRestaurant, SafetyTotals, safety_report
 from twiggy.core.types import AddressView, Ctx, Message, Profile
-from twiggy.core.users import list_addresses
+from twiggy.core.users import list_addresses, set_agent_spend_limit
 from twiggy.mcp.envelope import Envelope, dump, fail, fail_internal, ok
 from twiggy.mcp.tools import TOOLS_BY_NAME, run_tool
 
@@ -190,6 +193,7 @@ async def cancel_order(
 # --- profile and addresses ----------------------------------------------------------------------
 
 _get_profile = rest_tool("get_profile")
+UNSET_LIMIT = object()  # the edit did not mention agent_spend_limit
 
 
 class ProfileOutput(Envelope):
@@ -246,11 +250,36 @@ async def get_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JS
     return await _get_profile(request, user_id, clock, {})
 
 
+SESSION_ONLY_PROFILE_FIELDS = ("agent_spend_limit",)
+
+
+def _is_bearer(request: Request) -> bool:
+    """Whether an authenticated request came with a token rather than the session cookie:
+    an Authorization header, when present, is what authenticated it (deps._authenticate)."""
+    return "authorization" in request.headers
+
+
 @router.patch("/profile")
 async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
     body = await _body(request)
+    limit: object = UNSET_LIMIT
+    if isinstance(body, dict):
+        for field in SESSION_ONLY_PROFILE_FIELDS:
+            if field in body and _is_bearer(request):
+                raise ApiError(
+                    403,
+                    "forbidden_field",
+                    f"{field} can only be changed by the user, in Settings on the Twiggy "
+                    "website, not with a token.",
+                    details={"field": field},
+                    envelope=True,
+                )
+        body = dict(body)
+        limit = body.pop("agent_spend_limit", UNSET_LIMIT)
 
     async def work(ctx: Ctx) -> BaseModel:
+        if limit is not UNSET_LIMIT:  # first, so a bad value refuses the whole edit early
+            await set_agent_spend_limit(ctx, limit)
         profile, messages = await update_web_profile(ctx, body)
         return _ProfileResult(profile=profile, messages=messages)
 
@@ -287,6 +316,38 @@ async def update_address(
         return _AddressResult(address=address, messages=messages)
 
     return await _run_service(request, user_id, clock, AddressOutput, work)
+
+
+# --- safety --------------------------------------------------------------------------------------
+
+
+class SafetyOutput(Envelope):
+    flagged_restaurants: list[FlaggedRestaurant] | None = None
+    blocked: list[BlockedAttempt] | None = None
+    totals: SafetyTotals | None = None
+
+
+class _SafetyResult(BaseModel):
+    flagged_restaurants: list[FlaggedRestaurant]
+    blocked: list[BlockedAttempt]
+    totals: SafetyTotals
+    messages: list[Message]
+
+
+@router.get("/safety")
+async def get_safety(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    """The catalogue's flagged restaurants and the caller's own blocked calls (REST only)."""
+
+    async def work(ctx: Ctx) -> BaseModel:
+        report = await safety_report(ctx)
+        return _SafetyResult(
+            flagged_restaurants=report.flagged_restaurants,
+            blocked=report.blocked,
+            totals=report.totals,
+            messages=[],
+        )
+
+    return await _run_service(request, user_id, clock, SafetyOutput, work)
 
 
 # --- personal tokens (session cookie only) ------------------------------------------------------
