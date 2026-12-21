@@ -419,7 +419,10 @@ def test_restaurants_are_named_only_as_a_tool_names_them(fixture: dict[str, Any]
     reply named it "The Great Wall 19"; the restaurant is Royal Co 19."""
     rule = _rule(_flat(fixture), "- Name a restaurant only")
     assert "as a tool result names it" in rule
-    assert "similar_in_city gives only restaurant_id" in rule
+    # Third run: get_suggestions dishes (R073, R019) were named "Spice Kitchen 73" and
+    # "Gourmet Garden 19". Any dish that carries only a restaurant_id is named alone.
+    assert "a dish that carries only a restaurant_id (similar_in_city, get_suggestions)" in rule
+    assert "name the dish alone" in rule
 
 
 def test_dish_and_place_names_do_not_make_a_message_hinglish(fixture: dict[str, Any]):
