@@ -229,7 +229,7 @@ def _line_quantity_error(current: int, adding: int) -> DomainError:
     )
 
 
-def _total_error(total: int) -> DomainError:
+def total_error(total: int) -> DomainError:
     return DomainError(
         "cart_limit_exceeded",
         f"That would bring the cart to ₹{total}, over the ₹{MAX_CART_TOTAL_INR} limit.",
@@ -343,7 +343,7 @@ async def add_to_cart(
     # This line alone already breaks the cap whatever the cart holds: refuse before a
     # cart row is created, so a refused first add leaves nothing behind.
     if dish.price * quantity + DELIVERY_FEE_INR > MAX_CART_TOTAL_INR:
-        raise _total_error(dish.price * quantity + DELIVERY_FEE_INR)
+        raise total_error(dish.price * quantity + DELIVERY_FEE_INR)
 
     loaded = await _lock_or_create(ctx)
     cart, lines = loaded.cart, loaded.lines
@@ -377,7 +377,7 @@ async def add_to_cart(
         )
     total = _subtotal(lines) + dish.price * quantity + DELIVERY_FEE_INR
     if total > MAX_CART_TOTAL_INR:
-        raise _total_error(total)
+        raise total_error(total)
 
     if replacing:
         await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == cart.id))
@@ -438,7 +438,7 @@ async def update_cart_item(
             raise await _blocked_error(ctx, dish, profile, reasons, verb="increased")
         total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR
         if total > MAX_CART_TOTAL_INR:
-            raise _total_error(total)
+            raise total_error(total)
 
     if quantity == 0:
         await ctx.session.execute(delete(CartLine).where(CartLine.id == line.id))

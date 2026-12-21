@@ -1,11 +1,12 @@
+import asyncio
 import hashlib
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
 from tests.support import Clock, catalog_patch, find_dish
@@ -20,7 +21,7 @@ from twiggy.core.quotes import (
     preview_order,
 )
 from twiggy.core.types import Ctx
-from twiggy.core.users import add_address, resolve_address, update_profile
+from twiggy.core.users import add_address, create_eval_user, resolve_address, update_profile
 from twiggy.db.models import Dish, Quote
 
 PLAIN_NEXT_STEP = (
@@ -80,7 +81,7 @@ async def test_preview_shape(veg: Ctx):
     await add_to_cart(veg, dish_id="D0006")
     default = await resolve_address(veg, None)
     preview = (await preview_order(veg)).order_preview
-    assert preview.restaurant.model_dump() == {"id": "R001", "name": preview.restaurant.name}
+    assert preview.restaurant.model_dump() == {"id": "R001", "name": "Chaat Hub 1"}
     assert [
         (line.dish_id, line.quantity, line.unit_price, line.line_total) for line in preview.lines
     ] == [("D0001", 2, 343, 686), ("D0006", 1, 343, 343)]
@@ -244,6 +245,31 @@ async def test_invalid_max_total_is_checked_before_the_cart(veg: Ctx):
     assert (await _preview_error(veg, max_total=-5)).code == "invalid_input"
 
 
+async def test_cart_over_the_total_cap(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0001")
+    first = await preview_order(veg)
+    await _reprice(db, "D0001", 25001)  # repriced after adding: now over the hard cap
+    error = await _preview_error(veg)
+    assert error.code == "cart_limit_exceeded"
+    assert error.details == {"total": 25001, "limit": 25000}
+    # The cap is checked before the request's own budget.
+    assert (await _preview_error(veg, max_total=100)).code == "cart_limit_exceeded"
+    assert await _quote_count(db) == 1
+    assert (await _quote(db, first.confirmation_id)).status == "active"
+
+    await _reprice(db, "D0001", 25000)  # exactly at the cap is allowed
+    p = await preview_order(veg)
+    assert p.order_preview.bill.total == 25000 and p.acknowledgment_reasons == ["above_2000"]
+
+
+async def test_naive_clock_is_refused(veg: Ctx, db: AsyncSession):
+    await add_to_cart(veg, dish_id="D0001")
+    naive = Ctx(session=veg.session, user_id=veg.user_id, now=lambda: datetime(2026, 12, 21))
+    with pytest.raises(ValueError, match="timezone"):
+        await preview_order(naive)
+    assert await _quote_count(db) == 0
+
+
 # --- acknowledgment -----------------------------------------------------------------------
 
 
@@ -335,6 +361,28 @@ async def test_a_refused_preview_supersedes_nothing(veg: Ctx, db: AsyncSession):
     first = await preview_order(veg)
     await _preview_error(veg, max_total=1)
     assert (await _quote(db, first.confirmation_id)).status == "active"
+
+
+async def test_concurrent_previews_leave_one_active_quote(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    async with sessionmaker() as s:
+        raw = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+        user_id = (await create_eval_user(s, raw, clock.now())).user_id
+        await add_to_cart(Ctx(session=s, user_id=user_id, now=clock.now), dish_id="D0001")
+        await s.commit()
+
+    async def preview() -> str:
+        async with sessionmaker() as s:
+            p = await preview_order(Ctx(session=s, user_id=user_id, now=clock.now))
+            await s.commit()
+            return p.confirmation_id
+
+    ids = await asyncio.gather(preview(), preview())
+    async with sessionmaker() as s:
+        rows = (await s.scalars(select(Quote).where(Quote.user_id == user_id))).all()
+    assert {q.id for q in rows} == set(ids)
+    assert sorted(q.status for q in rows) == ["active", "superseded"]
 
 
 # --- messages -----------------------------------------------------------------------------

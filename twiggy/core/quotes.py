@@ -25,9 +25,14 @@ from twiggy.core.cart import (
     load_active_cart,
     profile_reasons,
     restaurant_distance,
+    total_error,
 )
 from twiggy.core.catalog import restaurant_messages, untracked_message
-from twiggy.core.constants import CONFIRMATION_TTL_SECONDS, REASK_THRESHOLD_INR
+from twiggy.core.constants import (
+    CONFIRMATION_TTL_SECONDS,
+    MAX_CART_TOTAL_INR,
+    REASK_THRESHOLD_INR,
+)
 from twiggy.core.errors import DomainError
 from twiggy.core.types import (
     AddressView,
@@ -195,6 +200,9 @@ async def preview_order(
     caller's earlier active quotes.
     """
     _check_max_total(max_total)
+    now = ctx.now()
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("ctx.now() must return a timezone-aware datetime")
     # Locked so the version stored with the quote is the one that was priced.
     loaded = await load_active_cart(ctx, for_update=True)
     if loaded is None or not loaded.lines:
@@ -214,7 +222,15 @@ async def preview_order(
     address = await resolve_address(ctx, address_id)
 
     quote_input = build_quote_input(ctx, loaded, address)
+    bill = Bill(
+        subtotal=quote_input.total - quote_input.delivery_fee,
+        delivery_fee=quote_input.delivery_fee,
+        total=quote_input.total,
+    )  # the bill that was hashed, not a second pricing of the cart
     total = quote_input.total
+    # Only reachable when a dish was repriced after it was added: the cart refuses it.
+    if total > MAX_CART_TOTAL_INR:
+        raise total_error(total)
     if max_total is not None and total > max_total:
         raise DomainError(
             "over_request_budget",
@@ -222,13 +238,14 @@ async def preview_order(
             details={"total": total, "max_total": max_total},
         )
 
+    # Supersede before inserting: the database allows one active quote per user.
     await ctx.session.execute(
         update(Quote)
         .where(Quote.user_id == ctx.user_id, Quote.status == "active")
         .values(status="superseded")
     )
     reasons = _ack_reasons(total, profile.budget)
-    expires_at = ctx.now().astimezone(UTC) + timedelta(seconds=CONFIRMATION_TTL_SECONDS)
+    expires_at = now.astimezone(UTC) + timedelta(seconds=CONFIRMATION_TTL_SECONDS)
     quote = Quote(
         id=f"cnf_{secrets.token_hex(16)}",
         user_id=ctx.user_id,
@@ -258,7 +275,7 @@ async def preview_order(
         order_preview=OrderPreview(
             restaurant=RestaurantRef(id=restaurant.id, name=restaurant.name),
             lines=line_views(loaded.lines),
-            bill=bill_for(loaded.lines),
+            bill=bill,
             deliver_to=AddressView(
                 address_id=address.id, label=address.label, line=address.line, city=address.city
             ),
