@@ -165,6 +165,7 @@ class Profile(BaseModel):
     budget: int | None
     city: City | None
     default_address: AddressView | None
+    memory_enabled: bool = True
 
 
 @dataclass(frozen=True)

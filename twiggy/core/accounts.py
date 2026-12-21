@@ -255,9 +255,17 @@ async def update_web_profile(ctx: Ctx, raw: dict[str, Any]) -> tuple[Profile, li
 
     Values are normalised exactly as for eval users (aliases, canonical diet, implied
     allergens). A missing key leaves that field alone; `budget: null` clears the budget.
+    `memory_enabled` (true or false) switches Genie's memory of the usual order.
     """
     if not isinstance(raw, dict):
         raise _invalid("(body)", "The request body must be a JSON object.")
+    if "memory_enabled" in raw:
+        memory = raw["memory_enabled"]
+        if not isinstance(memory, bool):
+            raise _invalid("memory_enabled", "memory_enabled must be true or false.")
+        memory_row = await ctx.session.get(ProfileRow, ctx.user_id)
+        if memory_row is not None:
+            memory_row.memory_enabled = memory  # update_profile below reads this same row
     profile = await update_profile(
         ctx,
         diet=raw.get("diet"),

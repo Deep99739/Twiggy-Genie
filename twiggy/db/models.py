@@ -94,6 +94,8 @@ class Profile(Base):
     city: Mapped[str | None] = mapped_column(Text)
     is_eval: Mapped[bool] = mapped_column(Boolean, server_default="false")
     onboarded: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    # Whether Genie may infer a usual order from past orders (core/memory.py).
+    memory_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
 
 
 class Address(Base):

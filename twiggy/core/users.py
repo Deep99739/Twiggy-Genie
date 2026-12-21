@@ -161,6 +161,7 @@ async def _profile_view(session: AsyncSession, row: ProfileRow) -> Profile:
             "budget": row.budget,
             "city": row.city,
             "default_address": _address_view(address) if address else None,
+            "memory_enabled": row.memory_enabled,
         }
     )
 

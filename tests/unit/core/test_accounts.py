@@ -196,6 +196,22 @@ async def test_update_web_profile_leaves_missing_fields_alone(db: AsyncSession, 
     assert profile.budget is None
 
 
+async def test_update_web_profile_switches_memory(db: AsyncSession, clock: Clock):
+    ctx = await _ctx(db, clock)
+    assert (await get_profile(ctx)).memory_enabled is True
+    profile, _ = await update_web_profile(ctx, {"memory_enabled": False})
+    assert profile.memory_enabled is False and profile.budget is None
+    # Leaving it out leaves it alone; only a real boolean is taken.
+    profile, _ = await update_web_profile(ctx, {"budget": 250})
+    assert profile.memory_enabled is False
+    for bad in ("false", 0, None, "off"):
+        with pytest.raises(DomainError) as e:
+            await update_web_profile(ctx, {"memory_enabled": bad})
+        assert e.value.code == "invalid_input"
+    profile, _ = await update_web_profile(ctx, {"memory_enabled": True})
+    assert profile.memory_enabled is True
+
+
 @pytest.mark.parametrize(
     "raw",
     [{"diet": "keto"}, {"city": "Paris"}, {"allergens": "peanut"}, {"budget": -1}, {"diet": 3}],
