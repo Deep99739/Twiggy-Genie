@@ -143,7 +143,8 @@ def test_normalise():
     assert normalise("  Don’t!!  ") == "don't"
     assert normalise("What's   the TOTAL?") == "what's the total?"
     assert normalise("go-ahead") == "go ahead"
-    assert normalise("👍") == ""
+    assert normalise("👍") == "👍"  # symbols are kept for classify_reply to judge
+    assert normalise("ok\u061f") == "ok?"
 
 
 def test_the_lists_are_frozen_normalised_and_disjoint():
@@ -159,3 +160,80 @@ def test_every_listed_phrase_classifies_as_its_own_list():
         assert classify_reply(phrase) == "yes", phrase
     for phrase in NO_PHRASES:
         assert classify_reply(phrase) == "no", phrase
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+@pytest.mark.parametrize(
+    "t",
+    [
+        "ok\u061f",  # Arabic / Urdu question mark
+        "ok\u203d",  # interrobang
+        "ok\u00bf",  # inverted question mark
+        "\u00bfok",
+        "ok\u2e2e",  # reversed question mark
+        "yes\u2047",  # double question mark
+        "yes\u2048",
+        "yes\u2049",
+        "yes\u2e18",  # inverted interrobang
+        "yes\u037e",  # Greek question mark (NFKC folds it to ";")
+        "haan\u055e",  # Armenian question mark
+        "ok\u1367",  # Ethiopic question mark
+        "yes \u2753",  # red question mark emoji
+        "yes\u2754",
+        "yes\uff1f",  # full-width
+    ],
+)
+def test_any_question_mark_makes_it_other(t: str):
+    assert classify_reply(t) == "other"
+
+
+@pytest.mark.parametrize(
+    "t",
+    [
+        "yes 👎",
+        "ok ❌",
+        "ok 🛑",
+        "ok 🙄",
+        "yes :(",
+        "yes :-(",
+        "ok :/",
+        "ok :-/",
+        "yes :|",
+        "yes -_-",
+        "ok :'(",
+        "ok :’(",  # curly apostrophe
+        "yes 🙂",  # accepted cost: any other symbol makes it other
+        "yes 👍👎",
+        "no 👍",  # the allowed emoji only go with a yes
+        "no ✅",
+        "👍",
+        "✅",
+        "👌",
+        "👍 👍",
+        "yes +",
+        "yes ₹",
+        "yes ^",
+        "ok 💀",
+    ],
+)
+def test_negating_or_unknown_symbols_make_it_other(t: str):
+    assert classify_reply(t) == "other"
+
+
+@pytest.mark.parametrize(
+    "t",
+    ["yes 👍", "ok ✅", "yes👍", "👍 yes", "okay 👌", "yes 👍🏽", "yes 👍\ufe0f", "go ahead ✅✅"],
+)
+def test_approving_emoji_next_to_a_yes_stay_yes(t: str):
+    assert classify_reply(t) == "yes"
+
+
+def test_no_invisible_characters_in_the_source():
+    from pathlib import Path
+
+    import twiggy.genie.confirm as confirm
+
+    source = Path(confirm.__file__).read_text(encoding="utf-8")
+    assert not any(0xFE00 <= ord(c) <= 0xFE0F or ord(c) == 0x200D for c in source)
