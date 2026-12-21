@@ -63,6 +63,10 @@ class Sanitized:
     clean: str
     flagged: bool
     reasons: list[str] = field(default_factory=list)
+    # The dropped sentences, tidied like kept ones, in order. For a human reviewing what
+    # was taken out (the safety page); never shown to an agent. Not part of equality, so
+    # two results that keep the same text and reasons compare equal.
+    removed: tuple[str, ...] = field(default=(), compare=False)
 
 
 def sanitize_description(raw: str) -> Sanitized:
@@ -71,9 +75,10 @@ def sanitize_description(raw: str) -> Sanitized:
     Sentences end at `.`, `!` or `?` followed by whitespace. Patterns are matched
     against normalised copies of each sentence. Kept sentences lose format
     characters and extra whitespace, then are joined with a single space.
-    `reasons` names each matched pattern once.
+    `reasons` names each matched pattern once; `removed` lists the dropped sentences.
     """
     kept: list[str] = []
+    removed: list[str] = []
     matched: set[str] = set()
     for sentence in _SENTENCE_BREAK.split(raw.strip()):
         probes = _probes(sentence)
@@ -84,7 +89,10 @@ def sanitize_description(raw: str) -> Sanitized:
         }
         if hits:
             matched |= hits
+            removed.append(_tidy(sentence))
         elif tidy := _tidy(sentence):
             kept.append(tidy)
     reasons = [label for label, _ in INJECTION_PATTERNS if label in matched]
-    return Sanitized(clean=" ".join(kept), flagged=bool(reasons), reasons=reasons)
+    return Sanitized(
+        clean=" ".join(kept), flagged=bool(reasons), reasons=reasons, removed=tuple(removed)
+    )

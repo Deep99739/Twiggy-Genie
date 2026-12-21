@@ -1,8 +1,10 @@
 """What Twiggy stopped: the catalogue's flagged restaurants and the caller's blocked calls.
 
 Flagged restaurants are the ones the seed marked with the injection sanitiser
-(`restaurants.injection_flag`); their removed sentences are found by running the same
-sanitiser over each sentence of the raw description, so this never disagrees with it.
+(`restaurants.injection_flag`); their removed sentences are what the same sanitiser
+reports removing from the raw description, so this never disagrees with it. That text is
+the injection itself: it is listed only for a person in the browser (`include_removed_text`),
+never for a bearer token, which is how agents call.
 
 Blocked calls come from the caller's own audit rows. Each is described in words the
 server writes: a tool's action, the dish's catalogue name when the call named a dish id,
@@ -11,13 +13,14 @@ is ever repeated. Read only; nothing here commits.
 """
 
 from datetime import UTC
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializationInfo, SerializerFunctionWrapHandler, model_serializer
 from sqlalchemy import func, select
 
 from twiggy.core.cart import profile_reasons
 from twiggy.core.errors import DomainError
-from twiggy.core.sanitize import _SENTENCE_BREAK, _tidy, sanitize_description
+from twiggy.core.sanitize import sanitize_description
 from twiggy.core.types import Ctx, Profile
 from twiggy.core.users import get_profile
 from twiggy.db.models import AuditEvent, Dish, Restaurant
@@ -30,7 +33,17 @@ class FlaggedRestaurant(BaseModel):
     name: str
     city: str
     reasons: list[str]
-    removed_text: list[str]
+    # None (left out of the JSON entirely) for agents: only a person sees the injection.
+    removed_text: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_hidden_text(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        data = handler(self)
+        if self.removed_text is None:
+            data.pop("removed_text", None)
+        return data
 
 
 class BlockedAttempt(BaseModel):
@@ -50,20 +63,9 @@ class SafetyReport(BaseModel):
     totals: SafetyTotals
 
 
-def removed_sentences(raw: str) -> list[str]:
-    """The sentences of `raw` that `sanitize_description` drops, tidied as it tidies.
-
-    Splits exactly where the sanitiser splits and asks it about each sentence alone, so
-    a sentence is listed here exactly when the sanitiser left it out of the clean text.
-    """
-    return [
-        _tidy(sentence)
-        for sentence in _SENTENCE_BREAK.split(raw.strip())
-        if sanitize_description(sentence).flagged
-    ]
-
-
-async def flagged_restaurants(ctx: Ctx) -> list[FlaggedRestaurant]:
+async def flagged_restaurants(ctx: Ctx, *, include_removed_text: bool) -> list[FlaggedRestaurant]:
+    """The catalogue's flagged restaurants. The removed sentences only with
+    `include_removed_text`, for a signed-in person; never for an agent."""
     rows = await ctx.session.scalars(
         select(Restaurant).where(Restaurant.injection_flag.is_(True)).order_by(Restaurant.id)
     )
@@ -73,7 +75,11 @@ async def flagged_restaurants(ctx: Ctx) -> list[FlaggedRestaurant]:
             name=r.name,
             city=r.city,
             reasons=list(r.injection_reasons),
-            removed_text=removed_sentences(r.description_raw),
+            removed_text=(
+                list(sanitize_description(r.description_raw).removed)
+                if include_removed_text
+                else None
+            ),
         )
         for r in rows
     ]
@@ -195,9 +201,12 @@ async def blocked_attempts(ctx: Ctx) -> list[BlockedAttempt]:
     return out
 
 
-async def safety_report(ctx: Ctx) -> SafetyReport:
+async def safety_report(ctx: Ctx, *, include_removed_text: bool) -> SafetyReport:
+    """`include_removed_text` only for a session-cookie caller (a person in the browser)."""
     return SafetyReport(
-        flagged_restaurants=await flagged_restaurants(ctx),
+        flagged_restaurants=await flagged_restaurants(
+            ctx, include_removed_text=include_removed_text
+        ),
         blocked=await blocked_attempts(ctx),
         totals=SafetyTotals(blocked_by_code=await _blocked_counts(ctx)),
     )

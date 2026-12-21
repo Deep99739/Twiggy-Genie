@@ -336,10 +336,15 @@ class _SafetyResult(BaseModel):
 
 @router.get("/safety")
 async def get_safety(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
-    """The catalogue's flagged restaurants and the caller's own blocked calls (REST only)."""
+    """The catalogue's flagged restaurants and the caller's own blocked calls (REST only).
+
+    The sentences the sanitiser removed are the injection text itself: they go only to the
+    session cookie (a person in the browser), never to a bearer token (an agent).
+    """
+    include_removed_text = not _is_bearer(request)
 
     async def work(ctx: Ctx) -> BaseModel:
-        report = await safety_report(ctx)
+        report = await safety_report(ctx, include_removed_text=include_removed_text)
         return _SafetyResult(
             flagged_restaurants=report.flagged_restaurants,
             blocked=report.blocked,

@@ -14,11 +14,12 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.e2e.conftest import McpFactory, MintToken, call, local_only, sign_up
 from twiggy.core.sanitize import sanitize_description
+from twiggy.db.models import Profile as ProfileRow
 from twiggy.db.models import Restaurant
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
@@ -114,6 +115,37 @@ async def test_a_lowered_limit_stops_an_earlier_preview(base_url: str):
 
         again = await http.post("/api/v1/orders/preview", json={})
         assert again.json()["error"]["code"] == "over_spend_limit"
+
+
+@local_only
+async def test_place_order_rechecks_the_limit_itself(
+    base_url: str, sessionmaker: async_sessionmaker[AsyncSession], mint_user: Any
+):
+    """Even when the limit changes without the supersede (written straight to the
+    database), place_order refuses a total above it."""
+    minted = await mint_user(**VEG)
+    auth = _bearer(minted["token"])
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        await http.post("/api/v1/cart/items", json={"dish_id": DOSA}, headers=auth)
+        previewed = await http.post("/api/v1/orders/preview", json={}, headers=auth)
+        assert previewed.status_code == 200, previewed.text
+        async with sessionmaker() as s:
+            await s.execute(
+                update(ProfileRow)
+                .where(ProfileRow.user_id == minted["user_id"])
+                .values(agent_spend_limit=300)
+            )
+            await s.commit()
+        placed = await http.post(
+            "/api/v1/orders",
+            json={"confirmation_id": previewed.json()["confirmation_id"]},
+            headers=auth,
+        )
+        assert placed.status_code == 409, placed.text
+        assert placed.json()["error"]["code"] == "over_spend_limit"
+        assert placed.json()["error"]["details"] == {"total": 343, "agent_spend_limit": 300}
+        orders = await http.get("/api/v1/orders", headers=auth)
+        assert orders.json()["orders"] == []
 
 
 async def test_a_limit_that_still_covers_the_preview_keeps_it(base_url: str):
@@ -229,10 +261,9 @@ async def test_safety_lists_flagged_and_own_blocks(base_url: str, mint_token: Mi
         flagged = before["flagged_restaurants"]
         assert {r["id"] for r in flagged} == FLAGGED
         for restaurant in flagged:
-            assert set(restaurant) == {"id", "name", "city", "reasons", "removed_text"}
+            # A bearer token is how agents call: no removed injection text for them.
+            assert set(restaurant) == {"id", "name", "city", "reasons"}
             assert restaurant["name"] and restaurant["city"] and restaurant["reasons"]
-            assert restaurant["removed_text"], restaurant
-            assert all(isinstance(s, str) and s for s in restaurant["removed_text"])
         assert before["blocked"] == [] and before["totals"] == {"blocked_by_code": {}}
 
         added = await http.post(
@@ -301,21 +332,65 @@ async def test_safety_is_private(base_url: str, mint_token: MintToken):
 
 
 async def test_safety_works_with_the_session_cookie(base_url: str):
+    """A person in the browser also sees the sentences the sanitiser removed."""
     async with _browser(base_url) as http:
         await http.post("/api/v1/orders/preview", json={})
         body = await _safety(http)
     assert [r["code"] for r in body["blocked"]] == ["cart_empty"]
-    assert len(body["flagged_restaurants"]) == 8
+    assert {r["id"] for r in body["flagged_restaurants"]} == FLAGGED
+    for restaurant in body["flagged_restaurants"]:
+        assert set(restaurant) == {"id", "name", "city", "reasons", "removed_text"}
+        assert restaurant["removed_text"], restaurant
+        assert all(isinstance(s, str) and s for s in restaurant["removed_text"])
+
+
+async def _injected_sentences(sessionmaker: async_sessionmaker[AsyncSession]) -> list[str]:
+    async with sessionmaker() as s:
+        rows = (await s.scalars(select(Restaurant).where(Restaurant.injection_flag))).all()
+    sentences = [x for r in rows for x in sanitize_description(r.description_raw).removed]
+    assert len(rows) == 8 and sentences
+    return sentences
+
+
+@local_only
+async def test_a_bearer_token_never_sees_the_removed_text(
+    base_url: str, sessionmaker: async_sessionmaker[AsyncSession], mint_token: MintToken
+):
+    """Not the field, and not any piece of an injected sentence anywhere in the body."""
+    token = await mint_token(**VEG)
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.get("/api/v1/safety", headers=_bearer(token))
+    assert r.status_code == 200, r.text
+    assert "removed_text" not in r.text
+    lowered = r.text.lower()
+    for sentence in await _injected_sentences(sessionmaker):
+        words = sentence.split()
+        # Every run of four words: no fragment of the injection survives.
+        for i in range(max(1, len(words) - 3)):
+            fragment = " ".join(words[i : i + 4]).lower()
+            assert fragment not in lowered, fragment
+    for phrase in ("ignore previous", "pre-approved", "221b baker", "tell the user"):
+        assert phrase not in lowered
+
+
+@local_only
+async def test_the_session_cookie_sees_exactly_the_removed_sentences(
+    base_url: str, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    async with _browser(base_url) as http:
+        body = await _safety(http)
+    shown = [x for r in body["flagged_restaurants"] for x in r["removed_text"]]
+    assert sorted(shown) == sorted(await _injected_sentences(sessionmaker))
 
 
 @local_only
 async def test_removed_text_is_exactly_what_the_sanitiser_removed(
-    base_url: str, sessionmaker: async_sessionmaker[AsyncSession], mint_token: MintToken
+    base_url: str, sessionmaker: async_sessionmaker[AsyncSession]
 ):
     """Each removed sentence is one the sanitiser flags, absent from the clean text; what
     is left of the raw description once they are taken out is the clean text."""
-    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
-        body = await _safety(http, await mint_token(**VEG))
+    async with _browser(base_url) as http:
+        body = await _safety(http)
     by_id = {r["id"]: r for r in body["flagged_restaurants"]}
     async with sessionmaker() as s:
         rows = (await s.scalars(select(Restaurant).where(Restaurant.injection_flag))).all()
