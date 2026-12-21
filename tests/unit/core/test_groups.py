@@ -35,7 +35,7 @@ from twiggy.core.groups import (
     lock_group,
     start_group,
 )
-from twiggy.core.orders import cancel_order, place_order
+from twiggy.core.orders import place_order
 from twiggy.core.quotes import preview_order
 from twiggy.core.types import Ctx
 from twiggy.db.models import CartLine, GroupItem, GroupMember, GroupOrder
@@ -66,7 +66,7 @@ async def _join(
     token, view = await join_group(
         db, code, name=name, diet=diet, allergens=allergens or [], now=clock.now()
     )
-    assert view.you == name
+    assert view.you == name.strip()
     return token
 
 
@@ -127,7 +127,7 @@ async def test_guest_menu_marks_what_fits_the_guest(veg: Ctx, db: AsyncSession, 
     assert by_id[UPMA].blocked_reasons[0].code == "allergen_conflict"
 
 
-# --- Review Focus 4: guests misbehaving ------------------------------------------------------------
+# --- Review Focus 4: guests misbehaving ------------------------------------------------------
 
 
 async def test_guest_allergy_is_enforced_for_the_guest_only(
@@ -201,7 +201,11 @@ async def test_quantity_follows_the_line_cap(veg: Ctx, db: AsyncSession, clock: 
     ravi = await _join(db, code, clock, "Ravi")
     await _expect("quantity_out_of_range", _add(db, ravi, clock, DOSA, 21))
     await _expect("quantity_out_of_range", _add(db, ravi, clock, DOSA, -1))
-    await _expect("invalid_input", guest_add_item(db, ravi, dish_id=DOSA, quantity=True, now=clock.now()))  # type: ignore[arg-type]
+    boolean: Any = True
+    await _expect(
+        "invalid_input",
+        guest_add_item(db, ravi, dish_id=DOSA, quantity=boolean, now=clock.now()),
+    )
 
 
 async def test_join_refused_after_deadline_lock_or_twenty_members(
@@ -240,9 +244,10 @@ async def test_join_checks_the_name_and_the_code(veg: Ctx, db: AsyncSession, clo
     await _expect("invalid_input", _join(db, code, clock, "ravi kumar"))  # taken, any case
     await _join(db, code, clock, "Zoë 🙂")  # printable, not ASCII: fine
     await _expect("invalid_input", _join(db, code, clock, "Asha", diet="pescatarian"))
+    not_a_list: Any = "peanut"
     await _expect(
         "invalid_input",
-        join_group(db, code, name="Asha", diet="veg", allergens="peanut", now=clock.now()),  # type: ignore[arg-type]
+        join_group(db, code, name="Asha", diet="veg", allergens=not_a_list, now=clock.now()),
     )
     await _expect("not_found", _join(db, "A" * 16, clock, "Asha"))
     # Codes are read case-insensitively, as people retype them.
@@ -324,16 +329,17 @@ async def test_guest_view_hides_host_details(veg: Ctx, db: AsyncSession, clock: 
     ravi = await _join(db, code, clock, "Ravi", diet="nonveg", allergens=["tree nut"])
     asha = await _join(db, code, clock, "Asha", diet="jain", allergens=["dairy"])
     await _add(db, ravi, clock, CHICKEN)
-    await _add(db, asha, clock, DOSA)
+    await _add(db, asha, clock, "D0005")  # Idli Sambar: Jain-friendly
 
     for view in (
         await guest_view(db, ravi, clock.now()),
-        await guest_add_item(db, asha, dish_id=DOSA, quantity=2, now=clock.now()),
+        await guest_add_item(db, asha, dish_id="D0005", quantity=2, now=clock.now()),
         (await get_group(veg)).group,
     ):
         data = json.loads(view.model_dump_json())
         assert _keys(data) <= ALLOWED_KEYS, _keys(data) - ALLOWED_KEYS
-        blob = view.model_dump_json().lower()
+        # The random code could spell anything; everything else is checked.
+        blob = view.model_dump_json().replace(view.code, "").lower()
         for forbidden in (
             "address",
             "city centre",
@@ -432,7 +438,10 @@ async def test_start_needs_an_open_restaurant_and_sane_limits(veg: Ctx):
     await _expect("restaurant_closed", start_group(veg, restaurant_id="R013"))
     await _expect("not_found", start_group(veg, restaurant_id="R999"))
     for minutes in (4, 121):
-        await _expect("invalid_input", start_group(veg, restaurant_id="R001", closes_in_minutes=minutes))
+        await _expect(
+            "invalid_input",
+            start_group(veg, restaurant_id="R001", closes_in_minutes=minutes),
+        )
     for cap in (0, -5, 25001):
         await _expect("invalid_input", start_group(veg, restaurant_id="R001", per_person_cap=cap))
 
@@ -453,7 +462,7 @@ async def test_one_open_group_per_host(veg: Ctx, db: AsyncSession, clock: Clock)
     clock.advance(31 * 60)
     fresh = (await start_group(veg, restaurant_id="R007")).group
     assert fresh.code != first.code
-    statuses = dict((await db.execute(select(GroupOrder.code, GroupOrder.status))).tuples().all())
+    statuses = dict((await db.execute(select(GroupOrder.code, GroupOrder.status))).all())
     assert statuses == {first.code: "cancelled", fresh.code: "open"}
 
 
@@ -583,7 +592,9 @@ async def test_preview_and_place_check_each_line_with_its_own_profile(
             policy_profile={"diet": "nonveg", "allergens": ["gluten"], "allergens_untracked": []}
         )
     )
-    err = await _expect("allergen_conflict", place_order(veg, confirmation_id=preview.confirmation_id))
+    err = await _expect(
+        "allergen_conflict", place_order(veg, confirmation_id=preview.confirmation_id)
+    )
     assert "Ravi" in err.message and "Rava Upma" in err.message
     assert (err.details or {})["conflicts"][0]["added_for"] == "Ravi"
     await _expect("allergen_conflict", preview_order(veg))
@@ -786,7 +797,7 @@ async def test_a_new_group_cancels_a_locked_one_not_yet_ordered(
     await lock_group(veg)
     second = (await start_group(veg, restaurant_id="R001")).group.code
     assert second != first
-    statuses = dict((await db.execute(select(GroupOrder.code, GroupOrder.status))).tuples().all())
+    statuses = dict((await db.execute(select(GroupOrder.code, GroupOrder.status))).all())
     assert statuses == {first: "cancelled", second: "open"}
     assert set(GROUP_STATUSES) == {"open", "locked", "ordered", "cancelled"}
 

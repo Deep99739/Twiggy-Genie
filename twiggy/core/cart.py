@@ -8,9 +8,15 @@ the order keeps its own snapshot later.
 Every mutation locks the active cart row (`SELECT … FOR UPDATE`) and bumps `version`
 by exactly one, so concurrent calls for the same user apply one after another and a
 quote can tell when the cart has changed. Reads never write. Nothing here commits.
+
+A line a locked group order put in the cart (`core/groups.py`) carries the guest's name
+(`added_for`) and the guest's own diet and allergens (`policy_profile`): every dietary
+check of that line uses them instead of the owner's. Nothing in this module ever sets
+them; the owner's own adds, edits and reorders always use the owner's profile.
 """
 
 from dataclasses import dataclass
+from typing import Any, get_args
 
 from pydantic import BaseModel
 from sqlalchemy import delete, select, text
@@ -25,7 +31,7 @@ from twiggy.core.constants import (
 )
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
-from twiggy.core.policy import check_dish
+from twiggy.core.policy import check_dish, effective_allergens
 from twiggy.core.tokens import new_id
 from twiggy.core.types import (
     Bill,
@@ -34,13 +40,14 @@ from twiggy.core.types import (
     CartRestaurantRef,
     CartView,
     Ctx,
+    Diet,
     DishView,
     LatLng,
     Message,
     Profile,
 )
 from twiggy.core.users import get_profile, resolve_address
-from twiggy.db.models import Address, Cart, CartLine, Dish, Order, Restaurant
+from twiggy.db.models import Address, Cart, CartLine, Dish, GroupOrder, Order, Restaurant
 
 MAX_SAFE_ALTERNATIVES = 3
 
@@ -88,7 +95,7 @@ async def load_active_cart(ctx: Ctx, *, for_update: bool = False) -> LoadedCart 
     return LoadedCart(cart=cart, lines=lines, restaurant=restaurant)
 
 
-async def _lock_or_create(ctx: Ctx) -> LoadedCart:
+async def lock_or_create(ctx: Ctx) -> LoadedCart:
     """Lock the caller's active cart, creating it first if there is none.
 
     `ON CONFLICT DO NOTHING` on the one-active-cart index makes a concurrent first add
@@ -144,6 +151,7 @@ def line_views(lines: list[tuple[CartLine, Dish]]) -> list[CartLineView]:
             veg_type=dish.veg_type,
             spice_level=dish.spice_level,
             allergens=list(dish.allergens),
+            added_for=line.added_for,
         )
         for line, dish in lines
     ]
@@ -172,7 +180,7 @@ def _empty_view() -> CartView:
     )
 
 
-async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
+async def cart_result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
     """The caller's cart as it stands now, with any warnings about it."""
     profile = profile or await get_profile(ctx)
     loaded = await load_active_cart(ctx)
@@ -204,6 +212,7 @@ async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
             item_count=sum(line.quantity for line, _ in loaded.lines),
         )
         messages.extend(_conflict_message(loaded.lines, profile))
+        messages.extend(guest_untracked_messages(loaded.lines))
     messages.extend(untracked_message(profile))
     return CartResult(cart=view, messages=messages)
 
@@ -211,7 +220,7 @@ async def _result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
 # --- errors -----------------------------------------------------------------------------------
 
 
-def _check_quantity(quantity: int, *, minimum: int) -> None:
+def check_quantity(quantity: int, *, minimum: int) -> None:
     if not minimum <= quantity <= MAX_QTY_PER_LINE:
         raise DomainError(
             "quantity_out_of_range",
@@ -248,13 +257,70 @@ def profile_reasons(dish: Dish, profile: Profile) -> list[BlockedReason]:
     )[1]
 
 
+_DIETS: frozenset[str] = frozenset(get_args(Diet))
+
+
+def _string_list(value: object) -> list[str] | None:
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return list(value)  # pyright: ignore[reportUnknownArgumentType]
+    return None
+
+
+def policy_profile_of(policy: object) -> Profile:
+    """The profile stored on a group guest's cart line, read the way a saved profile is.
+
+    Allergens are the effective ones (stored tags and untracked names read again with
+    today's alias table). Fails closed: anything malformed (not an object, an unknown
+    diet, allergens that are not a list of strings) gives no diet, which blocks every dish.
+    """
+    data: dict[str, Any] = policy if isinstance(policy, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+    diet = data.get("diet")
+    allergens = _string_list(data.get("allergens", []))
+    untracked = _string_list(data.get("allergens_untracked", []))
+    if not isinstance(diet, str) or diet not in _DIETS or allergens is None or untracked is None:
+        diet, allergens, untracked = None, [], []
+    tracked, still_untracked = effective_allergens(allergens, untracked)
+    return Profile.model_validate(
+        {
+            "diet": diet,
+            "allergens": tracked,
+            "allergens_untracked": still_untracked,
+            "budget": None,
+            "city": None,
+            "default_address": None,
+            "agent_spend_limit": None,
+        }
+    )
+
+
+def line_profile(line: CartLine, owner: Profile) -> Profile:
+    """The profile a cart line is checked against: its own when a group lock gave it one,
+    otherwise the cart owner's."""
+    return owner if line.policy_profile is None else policy_profile_of(line.policy_profile)
+
+
+def line_reasons(line: CartLine, dish: Dish, owner: Profile) -> list[BlockedReason]:
+    """Why this line's dish does not fit the profile the line is checked against."""
+    return profile_reasons(dish, line_profile(line, owner))
+
+
+def whose(line: CartLine) -> str:
+    """ "your" for the owner's own line, "Ravi's" for a group guest's."""
+    return "your" if line.added_for is None else f"{line.added_for}'s"
+
+
+def line_label(line: CartLine, dish: Dish) -> str:
+    return dish.name if line.added_for is None else f"{dish.name} (for {line.added_for})"
+
+
 def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> list[Message]:
-    """Lines added before a profile change that no longer fit it."""
+    """Lines that no longer fit the profile they are checked against (a profile changed
+    since they were added)."""
     found = [
-        f"{dish.name} no longer fits your profile "
+        f"{line_label(line, dish)} no longer fits {whose(line)} profile "
         f"({'; '.join(r.detail.rstrip('.') for r in reasons)})"
-        for _, dish in lines
-        if (reasons := profile_reasons(dish, profile))
+        for line, dish in lines
+        if (reasons := line_reasons(line, dish, profile))
     ]
     if not found:
         return []
@@ -266,6 +332,62 @@ def _conflict_message(lines: list[tuple[CartLine, Dish]], profile: Profile) -> l
             "before ordering.",
         )
     ]
+
+
+def guest_untracked_messages(lines: list[tuple[CartLine, Dish]]) -> list[Message]:
+    """For each group guest in the cart whose allergens include names the menu data does
+    not track, a warning naming them: those cannot be checked for that guest."""
+    seen: dict[str, list[str]] = {}
+    for line, _ in lines:
+        if line.added_for is None or line.policy_profile is None or line.added_for in seen:
+            continue
+        seen[line.added_for] = policy_profile_of(line.policy_profile).allergens_untracked
+    return [
+        Message(
+            code="allergen_untracked",
+            severity="requires_buyer_review",
+            content=f"{name}'s allergens {', '.join(untracked)} are not tracked in the menu "
+            "data and cannot be checked. Confirm with the restaurant before ordering.",
+        )
+        for name, untracked in seen.items()
+        if untracked
+    ]
+
+
+def group_cap_error(cap: int, subtotal: int, would_be: int, who: str = "you") -> DomainError:
+    return DomainError(
+        "group_cap_exceeded",
+        f"That would bring {who} to ₹{would_be:,}, over this group order's ₹{cap:,} "
+        "per-person limit.",
+        details={"per_person_cap": cap, "subtotal": subtotal, "would_be": would_be},
+    )
+
+
+async def _check_guest_cap(
+    ctx: Ctx,
+    cart: Cart,
+    lines: list[tuple[CartLine, Dish]],
+    line: CartLine,
+    dish: Dish,
+    quantity: int,
+) -> None:
+    """Raising a guest's line keeps that guest within their group's per-person cap."""
+    if line.added_for is None:
+        return
+    cap = await ctx.session.scalar(
+        select(GroupOrder.per_person_cap).where(
+            GroupOrder.cart_id == cart.id,
+            GroupOrder.host_user_id == ctx.user_id,
+            GroupOrder.status == "locked",
+        )
+    )
+    if cap is None:
+        return
+    theirs = [(ln, d) for ln, d in lines if ln.added_for == line.added_for and ln is not line]
+    subtotal = _subtotal(theirs) + dish.price * line.quantity
+    would_be = _subtotal(theirs) + dish.price * quantity
+    if would_be > cap:
+        raise group_cap_error(cap, subtotal, would_be, who=line.added_for)
 
 
 async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[DishView]:
@@ -280,17 +402,24 @@ async def _safe_alternatives(ctx: Ctx, dish: Dish, profile: Profile) -> list[Dis
 
 
 async def _blocked_error(
-    ctx: Ctx, dish: Dish, profile: Profile, reasons: list[BlockedReason], verb: str = "added"
+    ctx: Ctx,
+    dish: Dish,
+    profile: Profile,
+    reasons: list[BlockedReason],
+    verb: str = "added",
+    added_for: str | None = None,
 ) -> DomainError:
     alternatives = await _safe_alternatives(ctx, dish, profile)
+    who = "your" if added_for is None else f"{added_for}'s"
     hint = (
         " Safe alternatives from the same restaurant are listed in the details."
         if alternatives
-        else " Nothing else on this restaurant's menu fits your profile."
+        else f" Nothing else on this restaurant's menu fits {who} profile."
     )
+    name = dish.name if added_for is None else f"{dish.name} for {added_for}"
     return DomainError(
         reasons[0].code,
-        f"{dish.name} cannot be {verb}: {' '.join(r.detail for r in reasons)}{hint}",
+        f"{name} cannot be {verb}: {' '.join(r.detail for r in reasons)}{hint}",
         details={
             "dish_id": dish.id,
             "blocked_reasons": [r.model_dump() for r in reasons],
@@ -304,7 +433,7 @@ async def _blocked_error(
 
 async def view_cart(ctx: Ctx) -> CartResult:
     """The caller's cart. Never creates one: with no cart yet, an empty view."""
-    return await _result(ctx)
+    return await cart_result(ctx)
 
 
 async def add_to_cart(
@@ -317,7 +446,7 @@ async def add_to_cart(
     `replace_cart` is set, which empties it first; with dishes from the same restaurant
     `replace_cart` changes nothing. A refused call leaves the cart as it was.
     """
-    _check_quantity(quantity, minimum=1)
+    check_quantity(quantity, minimum=1)
     dish = await ctx.session.get(Dish, dish_id)
     if dish is None:
         raise DomainError(
@@ -345,7 +474,7 @@ async def add_to_cart(
     if dish.price * quantity + DELIVERY_FEE_INR > MAX_CART_TOTAL_INR:
         raise total_error(dish.price * quantity + DELIVERY_FEE_INR)
 
-    loaded = await _lock_or_create(ctx)
+    loaded = await lock_or_create(ctx)
     cart, lines = loaded.cart, loaded.lines
     replacing = bool(lines) and cart.restaurant_id != dish.restaurant_id
     if replacing:
@@ -365,7 +494,9 @@ async def add_to_cart(
             )
         lines = []
 
-    existing = next((line for line, d in lines if d.id == dish.id), None)
+    # Only the owner's own line for this dish: a group guest's line of the same dish
+    # stays theirs, on their profile.
+    existing = next((line for line, d in lines if d.id == dish.id and line.added_for is None), None)
     current_qty = existing.quantity if existing else 0
     if current_qty + quantity > MAX_QTY_PER_LINE:
         raise _line_quantity_error(current_qty, quantity)
@@ -390,7 +521,7 @@ async def add_to_cart(
     cart.restaurant_id = dish.restaurant_id
     cart.version += 1
     await ctx.session.flush()
-    return await _result(ctx, profile)
+    return await cart_result(ctx, profile)
 
 
 async def update_cart_item(
@@ -409,16 +540,28 @@ async def update_cart_item(
             "Give exactly one of line_id or dish_id.",
             details={"line_id": line_id, "dish_id": dish_id},
         )
-    _check_quantity(quantity, minimum=0)
+    check_quantity(quantity, minimum=0)
     loaded = await load_active_cart(ctx, for_update=True)
-    match = next(
-        (
-            (line, dish)
-            for line, dish in (loaded.lines if loaded else [])
-            if line.id == line_id or (dish_id is not None and dish.id == dish_id)
-        ),
-        None,
-    )
+    matches = [
+        (line, dish)
+        for line, dish in (loaded.lines if loaded else [])
+        if line.id == line_id or (dish_id is not None and dish.id == dish_id)
+    ]
+    if len(matches) > 1:
+        # A group order can put one dish in the cart for several people.
+        raise DomainError(
+            "invalid_input",
+            f"Several lines in your cart hold {matches[0][1].name}. Give the line_id of the "
+            "one to change.",
+            details={
+                "dish_id": dish_id,
+                "lines": [
+                    {"line_id": line.id, "added_for": line.added_for, "quantity": line.quantity}
+                    for line, _ in matches
+                ],
+            },
+        )
+    match = matches[0] if matches else None
     if loaded is None or match is None:
         what = f"line {line_id!r}" if line_id is not None else f"dish {dish_id!r}"
         raise DomainError(
@@ -430,12 +573,16 @@ async def update_cart_item(
     cart = loaded.cart
     others = [(ln, d) for ln, d in loaded.lines if ln is not line]
     if quantity == line.quantity:
-        return await _result(ctx)  # nothing changes, so the version stays
+        return await cart_result(ctx)  # nothing changes, so the version stays
     if quantity > line.quantity:
-        profile = await get_profile(ctx)
+        # A group guest's line is checked against that guest's profile, and keeps it.
+        profile = line_profile(line, await get_profile(ctx))
         reasons = profile_reasons(dish, profile)
         if reasons:
-            raise await _blocked_error(ctx, dish, profile, reasons, verb="increased")
+            raise await _blocked_error(
+                ctx, dish, profile, reasons, verb="increased", added_for=line.added_for
+            )
+        await _check_guest_cap(ctx, cart, loaded.lines, line, dish, quantity)
         total = _subtotal(others) + dish.price * quantity + DELIVERY_FEE_INR
         if total > MAX_CART_TOTAL_INR:
             raise total_error(total)
@@ -448,7 +595,7 @@ async def update_cart_item(
         line.quantity = quantity
     cart.version += 1
     await ctx.session.flush()
-    return await _result(ctx)
+    return await cart_result(ctx)
 
 
 async def clear_cart(ctx: Ctx) -> CartResult:
@@ -459,7 +606,7 @@ async def clear_cart(ctx: Ctx) -> CartResult:
         loaded.cart.restaurant_id = None
         loaded.cart.version += 1
         await ctx.session.flush()
-    return await _result(ctx)
+    return await cart_result(ctx)
 
 
 async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
@@ -491,14 +638,20 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
         )
 
     profile = await get_profile(ctx)
+    # A group order can hold one dish several times (once per guest): the reorder is the
+    # owner's own cart, so they merge into one line, checked against the owner's profile.
+    # Guest profiles never carry over.
+    quantities: dict[str, int] = {}
+    for line in order.lines:
+        dish_key = str(line["dish_id"])
+        quantities[dish_key] = quantities.get(dish_key, 0) + int(line["quantity"])
     keep: list[tuple[Dish, int]] = []
     skipped: list[tuple[Dish, list[BlockedReason]]] = []
-    for line in order.lines:
-        dish = await ctx.session.get(Dish, str(line["dish_id"]))
+    for dish_key, quantity in quantities.items():
+        dish = await ctx.session.get(Dish, dish_key)
         if dish is None or dish.restaurant_id != restaurant.id:
             continue  # no longer on this menu
-        quantity = int(line["quantity"])
-        _check_quantity(quantity, minimum=1)
+        check_quantity(quantity, minimum=1)
         if reasons := profile_reasons(dish, profile):
             skipped.append((dish, reasons))
         else:
@@ -534,7 +687,7 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
     if total > MAX_CART_TOTAL_INR:
         raise total_error(total)
 
-    loaded = await _lock_or_create(ctx)
+    loaded = await lock_or_create(ctx)
     cart = loaded.cart
     await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == cart.id))
     for dish, quantity in keep:
@@ -546,7 +699,7 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
     cart.version += 1
     await ctx.session.flush()
 
-    result = await _result(ctx, profile)
+    result = await cart_result(ctx, profile)
     result.messages.extend(
         Message(
             code=reasons[0].code,

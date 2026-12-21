@@ -102,6 +102,9 @@ _ACTIONS: dict[str, tuple[str, str]] = {
     "get_profile": ("reading your profile", "reading your profile"),
     "get_suggestions": ("suggesting dishes", "suggesting dishes"),
     "reorder": ("reordering a past order", "reordering a past order"),
+    "start_group_order": ("starting a group order", "starting a group order"),
+    "get_group_order": ("showing your group order", "showing your group order"),
+    "lock_group_order": ("locking your group order", "locking your group order"),
 }
 
 _REASONS: dict[str, str] = {
@@ -127,6 +130,9 @@ _REASONS: dict[str, str] = {
     "user_declined": "you said no",
     "cancel_not_allowed": "the order could no longer be cancelled",
     "rate_limited": "too many requests came at once",
+    "group_cap_exceeded": "it would have gone over the group's per-person limit",
+    "group_closed": "the group order was no longer open",
+    "group_full": "the group order was full",
     "internal_error": "something went wrong on our side",
 }
 _DISH_CODES = frozenset({"allergen_conflict", "diet_conflict"})

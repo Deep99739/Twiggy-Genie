@@ -23,6 +23,7 @@ from twiggy.config import get_settings
 from twiggy.core.cart import LoadedCart, load_active_cart, restaurant_distance, total_error
 from twiggy.core.constants import MAX_CART_TOTAL_INR, REASK_THRESHOLD_INR
 from twiggy.core.errors import DomainError
+from twiggy.core.groups import group_order_cancelled, group_order_placed
 from twiggy.core.lifecycle import build_schedule, status_at, timeline
 from twiggy.core.memory import Usual, compute_usual
 from twiggy.core.quotes import (
@@ -347,6 +348,7 @@ async def place_order(
             "veg_type": dish.veg_type,
             "spice_level": dish.spice_level,
             "allergens": list(dish.allergens),
+            "added_for": line.added_for,
         }
         for line, dish in loaded.lines
     ]
@@ -377,6 +379,14 @@ async def place_order(
     ctx.session.add(order)
     loaded.cart.status = "ordered"  # the next add creates a fresh cart
     await ctx.session.flush()
+    # In this transaction: a group locked into this cart is now ordered (or, if the host
+    # emptied its lines out first, cancelled).
+    await group_order_placed(
+        ctx,
+        cart_id=loaded.cart.id,
+        order_id=order_id,
+        has_group_lines=any(line.added_for is not None for line, _ in loaded.lines),
+    )
     return PlaceResult(order=await _order_view(ctx, order, now), already_placed=False, messages=[])
 
 
@@ -438,6 +448,7 @@ async def cancel_order(ctx: Ctx, *, order_id: str) -> OrderResult:
         )
     order.cancelled_at = now
     await ctx.session.flush()
+    await group_order_cancelled(ctx, order_id=order.id)
     return OrderResult(order=await _order_view(ctx, order, now), messages=[])
 
 

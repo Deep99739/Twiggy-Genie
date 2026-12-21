@@ -1,11 +1,17 @@
 """The guest routes in-process, on the frozen test clock: the join and add rate limits."""
 
+from typing import Any
+
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import MakeUser
-from twiggy.core.groups import GUEST_ADD_RATE_PER_MINUTE, JOIN_RATE_PER_MINUTE, MAX_GROUP_MEMBERS
-from twiggy.core.groups import start_group
+from twiggy.core.groups import (
+    GUEST_ADD_RATE_PER_MINUTE,
+    JOIN_RATE_PER_MINUTE,
+    MAX_GROUP_MEMBERS,
+    start_group,
+)
 
 
 async def _open_group(make_user: MakeUser, db: AsyncSession) -> str:
@@ -26,15 +32,18 @@ async def test_join_is_rate_limited_per_address(
 ):
     code = await _open_group(make_user, db)
     statuses: list[int] = []
+    last: dict[str, Any] = {}
+    headers: dict[str, str] = {}
     for i in range(JOIN_RATE_PER_MINUTE + 1):
         async with _fresh(client) as browser:
             r = await browser.post(
                 f"/api/groups/{code}/join", json={"name": f"Guest {i}", "diet": "veg"}
             )
             statuses.append(r.status_code)
+            last, headers = r.json(), dict(r.headers)
     full = JOIN_RATE_PER_MINUTE - MAX_GROUP_MEMBERS
     assert statuses == [200] * MAX_GROUP_MEMBERS + [409] * full + [429]
-    assert r.json()["error"]["code"] == "rate_limited" and "retry-after" in r.headers
+    assert last["error"]["code"] == "rate_limited" and "retry-after" in headers
 
 
 async def test_guest_adds_are_rate_limited_per_guest(

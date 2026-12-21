@@ -44,6 +44,9 @@ ErrorCode = Literal[
     "user_declined",
     "cancel_not_allowed",
     "rate_limited",
+    "group_cap_exceeded",
+    "group_closed",
+    "group_full",
     "internal_error",
 ]
 OrderStatus = Literal[
@@ -103,6 +106,9 @@ class CartLineView(BaseModel):
     veg_type: str
     spice_level: int
     allergens: list[str]
+    # The group guest this line is for (a locked group order put it there); None for the
+    # cart owner's own lines and for orders placed before group orders existed.
+    added_for: str | None = None
 
 
 class Bill(BaseModel):

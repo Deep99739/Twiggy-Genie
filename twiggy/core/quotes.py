@@ -22,11 +22,14 @@ from twiggy.core.cart import (
     LoadedCart,
     bill_for,
     eta_for,
+    guest_untracked_messages,
+    line_label,
+    line_reasons,
     line_views,
     load_active_cart,
-    profile_reasons,
     restaurant_distance,
     total_error,
+    whose,
 )
 from twiggy.core.catalog import restaurant_messages, untracked_message
 from twiggy.core.constants import (
@@ -181,21 +184,27 @@ def _check_max_total(max_total: object) -> None:
 
 
 def profile_conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError | None:
-    """The cart lines that no longer fit the caller's current profile, as one error."""
+    """The cart lines that no longer fit the profile each is checked against, as one error.
+
+    That is the line's own profile for a group guest's line (set when the group was
+    locked), otherwise the caller's current profile.
+    """
     conflicts = [
         (line, dish, reasons)
         for line, dish in loaded.lines
-        if (reasons := profile_reasons(dish, profile))
+        if (reasons := line_reasons(line, dish, profile))
     ]
     if not conflicts:
         return None
     described = "; ".join(
-        f"{dish.name} ({'; '.join(r.detail.rstrip('.') for r in reasons)})"
-        for _, dish, reasons in conflicts
+        f"{line_label(line, dish)} ({'; '.join(r.detail.rstrip('.') for r in reasons)})"
+        for line, dish, reasons in conflicts
     )
+    owners = {whose(line) for line, _, _ in conflicts}
+    profiles = "your profile" if owners == {"your"} else "the profile they are for"
     return DomainError(
         conflicts[0][2][0].code,
-        f"Your cart has dishes that no longer fit your profile: {described}. "
+        f"Your cart has dishes that no longer fit {profiles}: {described}. "
         "Remove them before ordering.",
         details={
             "conflicts": [
@@ -203,6 +212,7 @@ def profile_conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError 
                     "line_id": line.id,
                     "dish_id": dish.id,
                     "name": dish.name,
+                    "added_for": line.added_for,
                     "blocked_reasons": [r.model_dump() for r in reasons],
                 }
                 for line, dish, reasons in conflicts
@@ -338,7 +348,11 @@ async def preview_order(
     km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
     eta = eta_for(loaded.lines, travel)
     assert eta is not None  # the cart has lines and the travel time is known
-    messages = [*restaurant_messages(restaurant, km, travel), *untracked_message(profile)]
+    messages = [
+        *restaurant_messages(restaurant, km, travel),
+        *untracked_message(profile),
+        *guest_untracked_messages(loaded.lines),
+    ]
     return PreviewResult(
         confirmation_id=quote.id,
         expires_at=expires_at.isoformat(),

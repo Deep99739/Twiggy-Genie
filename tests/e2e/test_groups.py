@@ -274,7 +274,7 @@ async def test_guest_answers_carry_no_host_details(base_url: str, make_eval_user
         added = await _add(http, code, CHICKEN, 1)
         viewed = await http.get(f"/api/groups/{code}")
     for r in (joined, added, viewed):
-        blob = r.text.lower()
+        blob = r.text.replace(code, "").lower()  # the random code could spell anything
         assert r.status_code == 200, r.text
         for forbidden in (
             "address",
@@ -298,9 +298,7 @@ async def test_guest_answers_carry_no_host_details(base_url: str, make_eval_user
 
 
 @pytest.mark.parametrize("name", ["", "x" * 41, "Ra‮vi", "Ra\x07vi"])
-async def test_bad_guest_names_are_refused(
-    base_url: str, make_eval_user: MakeEvalUser, name: str
-):
+async def test_bad_guest_names_are_refused(base_url: str, make_eval_user: MakeEvalUser, name: str):
     code = (await _start(base_url, (await make_eval_user(**VEG_HOST)).token))["code"]
     async with _client(base_url) as http:
         r = await _join(http, code, name)

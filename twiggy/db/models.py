@@ -32,6 +32,7 @@ QUOTE_STATUSES = ("active", "superseded", "consumed")
 DIETS = ("veg", "jain", "eggetarian", "nonveg")
 TOKEN_KINDS = ("eval", "personal")
 AUDIT_OUTCOMES = ("ok", "blocked", "error")
+GROUP_STATUSES = ("open", "locked", "ordered", "cancelled")
 
 
 def one_of(column: str, values: tuple[str, ...]) -> str:
@@ -207,7 +208,18 @@ class Cart(Base):
 
 class CartLine(Base):
     __tablename__ = "cart_lines"
-    __table_args__ = (UniqueConstraint("cart_id", "dish_id"),)
+    __table_args__ = (
+        # One line per dish for the cart owner's own lines, and one per dish and guest for
+        # the lines a locked group order put there (`added_for`).
+        Index(
+            "uq_cart_lines_cart_id_dish_id_own",
+            "cart_id",
+            "dish_id",
+            unique=True,
+            postgresql_where=text("added_for IS NULL"),
+        ),
+        UniqueConstraint("cart_id", "dish_id", "added_for"),
+    )
     # Fetch created_at on insert so it is never lazy-loaded (which async sessions forbid).
     __mapper_args__ = {"eager_defaults": True}
 
@@ -217,6 +229,10 @@ class CartLine(Base):
     quantity: Mapped[int] = mapped_column(Integer)
     # Orders lines by when they were added; clock_timestamp() advances within a transaction.
     created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
+    # Set together, and only by locking a group order (core/groups.py): the guest's name,
+    # and the diet and allergens this line is checked against instead of the cart owner's.
+    added_for: Mapped[str | None] = mapped_column(Text)
+    policy_profile: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Quote(Base):
@@ -273,6 +289,88 @@ class Order(Base):
     schedule: Mapped[dict[str, Any]] = mapped_column(JSONB)
     cancelled_at: Mapped[datetime | None] = mapped_column(Timestamp)
     quote_id: Mapped[str] = mapped_column(Text, ForeignKey("quotes.id"), unique=True)
+
+
+class GroupOrder(Base):
+    """A shared order: guests add dishes from a link, then the host locks it into their cart.
+
+    `cart_id` is the host cart the lock built; `order_id` the order that cart became.
+    """
+
+    __tablename__ = "group_orders"
+    __table_args__ = (
+        Index(
+            "uq_group_orders_host_user_id_open",
+            "host_user_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+        CheckConstraint(one_of("status", GROUP_STATUSES), name="status"),
+        CheckConstraint("per_person_cap > 0", name="per_person_cap_positive"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    code: Mapped[str] = mapped_column(Text, unique=True)
+    host_user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    restaurant_id: Mapped[str] = mapped_column(Text, ForeignKey("restaurants.id"))
+    status: Mapped[str] = mapped_column(Text)
+    per_person_cap: Mapped[int | None] = mapped_column(Integer)
+    closes_at: Mapped[datetime] = mapped_column(Timestamp)
+    created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
+    cart_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("carts.id", ondelete="SET NULL"), index=True
+    )
+    order_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("orders.id", ondelete="SET NULL"), index=True
+    )
+
+
+class GroupMember(Base):
+    """A guest: a name, their own diet and allergens, and the hash of their guest token."""
+
+    __tablename__ = "group_members"
+    __table_args__ = (CheckConstraint(one_of("diet", DIETS), name="diet"),)
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("group_orders.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(Text)
+    diet: Mapped[str] = mapped_column(Text)
+    allergens: Mapped[list[str]] = mapped_column(TextArray, server_default="{}")
+    allergens_untracked: Mapped[list[str]] = mapped_column(TextArray, server_default="{}")
+    token_hash: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
+
+
+# Names are unique within a group regardless of case: cart lines are labelled by name.
+Index(
+    "uq_group_members_group_id_name",
+    GroupMember.group_id,
+    func.lower(GroupMember.name),
+    unique=True,
+)
+
+
+class GroupItem(Base):
+    __tablename__ = "group_items"
+    __table_args__ = (
+        UniqueConstraint("member_id", "dish_id"),
+        CheckConstraint("quantity > 0", name="quantity_positive"),
+    )
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("group_orders.id", ondelete="CASCADE"), index=True
+    )
+    member_id: Mapped[str] = mapped_column(Text, ForeignKey("group_members.id", ondelete="CASCADE"))
+    dish_id: Mapped[str] = mapped_column(Text, ForeignKey("dishes.id"))
+    quantity: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
 
 
 class AuditEvent(Base):
