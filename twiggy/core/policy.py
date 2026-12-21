@@ -5,6 +5,7 @@ not recognise (including none at all) blocks every dish, and a veg type it does 
 recognise is blocked for every diet except `nonveg`.
 """
 
+import re
 from collections.abc import Iterable, Sequence
 from typing import get_args
 
@@ -218,13 +219,38 @@ def _tags_for(name: str) -> tuple[list[Allergen], bool] | None:
     return _phrase_tags(name)
 
 
+# One string can hold a list: "peanut, milk", "nuts,dairy", "wheat/gluten", "egg & soy".
+_LIST_SEPARATORS = re.compile(r"[,/&;]|\band\b", re.IGNORECASE)
+
+
+def _read_name(name: str) -> tuple[list[Allergen], bool] | None:
+    """Tags for one allergen string, split into its parts first if it holds a list.
+
+    Every part is read; any part that maps adds its tags. Returns the tags and whether some
+    part (other than filler) was left unread, or None when nothing in it is tracked. This
+    fails closed: "peanut, sesame" is peanut, and is still reported as partly unread.
+    """
+    parts = [p for p in _LIST_SEPARATORS.split(name) if p.strip()]
+    if len(parts) <= 1:
+        return _tags_for(name)
+    tags: set[Allergen] = set()
+    unread = False
+    for part in parts:
+        if found := _tags_for(part):
+            tags.update(found[0])
+            unread = unread or found[1]
+        elif not set(_fold(part).split()) <= _PHRASE_FILLER:
+            unread = True
+    return (sorted(tags), unread) if tags else None
+
+
 def _canonical_allergens(values: Iterable[str]) -> set[str]:
     """Tracked tags for every name, keeping untracked names as their cleaned string."""
     out: set[str] = set()
     for value in values:
         key = _fold(value)
         if key:
-            found = _tags_for(key)
+            found = _read_name(value)
             out.update(found[0] if found else [key])
     return out
 
@@ -232,9 +258,10 @@ def _canonical_allergens(values: Iterable[str]) -> set[str]:
 def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str]]:
     """Split allergen names into tracked tags (sorted, unique) and untracked names.
 
-    A name is looked up whole, then word by word ("cashew nuts", "peanut allergy"). A
-    phrase only partly understood ("sesame and peanut") gives its tags and also stays
-    untracked, so the user is still warned about the rest. Untracked names keep their
+    A name holding a list ("peanut, milk", "wheat/gluten") is split into its parts first.
+    Each name or part is looked up whole, then word by word ("cashew nuts", "peanut
+    allergy"). A name only partly understood ("sesame and peanut") gives its tags and also
+    stays untracked, so the user is still warned about the rest. Untracked names keep their
     first-seen order, lower-cased and de-duplicated; the caller must warn that they
     cannot be checked.
     """
@@ -244,12 +271,25 @@ def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str
         key = _clean(value)
         if not key:
             continue
-        found = _tags_for(value)
+        found = _read_name(value)
         if found:
             tracked.update(found[0])
         if (not found or found[1]) and key not in untracked:
             untracked.append(key)
     return sorted(tracked), untracked
+
+
+def effective_allergens(
+    allergens: Iterable[str], untracked: Iterable[str]
+) -> tuple[list[Allergen], list[str]]:
+    """A saved profile's allergens as today's alias table reads them.
+
+    Stored tags and stored untracked names are normalised again together, so a name saved
+    before it had an alias ("jhinga") or before lists were split ("peanut, milk") is checked
+    now, with no data migration. Only adds: every stored tag maps to itself. What still maps
+    to nothing stays untracked.
+    """
+    return normalize_allergens([*allergens, *untracked])
 
 
 def _join(items: Sequence[str]) -> str:

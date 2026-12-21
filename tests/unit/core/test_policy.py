@@ -1,7 +1,13 @@
 import pytest
 
 from twiggy.core.errors import DomainError
-from twiggy.core.policy import allergen_tags, check_dish, normalize_allergens, normalize_diet
+from twiggy.core.policy import (
+    allergen_tags,
+    check_dish,
+    effective_allergens,
+    normalize_allergens,
+    normalize_diet,
+)
 from twiggy.core.types import Diet
 
 
@@ -424,3 +430,80 @@ def test_hindi_aliases_only_add_tags():
     hindi = [v for values in HINDI_ALLERGENS.values() for v in values]
     after, untracked = normalize_allergens([*english, *hindi])
     assert set(before) <= set(after) and untracked == []
+
+
+# --- one string holding a list of allergens -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "tags"),
+    [
+        ("peanut, milk", ["dairy", "peanut"]),
+        ("nuts,dairy", ["dairy", "peanut", "tree_nut"]),
+        ("wheat/gluten", ["gluten"]),
+        ("peanuts & tree nuts", ["peanut", "tree_nut"]),
+        ("egg; soy", ["egg", "soy"]),
+        ("moongphali, dahi", ["dairy", "peanut"]),
+        ("prawns and crab", ["shellfish"]),
+        ("Peanut , MILK ,", ["dairy", "peanut"]),
+    ],
+)
+def test_a_list_in_one_string_reads_every_part(value: str, tags: list[str]):
+    assert normalize_allergens([value]) == (tags, [])
+
+
+@pytest.mark.parametrize(
+    ("value", "tags"),
+    [
+        # Fails closed: the parts that map count, and the string stays untracked for the rest.
+        ("peanut, sesame", ["peanut"]),
+        ("mustard / milk", ["dairy"]),
+        ("kiwi & jhinga", ["shellfish"]),
+    ],
+)
+def test_a_list_with_an_unknown_part_is_tracked_and_still_warned(value: str, tags: list[str]):
+    assert normalize_allergens([value]) == (tags, [value.lower()])
+
+
+@pytest.mark.parametrize("value", ["salt and pepper", "sesame, mustard", ",", " & ", "and"])
+def test_a_list_of_unknown_parts_stays_untracked(value: str):
+    tracked, untracked = normalize_allergens([value])
+    assert tracked == []
+    assert untracked == ([" ".join(value.split()).lower()] if value.strip() else [])
+
+
+def test_check_dish_reads_a_list_in_one_profile_string():
+    ok, reasons = check_dish(
+        veg_type="veg",
+        jain_friendly=True,
+        allergens=["peanut"],
+        diet="veg",
+        profile_allergens=["sesame, peanut"],
+    )
+    assert not ok and [r.code for r in reasons] == ["allergen_conflict"]
+
+
+# --- effective allergens: what is stored, read with today's alias table -------------------
+
+
+@pytest.mark.parametrize(
+    ("tracked", "untracked", "expected"),
+    [
+        ([], ["jhinga"], (["shellfish"], [])),  # saved before "jhinga" was an alias
+        (["egg"], ["anda", "sesame"], (["egg"], ["sesame"])),
+        (["peanut"], ["peanut, milk"], (["dairy", "peanut"], [])),  # saved before the split
+        (["tree_nut", "dairy"], [], (["dairy", "tree_nut"], [])),
+        ([], ["sesame", "mustard"], ([], ["sesame", "mustard"])),
+        ([], [], ([], [])),
+        (["peanut"], ["sesame and peanut"], (["peanut"], ["sesame and peanut"])),
+    ],
+)
+def test_effective_allergens(
+    tracked: list[str], untracked: list[str], expected: tuple[list[str], list[str]]
+):
+    assert effective_allergens(tracked, untracked) == expected
+
+
+def test_effective_allergens_never_drop_a_stored_tag():
+    for tag in ("peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"):
+        assert tag in effective_allergens([tag], ["anything"])[0]
