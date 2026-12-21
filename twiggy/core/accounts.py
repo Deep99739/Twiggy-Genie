@@ -1,4 +1,4 @@
-"""Web accounts: email sign-up, password login, cookie sessions and onboarding.
+"""Web accounts: email sign-up, password login, cookie sessions, onboarding and personal tokens.
 
 Passwords are hashed with argon2 (pwdlib's recommended settings) off the event loop, since
 one hash is deliberately slow. A login creates a random session token; only its SHA-256 is
@@ -10,20 +10,20 @@ import asyncio
 import math
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
 from typing import Any
 
 from pwdlib import PasswordHash
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, normalize_city
-from twiggy.core.tokens import hash_token, new_id
+from twiggy.core.tokens import hash_token, mint_api_token, new_id
 from twiggy.core.types import AddressView, Ctx, LatLng, Message, Profile
 from twiggy.core.users import (
     ALLOWED_CITIES,
@@ -33,7 +33,7 @@ from twiggy.core.users import (
     add_address,
     update_profile,
 )
-from twiggy.db.models import Address, Session, User
+from twiggy.db.models import Address, ApiToken, Session, User
 from twiggy.db.models import Profile as ProfileRow
 
 MIN_PASSWORD_CHARS = 8
@@ -42,6 +42,8 @@ MAX_NAME_CHARS = 80
 MAX_EMAIL_CHARS = 254
 MAX_ADDRESS_LABEL_CHARS = 40
 MAX_ADDRESS_LINE_CHARS = 200
+MAX_TOKEN_LABEL_CHARS = 60
+DEFAULT_TOKEN_LABEL = "Personal token"
 ADDRESS_MAX_KM_FROM_CENTROID = 40.0  # farther coordinates are not believed; the centroid is used
 
 # Deliberately simple: one @, no spaces, a dot in the domain. Real validation is a mail.
@@ -339,3 +341,83 @@ async def add_web_address(ctx: Ctx, raw: dict[str, Any]) -> tuple[AddressView, l
             )
     view = await add_address(ctx, label=label, line=line, city=city, lat=lat, lng=lng)
     return view, messages
+
+
+# --- personal API tokens ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MintedToken:
+    id: str
+    token: str = field(repr=False)  # shown to the user once, never logged
+    label: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TokenInfo:
+    id: str
+    label: str
+    created_at: datetime
+    last_used_at: datetime | None
+    expires_at: datetime | None
+
+
+def _token_label(label: object) -> str:
+    if label is None or (isinstance(label, str) and not label.strip()):
+        return DEFAULT_TOKEN_LABEL
+    return _parse_text(label, "label", MAX_TOKEN_LABEL_CHARS, "Label")
+
+
+async def mint_personal_token(
+    session: AsyncSession, user_id: str, label: str | None, now: datetime
+) -> MintedToken:
+    """A new personal API token (no expiry; revocable) for connecting MCP clients."""
+    checked = _token_label(label)
+    token = await mint_api_token(session, user_id, "personal", checked, now)
+    token_id = await session.scalar(
+        select(ApiToken.id).where(ApiToken.token_hash == hash_token(token))
+    )
+    assert token_id is not None  # just flushed in this transaction
+    return MintedToken(id=token_id, token=token, label=checked, created_at=now)
+
+
+async def list_personal_tokens(session: AsyncSession, user_id: str) -> list[TokenInfo]:
+    """The user's live personal tokens, newest first. Never their values."""
+    rows = await session.scalars(
+        select(ApiToken)
+        .where(
+            ApiToken.user_id == user_id,
+            ApiToken.kind == "personal",
+            ApiToken.revoked_at.is_(None),
+        )
+        .order_by(ApiToken.created_at.desc(), ApiToken.id)
+    )
+    return [
+        TokenInfo(
+            id=r.id,
+            label=r.label or DEFAULT_TOKEN_LABEL,
+            created_at=r.created_at,
+            last_used_at=r.last_used_at,
+            expires_at=r.expires_at,
+        )
+        for r in rows
+    ]
+
+
+async def revoke_personal_token(
+    session: AsyncSession, user_id: str, token_id: str, now: datetime
+) -> bool:
+    """Revoke one of the user's live personal tokens; False if there is no such token."""
+    revoked = await session.scalar(
+        update(ApiToken)
+        .where(
+            ApiToken.id == token_id,
+            ApiToken.user_id == user_id,
+            ApiToken.kind == "personal",
+            ApiToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+        .returning(ApiToken.id)
+    )
+    return revoked is not None

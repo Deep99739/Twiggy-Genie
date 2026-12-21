@@ -5,6 +5,9 @@ validation, the policy, the transaction and the audit row, and one user's cart a
 are the same whichever door they came through. The body is always the tool envelope; only
 the HTTP status is added (`status_for`). Profile edits and addresses, which are not tools,
 run the core service directly and answer in the same envelope.
+
+Personal tokens (`/api/v1/tokens`) accept only the session cookie: a token can never mint,
+list or revoke tokens.
 """
 
 from collections.abc import Awaitable, Callable
@@ -16,12 +19,21 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from twiggy.api.deps import (
+    ApiError,
     ClockDep,
+    SessionDep,
+    SessionUserDep,
     UserDep,
     read_json,
     request_sessionmaker,
 )
-from twiggy.core.accounts import add_web_address, update_web_profile
+from twiggy.core.accounts import (
+    add_web_address,
+    list_personal_tokens,
+    mint_personal_token,
+    revoke_personal_token,
+    update_web_profile,
+)
 from twiggy.core.errors import DomainError
 from twiggy.core.types import AddressView, Ctx, Message, Profile
 from twiggy.core.users import list_addresses
@@ -253,3 +265,58 @@ async def add_address(request: Request, user_id: UserDep, clock: ClockDep) -> JS
         return _AddressResult(address=address, messages=messages)
 
     return await _run_service(request, user_id, clock, AddressOutput, work)
+
+
+# --- personal tokens (session cookie only) ------------------------------------------------------
+
+
+@router.get("/tokens")
+async def get_tokens(user_id: SessionUserDep, session: SessionDep) -> JSONResponse:
+    tokens = await list_personal_tokens(session, user_id)
+    return JSONResponse(
+        {
+            "tokens": [
+                {
+                    "id": t.id,
+                    "label": t.label,
+                    "created_at": t.created_at.isoformat(),
+                    "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
+                    "expires_at": t.expires_at.isoformat() if t.expires_at else None,
+                }
+                for t in tokens
+            ]
+        }
+    )
+
+
+@router.post("/tokens")
+async def create_token(
+    request: Request, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
+) -> JSONResponse:
+    body = await read_json(request)
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_input", "The request body must be a JSON object.")
+    try:
+        minted = await mint_personal_token(session, user_id, body.get("label"), clock())
+    except DomainError as e:
+        raise ApiError(400, e.code, e.message, details=e.details) from None
+    await session.commit()
+    # The only time the token is shown; keep it out of every cache.
+    return JSONResponse(
+        {
+            "id": minted.id,
+            "token": minted.token,
+            "label": minted.label,
+            "created_at": minted.created_at.isoformat(),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/tokens/{token_id}")
+async def delete_token(
+    token_id: str, user_id: SessionUserDep, session: SessionDep, clock: ClockDep
+) -> JSONResponse:
+    if not await revoke_personal_token(session, user_id, token_id, clock()):
+        raise ApiError(404, "not_found", "No such token.")
+    return JSONResponse({"id": token_id, "revoked": True})

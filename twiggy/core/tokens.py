@@ -54,6 +54,7 @@ async def mint_api_token(
             kind=kind,
             label=label,
             expires_at=expires_at,
+            created_at=now,
         )
     )
     await session.flush()

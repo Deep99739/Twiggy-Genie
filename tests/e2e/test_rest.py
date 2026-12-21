@@ -25,6 +25,9 @@ ROUTES = [
     ("PATCH", "/api/v1/profile"),
     ("GET", "/api/v1/addresses"),
     ("POST", "/api/v1/addresses"),
+    ("GET", "/api/v1/tokens"),
+    ("POST", "/api/v1/tokens"),
+    ("DELETE", "/api/v1/tokens/tok_x"),
 ]
 
 

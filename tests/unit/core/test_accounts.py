@@ -1,4 +1,4 @@
-"""Web accounts: sign-up, login sessions, onboarding and addresses."""
+"""Web accounts: sign-up, login sessions, onboarding, addresses and personal tokens."""
 
 from datetime import timedelta
 
@@ -11,18 +11,21 @@ from twiggy.core.accounts import (
     ADDRESS_MAX_KM_FROM_CENTROID,
     account_info,
     add_web_address,
+    list_personal_tokens,
     log_in,
     log_out,
+    mint_personal_token,
+    revoke_personal_token,
     session_user,
     sign_up,
     update_web_profile,
 )
 from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
 from twiggy.core.errors import DomainError
-from twiggy.core.tokens import hash_token
+from twiggy.core.tokens import hash_token, verify_bearer
 from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user, list_addresses
-from twiggy.db.models import Address, Session, User
+from twiggy.db.models import Address, ApiToken, Session, User
 from twiggy.db.models import Profile as ProfileRow
 
 PASSWORD = "correct horse"
@@ -258,3 +261,50 @@ async def test_add_web_address_rejects_bad_input(db: AsyncSession, clock: Clock,
         await add_web_address(ctx, raw)
     assert e.value.code == "invalid_input"
     assert len(await list_addresses(ctx)) == 1
+
+
+# --- personal tokens ----------------------------------------------------------------------------
+
+
+async def test_personal_token_lifecycle(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    minted = await mint_personal_token(db, uid, " Claude Desktop ", clock.now())
+    assert minted.label == "Claude Desktop" and minted.created_at == clock.now()
+    assert minted.token.startswith("twg_")
+    assert await verify_bearer(db, minted.token, clock.now()) == uid
+
+    listed = await list_personal_tokens(db, uid)
+    assert [t.id for t in listed] == [minted.id]
+    assert listed[0].last_used_at == clock.now() and listed[0].expires_at is None
+    assert minted.token not in repr(listed)
+
+    assert await revoke_personal_token(db, uid, minted.id, clock.now()) is True
+    assert await verify_bearer(db, minted.token, clock.now()) is None
+    assert await list_personal_tokens(db, uid) == []
+    assert await revoke_personal_token(db, uid, minted.id, clock.now()) is False
+
+
+async def test_personal_tokens_are_per_user(db: AsyncSession, clock: Clock):
+    asha = await _sign_up(db, clock, "asha@example.in")
+    ravi = await _sign_up(db, clock, "ravi@example.in")
+    minted = await mint_personal_token(db, asha, "cli", clock.now())
+    assert await list_personal_tokens(db, ravi) == []
+    assert await revoke_personal_token(db, ravi, minted.id, clock.now()) is False
+    assert await verify_bearer(db, minted.token, clock.now()) == asha
+
+
+async def test_personal_token_label_defaults_and_limits(db: AsyncSession, clock: Clock):
+    uid = await _sign_up(db, clock)
+    assert (await mint_personal_token(db, uid, None, clock.now())).label == "Personal token"
+    assert (await mint_personal_token(db, uid, "  ", clock.now())).label == "Personal token"
+    for bad in ("x" * 61, 7):
+        with pytest.raises(DomainError) as e:
+            await mint_personal_token(db, uid, bad, clock.now())  # type: ignore[arg-type]
+        assert e.value.code == "invalid_input"
+
+
+async def test_personal_token_list_hides_eval_tokens(db: AsyncSession, clock: Clock):
+    u = await create_eval_user(db, {}, clock.now())
+    assert await list_personal_tokens(db, u.user_id) == []
+    kinds = (await db.scalars(select(ApiToken.kind).where(ApiToken.user_id == u.user_id))).all()
+    assert kinds == ["eval"]

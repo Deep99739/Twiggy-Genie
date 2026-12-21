@@ -1,4 +1,4 @@
-"""Web accounts end to end: sign-up, login, cookie sessions and CSRF rules.
+"""Web accounts end to end: sign-up, login, cookie sessions, CSRF rules and personal tokens.
 
 Everything goes over HTTP to the live server on the real test database.
 """
@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import MintToken
+from tests.e2e.conftest import McpFactory, MintToken, call
 from twiggy.core.constants import LOGIN_RATE_PER_MINUTE, SESSION_TTL_DAYS
 from twiggy.core.tokens import hash_token
 from twiggy.db.models import Session
@@ -23,6 +23,8 @@ from twiggy.db.models import Session
 PASSWORD = "longenough"
 COOKIE = "twiggy_session"
 GENERIC_401 = {"error": {"code": "invalid_credentials", "message": "Invalid email or password"}}
+MCP_HDR = {"content-type": "application/json", "accept": "application/json, text/event-stream"}
+TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 
 
 def _email() -> str:
@@ -48,6 +50,16 @@ async def _fresh_minute() -> None:
     """Rate limits use fixed one-minute windows; start near the beginning of one."""
     if time.time() % 60 > 45:
         await asyncio.sleep(60 - time.time() % 60 + 0.5)
+
+
+async def _mcp_status(base_url: str, token: str) -> int:
+    async with httpx.AsyncClient(timeout=30) as http:
+        r = await http.post(
+            f"{base_url}/mcp",
+            headers={**MCP_HDR, "authorization": f"Bearer {token}"},
+            json=TOOLS_LIST,
+        )
+    return r.status_code
 
 
 # --- sign-up ------------------------------------------------------------------------------------
@@ -237,6 +249,7 @@ async def test_cookie_posts_need_json(base_url: str):
             headers={"content-type": "text/plain"},
         )
         assert plain.status_code == 415
+        assert (await http.post("/api/v1/tokens", data={"label": "x"})).status_code == 415
         assert (await http.patch("/api/v1/profile", data={"diet": "veg"})).status_code == 415
         assert (await http.get("/api/v1/cart")).json()["cart"]["lines"] == []
 
@@ -318,3 +331,91 @@ async def test_addresses(base_url: str):
         preview = await http.post("/api/v1/orders/preview", json={"address_id": work})
         assert preview.status_code == 200, preview.text
         assert preview.json()["order_preview"]["deliver_to"]["address_id"] == work
+
+
+# --- personal tokens ----------------------------------------------------------------------------
+
+
+async def test_personal_token_lifecycle(base_url: str, mcp: McpFactory):
+    async with _browser(base_url) as http:
+        account = await _sign_up(http)
+        minted = await http.post("/api/v1/tokens", json={"label": "Claude Desktop"})
+        assert minted.status_code == 200, minted.text
+        body = minted.json()
+        assert set(body) == {"id", "token", "label", "created_at"}
+        token = body["token"]
+        assert token.startswith("twg_") and body["label"] == "Claude Desktop"
+
+        # The token reaches the same account over MCP and REST.
+        async with mcp(token) as client:
+            profile = await call(client, "get_profile")
+            assert profile["ok"] is True and profile["profile"]["city"] == "Bengaluru"
+            await call(client, "add_to_cart", dish_id="D0001")
+        cart = (await http.get("/api/v1/cart")).json()
+        assert [line["dish_id"] for line in cart["cart"]["lines"]] == ["D0001"]
+        async with httpx.AsyncClient(base_url=base_url, timeout=30) as other:
+            me = await other.get("/api/auth/me", headers={"authorization": f"Bearer {token}"})
+            assert me.json()["user_id"] == account["user_id"]
+
+        listed = await http.get("/api/v1/tokens")
+        assert listed.status_code == 200 and token not in listed.text
+        (entry,) = listed.json()["tokens"]
+        assert set(entry) == {"id", "label", "created_at", "last_used_at", "expires_at"}
+        assert entry["id"] == body["id"] and entry["last_used_at"] is not None
+
+        gone = await http.delete(
+            f"/api/v1/tokens/{body['id']}", headers={"x-requested-with": "fetch"}
+        )
+        assert gone.status_code == 200
+        assert await _mcp_status(base_url, token) == 401
+        async with httpx.AsyncClient(base_url=base_url, timeout=30) as other:
+            r = await other.get("/api/v1/cart", headers={"authorization": f"Bearer {token}"})
+            assert r.status_code == 401
+        assert (await http.get("/api/v1/tokens")).json()["tokens"] == []
+        again = await http.delete(
+            f"/api/v1/tokens/{body['id']}", headers={"x-requested-with": "fetch"}
+        )
+        assert again.status_code == 404
+
+
+async def test_tokens_cannot_be_revoked_by_someone_else(base_url: str):
+    async with _browser(base_url) as asha, _browser(base_url) as ravi:
+        await _sign_up(asha)
+        await _sign_up(ravi)
+        minted = (await asha.post("/api/v1/tokens", json={"label": "cli"})).json()
+        r = await ravi.delete(
+            f"/api/v1/tokens/{minted['id']}", headers={"x-requested-with": "fetch"}
+        )
+        assert r.status_code == 404
+        assert await _mcp_status(base_url, minted["token"]) == 200
+        assert (await ravi.get("/api/v1/tokens")).json()["tokens"] == []
+
+
+async def test_tokens_routes_reject_bearer_auth(base_url: str, mint_token: MintToken):
+    eval_token = await mint_token()
+    async with _browser(base_url) as http:
+        await _sign_up(http)
+        personal = (await http.post("/api/v1/tokens", json={"label": "x"})).json()
+    for token in (eval_token, personal["token"]):
+        auth = {"authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(base_url=base_url, timeout=30) as bare:
+            assert (await bare.get("/api/v1/tokens", headers=auth)).status_code == 401
+            assert (
+                await bare.post("/api/v1/tokens", json={"label": "y"}, headers=auth)
+            ).status_code == 401
+            assert (
+                await bare.delete(f"/api/v1/tokens/{personal['id']}", headers=auth)
+            ).status_code == 401
+    # Still alive: the refused DELETE did nothing.
+    assert await _mcp_status(base_url, personal["token"]) == 200
+
+
+async def test_a_bearer_header_beside_a_cookie_cannot_reach_tokens(
+    base_url: str, mint_token: MintToken
+):
+    eval_token = await mint_token()
+    async with _browser(base_url) as http:
+        await _sign_up(http)
+        r = await http.get("/api/v1/tokens", headers={"authorization": f"Bearer {eval_token}"})
+        assert r.status_code == 401
+        assert (await http.get("/api/v1/tokens")).status_code == 200
