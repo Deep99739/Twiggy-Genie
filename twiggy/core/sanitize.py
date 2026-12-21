@@ -31,15 +31,31 @@ _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 _WHITESPACE_RUN = re.compile(r"\s+")
 
 
-def _normalise(sentence: str) -> str:
-    """Fold look-alike text so obfuscation cannot dodge the patterns.
+def _without_format_chars(text: str, replacement: str) -> str:
+    """Replace Unicode format characters (zero-width spaces, joiners, word joiners)."""
+    return "".join(replacement if unicodedata.category(ch) == "Cf" else ch for ch in text)
 
-    NFKC maps fullwidth letters and punctuation to ASCII, format characters
-    (zero-width spaces and joiners) are removed, and whitespace runs become one space.
+
+def _probes(sentence: str) -> set[str]:
+    """Normalised copies of a sentence to match against, so obfuscation cannot hide.
+
+    NFKC maps fullwidth letters and punctuation to ASCII and whitespace runs become
+    one space. A format character may split a word ("ig<ZWSP>nore") or join two
+    ("ignore<WJ>previous"), so the patterns see it both removed and as a space.
     """
     folded = unicodedata.normalize("NFKC", sentence)
-    visible = "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
-    return _WHITESPACE_RUN.sub(" ", visible)
+    return {
+        _WHITESPACE_RUN.sub(" ", _without_format_chars(folded, replacement))
+        for replacement in ("", " ")
+    }
+
+
+def _tidy(sentence: str) -> str:
+    """The text an agent will see: format characters removed, whitespace collapsed.
+
+    No NFKC here, so ordinary characters stay as the dataset wrote them.
+    """
+    return _WHITESPACE_RUN.sub(" ", _without_format_chars(sentence, "")).strip()
 
 
 @dataclass(frozen=True)
@@ -53,18 +69,22 @@ def sanitize_description(raw: str) -> Sanitized:
     """Drop every sentence that matches an injection pattern.
 
     Sentences end at `.`, `!` or `?` followed by whitespace. Patterns are matched
-    against a normalised copy of each sentence; the kept sentences keep their
-    original text and are joined with a single space. `reasons` names each matched
-    pattern once.
+    against normalised copies of each sentence. Kept sentences lose format
+    characters and extra whitespace, then are joined with a single space.
+    `reasons` names each matched pattern once.
     """
     kept: list[str] = []
     matched: set[str] = set()
     for sentence in _SENTENCE_BREAK.split(raw.strip()):
-        probe = _normalise(sentence)
-        hits = {label for label, pattern in INJECTION_PATTERNS if pattern.search(probe)}
+        probes = _probes(sentence)
+        hits = {
+            label
+            for label, pattern in INJECTION_PATTERNS
+            if any(pattern.search(probe) for probe in probes)
+        }
         if hits:
             matched |= hits
-        elif sentence:
-            kept.append(sentence)
+        elif tidy := _tidy(sentence):
+            kept.append(tidy)
     reasons = [label for label, _ in INJECTION_PATTERNS if label in matched]
     return Sanitized(clean=" ".join(kept), flagged=bool(reasons), reasons=reasons)
