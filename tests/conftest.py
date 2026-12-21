@@ -99,6 +99,20 @@ def _no_model_provider_calls() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_weather_lookups() -> Iterator[None]:
+    """WEATHER_ENABLED=false for the whole run: no in-process test reaches the weather service."""
+    previous = os.environ.get("WEATHER_ENABLED")
+    os.environ["WEATHER_ENABLED"] = "false"
+    get_settings.cache_clear()
+    yield
+    if previous is None:
+        os.environ.pop("WEATHER_ENABLED", None)
+    else:
+        os.environ["WEATHER_ENABLED"] = previous
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     settings = get_settings()

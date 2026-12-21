@@ -327,12 +327,14 @@ class ToolDef:
     run: Handler
 
 
-def _hints(read_only: bool, destructive: bool, idempotent: bool) -> dict[str, bool]:
+def _hints(
+    read_only: bool, destructive: bool, idempotent: bool, open_world: bool = False
+) -> dict[str, bool]:
     return {
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": False,
+        "openWorldHint": open_world,
     }
 
 
@@ -473,7 +475,8 @@ TOOLS: list[ToolDef] = [
         "in the user's city. Already filtered to the user's diet and allergens.",
         input=NoInput,
         output=GetSuggestionsOutput,
-        annotations=_hints(True, False, True),
+        # Open world: it asks an outside weather service.
+        annotations=_hints(True, False, True, open_world=True),
         run=_call(suggest),
     ),
 ]

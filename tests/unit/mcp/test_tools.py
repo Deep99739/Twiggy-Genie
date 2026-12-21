@@ -153,7 +153,7 @@ def test_hints_match_the_spec_table():
     for t in TOOLS:
         a = t.annotations
         assert (a["readOnlyHint"], a["destructiveHint"], a["idempotentHint"]) == HINTS[t.name]
-        assert a["openWorldHint"] is False
+        assert a["openWorldHint"] is (t.name == "get_suggestions")
 
 
 def test_every_tool_has_a_title_a_description_and_its_own_output_model():

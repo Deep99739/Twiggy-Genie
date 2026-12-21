@@ -102,6 +102,8 @@ def _server_env() -> dict[str, str]:
         # Empty, so they override any keys in .env: the server cannot reach a provider.
         GROQ_API_KEYS="",
         GEMINI_API_KEYS="",
+        # No test may reach the real weather service.
+        WEATHER_ENABLED="false",
         # No web app, built or not: these tests see the API alone, whatever is in
         # web/dist. tests/e2e/test_web_app.py points this at its own stand-in build.
         WEB_DIST_DIR=str(ROOT / "tests" / "no-web-build"),

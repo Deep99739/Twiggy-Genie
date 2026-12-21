@@ -16,7 +16,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
@@ -131,7 +131,11 @@ async def get_weather(
     fetch: Fetch = default_fetch,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,  # noqa: ASYNC109 (a bound, not a cancel scope)
 ) -> Weather | None:
-    """The weather in `city` at `now`, or None if it cannot be had within `timeout`."""
+    """The weather in `city` at `now`, or None if it cannot be had within `timeout`.
+
+    A naive `now` is read as UTC, so naive and aware values can share the cache.
+    """
+    now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
     cached = _cache.get(city)
     if cached is not None and cached.fresh(now):
         return cached.weather

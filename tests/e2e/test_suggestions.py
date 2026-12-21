@@ -91,7 +91,7 @@ async def test_the_tool_answers_the_same_shape_as_the_route(server: str):
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": True,
-            "openWorldHint": False,
+            "openWorldHint": True,
         }
         result = await client.call_tool_mcp("get_suggestions", {})
     body = result.structured_content

@@ -190,6 +190,9 @@ async def suggest(ctx: Ctx, *, fetch: Fetch = default_fetch) -> SuggestResult:
     """Up to three suggestions for now, each with up to three dishes that fit the user."""
     now = ctx.now()
     slot = meal_slot(now)
+    # The weather lookup needs the user's city, so the profile (and, without a saved city,
+    # the default address) is read first. The lookup then runs before any other DB read,
+    # and it is bounded at 0.8 s, so a slow weather service holds the session briefly at most.
     city = await _user_city(ctx)
     weather = await get_weather(city, now, fetch=fetch) if city is not None else None
 

@@ -135,6 +135,17 @@ async def test_a_failure_is_retried_sooner_than_thirty_minutes():
     assert await get_weather("Pune", NOW + timedelta(minutes=6), fetch=f) == "pleasant"
 
 
+async def test_naive_and_aware_now_share_the_cache():
+    f = fake(temp=25, rain=0)
+    naive = NOW.replace(tzinfo=None)
+    assert await get_weather("Delhi", naive, fetch=f) == "pleasant"
+    assert await get_weather("Delhi", NOW + timedelta(minutes=1), fetch=f) == "pleasant"
+    assert await get_weather("Delhi", naive + timedelta(minutes=2), fetch=f) == "pleasant"
+    assert len(f.calls) == 1
+    assert await get_weather("Delhi", naive + timedelta(minutes=31), fetch=f) == "pleasant"
+    assert len(f.calls) == 2
+
+
 def test_parse_open_meteo():
     body = {"current": {"time": "2026-12-21T10:00", "temperature_2m": 27.4, "precipitation": 0.3}}
     assert parse_open_meteo(body) == Reading(temperature_c=27.4, precipitation_mm=0.3)
