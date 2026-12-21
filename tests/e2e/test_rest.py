@@ -1,0 +1,205 @@
+"""/api/v1 end to end with bearer tokens: every route, the brief's flow and the status mapping."""
+
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.e2e.conftest import McpFactory, MintToken, call
+
+VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
+
+ROUTES = [
+    ("GET", "/api/v1/restaurants"),
+    ("GET", "/api/v1/restaurants/R001/menu"),
+    ("GET", "/api/v1/cart"),
+    ("DELETE", "/api/v1/cart"),
+    ("POST", "/api/v1/cart/items"),
+    ("PATCH", "/api/v1/cart/items/ln_x"),
+    ("POST", "/api/v1/orders/preview"),
+    ("POST", "/api/v1/orders"),
+    ("GET", "/api/v1/orders"),
+    ("GET", "/api/v1/orders/ord_x"),
+    ("POST", "/api/v1/orders/ord_x/cancel"),
+    ("GET", "/api/v1/profile"),
+    ("PATCH", "/api/v1/profile"),
+    ("GET", "/api/v1/addresses"),
+    ("POST", "/api/v1/addresses"),
+]
+
+
+class Rest:
+    """A tiny bearer-authenticated client for one user."""
+
+    def __init__(self, http: httpx.AsyncClient, token: str) -> None:
+        self.http = http
+        self.auth = {"authorization": f"Bearer {token}"}
+
+    async def get(self, path: str, **params: Any) -> httpx.Response:
+        return await self.http.get(path, params=params, headers=self.auth)
+
+    async def post(self, path: str, body: Any = None) -> httpx.Response:
+        return await self.http.post(path, json={} if body is None else body, headers=self.auth)
+
+    async def patch(self, path: str, body: Any) -> httpx.Response:
+        return await self.http.patch(path, json=body, headers=self.auth)
+
+    async def delete(self, path: str) -> httpx.Response:
+        return await self.http.delete(path, headers=self.auth)
+
+
+async def _rest(base_url: str, token: str) -> tuple[httpx.AsyncClient, Rest]:
+    http = httpx.AsyncClient(base_url=base_url, timeout=30)
+    return http, Rest(http, token)
+
+
+@pytest.mark.parametrize(("method", "path"), ROUTES)
+@pytest.mark.parametrize("auth", [{}, {"authorization": "Bearer twg_" + "A" * 43}])
+async def test_401_everywhere(base_url: str, method: str, path: str, auth: dict[str, str]):
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        r = await http.request(method, path, json={}, headers=auth)
+    assert r.status_code == 401, r.text
+    assert r.headers["www-authenticate"].startswith("Bearer")
+    assert r.json()["error"]["code"] == "unauthorized"
+
+
+async def test_flow_over_rest(base_url: str, mint_token: MintToken):
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        found = await api.get("/api/v1/restaurants", query="dosa", veg_only="true", limit="5")
+        assert found.status_code == 200, found.text
+        body = found.json()
+        assert body["ok"] is True and 1 <= len(body["restaurants"]) <= 5
+
+        menu = await api.get("/api/v1/restaurants/r001/menu", max_price="400")
+        assert menu.status_code == 200
+        assert all(d["price"] <= 400 for d in menu.json()["dishes"])
+
+        added = await api.post("/api/v1/cart/items", {"dish_id": "D0001"})
+        assert added.status_code == 200 and added.json()["cart"]["bill"]["total"] == 343
+        line_id = added.json()["cart"]["lines"][0]["line_id"]
+        patched = await api.patch(f"/api/v1/cart/items/{line_id}", {"quantity": 2})
+        assert patched.status_code == 200 and patched.json()["cart"]["bill"]["total"] == 686
+        viewed = await api.get("/api/v1/cart")
+        assert viewed.json()["cart"]["lines"][0]["quantity"] == 2
+
+        preview = await api.post("/api/v1/orders/preview")
+        assert preview.status_code == 200, preview.text
+        confirmation = preview.json()["confirmation_id"]
+        placed = await api.post("/api/v1/orders", {"confirmation_id": confirmation})
+        assert placed.status_code == 200, placed.text
+        order_id = placed.json()["order"]["order_id"]
+        assert placed.json()["order"]["status"] == "PLACED"
+
+        listed = await api.get("/api/v1/orders", limit="3")
+        assert [o["order_id"] for o in listed.json()["orders"]] == [order_id]
+        tracked = await api.get(f"/api/v1/orders/{order_id}")
+        assert tracked.status_code == 200 and tracked.json()["order"]["order_id"] == order_id
+
+        cancelled = await api.post(f"/api/v1/orders/{order_id}/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["order"]["status"] == "CANCELLED"
+        again = await api.post(f"/api/v1/orders/{order_id}/cancel")
+        assert again.status_code in (200, 409)
+
+        assert (await api.get("/api/v1/cart")).json()["cart"]["lines"] == []
+        profile = await api.get("/api/v1/profile")
+        assert profile.json()["profile"]["diet"] == "veg"
+
+
+async def test_status_mapping(base_url: str, mint_token: MintToken):
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+
+        async def post(path: str, body: Any = None) -> httpx.Response:
+            return await api.post(path, body)
+
+        async def get(path: str, **params: Any) -> httpx.Response:
+            return await api.get(path, **params)
+
+        assert (await post("/api/v1/orders", {"confirmation_id": "cnf_x"})).status_code == 409
+        assert (await get("/api/v1/restaurants/R999/menu")).status_code == 404
+        lots = await post("/api/v1/cart/items", {"dish_id": "D0001", "quantity": "lots"})
+        assert lots.status_code == 400
+
+        # Every body is the envelope.
+        for r in (lots, await get("/api/v1/restaurants/R999/menu")):
+            body = r.json()
+            assert body["ok"] is False and set(body) == {"ok", "error", "messages"}
+            assert {"code", "message", "severity"} <= set(body["error"])
+
+        assert (await get("/api/v1/restaurants", limit="lots")).status_code == 400
+        assert (await post("/api/v1/orders/preview")).json()["error"]["code"] == "cart_empty"
+        assert (await post("/api/v1/orders/preview")).status_code == 409
+        assert (await get("/api/v1/orders/ord_nope")).status_code == 404
+        assert (await post("/api/v1/orders/ord_nope/cancel")).status_code == 404
+        assert (await api.patch("/api/v1/cart/items/ln_nope", {"quantity": 1})).status_code == 404
+        no_qty = await api.patch("/api/v1/cart/items/ln_nope", {})
+        assert no_qty.status_code == 400
+        too_many = await post("/api/v1/cart/items", {"dish_id": "D0001", "quantity": 99})
+        assert too_many.status_code == 409
+        assert too_many.json()["error"]["code"] == "quantity_out_of_range"
+
+        await post("/api/v1/cart/items", {"dish_id": "D0001"})
+        missing_address = await post("/api/v1/orders/preview", {"address_id": "adr_nope"})
+        assert missing_address.status_code == 404
+        assert missing_address.json()["error"]["code"] == "address_not_found"
+
+        bad_json = await http.post(
+            "/api/v1/cart/items",
+            content=b"{not json",
+            headers={**api.auth, "content-type": "application/json"},
+        )
+        assert bad_json.status_code == 400 and bad_json.json()["ok"] is False
+        assert (await post("/api/v1/cart/items", [1, 2])).status_code == 400
+
+
+async def test_a_diet_conflict_is_409(base_url: str, mint_token: MintToken):
+    http, api = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        menu = (await api.get("/api/v1/restaurants/R001/menu")).json()["dishes"]
+        clash = next((d for d in menu if not d["compatible"]), None)
+        if clash is None:
+            pytest.skip("R001 has no dish that conflicts with this profile")
+        r = await api.post("/api/v1/cart/items", {"dish_id": clash["id"]})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] in {"diet_conflict", "allergen_conflict"}
+
+
+async def test_rest_and_mcp_share_one_cart(base_url: str, mcp: McpFactory, mint_token: MintToken):
+    token = await mint_token(**VEG)
+    http, api = await _rest(base_url, token)
+    async with http, mcp(token) as client:
+        await api.post("/api/v1/cart/items", {"dish_id": "D0001"})
+        seen = await call(client, "view_cart")
+        assert [line["dish_id"] for line in seen["cart"]["lines"]] == ["D0001"]
+
+        await call(client, "add_to_cart", dish_id="D0001")
+        assert (await api.get("/api/v1/cart")).json()["cart"]["lines"][0]["quantity"] == 2
+
+        # Preview over MCP, place over REST, track over MCP: one order history.
+        preview = await call(client, "preview_order")
+        placed = await api.post("/api/v1/orders", {"confirmation_id": preview["confirmation_id"]})
+        assert placed.status_code == 200, placed.text
+        order_id = placed.json()["order"]["order_id"]
+        tracked = await call(client, "track_order")
+        assert tracked["order"]["order_id"] == order_id
+        listed = await call(client, "list_orders")
+        assert [o["order_id"] for o in listed["orders"]] == [order_id]
+        # Placing the same confirmation over MCP is the same order, not a second one.
+        replay = await call(client, "place_order", confirmation_id=preview["confirmation_id"])
+        assert replay["order"]["order_id"] == order_id and replay["already_placed"] is True
+
+
+async def test_users_are_isolated_over_rest(base_url: str, mint_token: MintToken):
+    http, asha = await _rest(base_url, await mint_token(**VEG))
+    async with http:
+        ravi = Rest(http, await mint_token(**VEG))
+        await asha.post("/api/v1/cart/items", {"dish_id": "D0001"})
+        preview = (await asha.post("/api/v1/orders/preview")).json()
+        order = (
+            await asha.post("/api/v1/orders", {"confirmation_id": preview["confirmation_id"]})
+        ).json()["order"]
+        assert (await ravi.get("/api/v1/cart")).json()["cart"]["lines"] == []
+        assert (await ravi.get(f"/api/v1/orders/{order['order_id']}")).status_code == 404
+        assert (await ravi.post(f"/api/v1/orders/{order['order_id']}/cancel")).status_code == 404
+        assert (await ravi.get("/api/v1/orders")).json()["orders"] == []

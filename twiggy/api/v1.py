@@ -1,0 +1,255 @@
+"""/api/v1: the REST commerce API over the same tool registry `/mcp` serves.
+
+Each commerce route runs one registry tool through `run_tool`, so REST and MCP share the
+validation, the policy, the transaction and the audit row, and one user's cart and orders
+are the same whichever door they came through. The body is always the tool envelope; only
+the HTTP status is added (`status_for`). Profile edits and addresses, which are not tools,
+run the core service directly and answer in the same envelope.
+"""
+
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from twiggy.api.deps import (
+    ClockDep,
+    UserDep,
+    read_json,
+    request_sessionmaker,
+)
+from twiggy.core.accounts import add_web_address, update_web_profile
+from twiggy.core.errors import DomainError
+from twiggy.core.types import AddressView, Ctx, Message, Profile
+from twiggy.core.users import list_addresses
+from twiggy.mcp.envelope import Envelope, dump, fail, fail_internal, ok
+from twiggy.mcp.tools import TOOLS_BY_NAME, run_tool
+
+router = APIRouter(prefix="/api/v1")
+
+Clock = Callable[[], datetime]
+ToolRoute = Callable[[Request, str, Clock, Any], Awaitable[JSONResponse]]
+
+_STATUS: dict[str, int] = {
+    "invalid_input": 400,
+    "not_found": 404,
+    "address_not_found": 404,
+    "rate_limited": 429,
+    "internal_error": 500,
+}
+
+
+def status_for(envelope: dict[str, Any]) -> int:
+    """The HTTP status for an envelope: 200 when ok, else by error code; other codes are
+    business-rule refusals (diet conflict, stale quote, ...) and map to 409."""
+    if envelope.get("ok") is True:
+        return 200
+    error = envelope.get("error")
+    if not isinstance(error, dict):
+        return 500
+    return _STATUS.get(str(error.get("code")), 409)
+
+
+def rest_tool(name: str) -> ToolRoute:
+    """A route body that runs the registry tool `name` and answers with its envelope.
+
+    Raises at import time for a name that is not in the registry.
+    """
+    if name not in TOOLS_BY_NAME:
+        raise KeyError(f"no tool named {name!r}")
+
+    async def call(request: Request, user_id: str, clock: Clock, raw: Any) -> JSONResponse:
+        envelope = await run_tool(request_sessionmaker(request), user_id, name, raw, clock)
+        return JSONResponse(envelope, status_code=status_for(envelope))
+
+    return call
+
+
+async def _body(request: Request) -> Any:
+    return await read_json(request, envelope=True)
+
+
+def _query(request: Request) -> dict[str, Any]:
+    return dict(request.query_params)
+
+
+# --- catalogue ----------------------------------------------------------------------------------
+
+_search = rest_tool("search_restaurants")
+_menu = rest_tool("get_menu")
+
+
+@router.get("/restaurants")
+async def search_restaurants(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _search(request, user_id, clock, _query(request))
+
+
+@router.get("/restaurants/{restaurant_id}/menu")
+async def get_menu(
+    restaurant_id: str, request: Request, user_id: UserDep, clock: ClockDep
+) -> JSONResponse:
+    return await _menu(request, user_id, clock, {**_query(request), "restaurant_id": restaurant_id})
+
+
+# --- cart ---------------------------------------------------------------------------------------
+
+_view_cart = rest_tool("view_cart")
+_clear_cart = rest_tool("clear_cart")
+_add_to_cart = rest_tool("add_to_cart")
+_update_cart_item = rest_tool("update_cart_item")
+
+
+@router.get("/cart")
+async def view_cart(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _view_cart(request, user_id, clock, {})
+
+
+@router.delete("/cart")
+async def clear_cart(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _clear_cart(request, user_id, clock, {})
+
+
+@router.post("/cart/items")
+async def add_to_cart(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _add_to_cart(request, user_id, clock, await _body(request))
+
+
+@router.patch("/cart/items/{line_id}")
+async def update_cart_item(
+    line_id: str, request: Request, user_id: UserDep, clock: ClockDep
+) -> JSONResponse:
+    body = await _body(request)
+    raw: dict[str, Any] = {"line_id": line_id}  # the path picks the line, never the body
+    if isinstance(body, dict) and "quantity" in body:
+        raw["quantity"] = body["quantity"]
+    return await _update_cart_item(request, user_id, clock, raw)
+
+
+# --- orders -------------------------------------------------------------------------------------
+
+_preview = rest_tool("preview_order")
+_place = rest_tool("place_order")
+_list_orders = rest_tool("list_orders")
+_track = rest_tool("track_order")
+_cancel = rest_tool("cancel_order")
+
+
+@router.post("/orders/preview")
+async def preview_order(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _preview(request, user_id, clock, await _body(request))
+
+
+@router.post("/orders")
+async def place_order(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _place(request, user_id, clock, await _body(request))
+
+
+@router.get("/orders")
+async def list_orders(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _list_orders(request, user_id, clock, _query(request))
+
+
+@router.get("/orders/{order_id}")
+async def track_order(
+    order_id: str, request: Request, user_id: UserDep, clock: ClockDep
+) -> JSONResponse:
+    return await _track(request, user_id, clock, {"order_id": order_id})
+
+
+@router.post("/orders/{order_id}/cancel")
+async def cancel_order(
+    order_id: str, request: Request, user_id: UserDep, clock: ClockDep
+) -> JSONResponse:
+    return await _cancel(request, user_id, clock, {"order_id": order_id})
+
+
+# --- profile and addresses ----------------------------------------------------------------------
+
+_get_profile = rest_tool("get_profile")
+
+
+class ProfileOutput(Envelope):
+    profile: Profile | None = None
+
+
+class AddressOutput(Envelope):
+    address: AddressView | None = None
+
+
+class AddressesOutput(Envelope):
+    addresses: list[AddressView] | None = None
+
+
+class _ProfileResult(BaseModel):
+    profile: Profile
+    messages: list[Message]
+
+
+class _AddressResult(BaseModel):
+    address: AddressView
+    messages: list[Message]
+
+
+class _AddressesResult(BaseModel):
+    addresses: list[AddressView]
+    messages: list[Message]
+
+
+async def _run_service(
+    request: Request,
+    user_id: str,
+    clock: Clock,
+    output: type[Envelope],
+    work: Callable[[Ctx], Awaitable[BaseModel]],
+) -> JSONResponse:
+    """Run a core service in one transaction and answer with an envelope, like a tool."""
+    async with request_sessionmaker(request)() as session:
+        try:
+            result = await work(Ctx(session=session, user_id=user_id, now=clock))
+            await session.commit()
+            envelope = dump(ok(output, result))
+        except DomainError as e:
+            await session.rollback()
+            envelope = dump(fail(output, e))
+        except Exception as e:
+            await session.rollback()
+            envelope = dump(fail_internal(output, e))
+    return JSONResponse(envelope, status_code=status_for(envelope))
+
+
+@router.get("/profile")
+async def get_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    return await _get_profile(request, user_id, clock, {})
+
+
+@router.patch("/profile")
+async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    body = await _body(request)
+
+    async def work(ctx: Ctx) -> BaseModel:
+        profile, messages = await update_web_profile(ctx, body)
+        return _ProfileResult(profile=profile, messages=messages)
+
+    return await _run_service(request, user_id, clock, ProfileOutput, work)
+
+
+@router.get("/addresses")
+async def get_addresses(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    async def work(ctx: Ctx) -> BaseModel:
+        return _AddressesResult(addresses=await list_addresses(ctx), messages=[])
+
+    return await _run_service(request, user_id, clock, AddressesOutput, work)
+
+
+@router.post("/addresses")
+async def add_address(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
+    body = await _body(request)
+
+    async def work(ctx: Ctx) -> BaseModel:
+        address, messages = await add_web_address(ctx, body)
+        return _AddressResult(address=address, messages=messages)
+
+    return await _run_service(request, user_id, clock, AddressOutput, work)
