@@ -146,6 +146,8 @@ class QueryDiet:
     veg_only: bool = False
     jain_only: bool = False
     exclude: tuple[Allergen, ...] = ()
+    # Negated phrases that are not allergens ("no chicken"): not applied, only reported.
+    not_applied: tuple[str, ...] = ()
 
     def describe(self) -> str:
         parts: list[str] = []
@@ -159,7 +161,9 @@ class QueryDiet:
 
 
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
-_NEGATIONS = frozenset({"no", "without"})
+_NEGATIONS = frozenset({"no", "without", "not"})
+_LIST_JOINERS = frozenset({"and", "or"})  # commas, "&" and "/" are already word breaks
+_FREE_WORDS = frozenset({"free", "less"})
 
 
 def _allergen_at(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
@@ -175,23 +179,47 @@ def _allergen_at(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None
     return None
 
 
+def _allergen_list(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
+    """A list of allergens starting at tokens[i] ("nuts, dairy and soy"), and its end."""
+    first = _allergen_at(tokens, i)
+    if first is None:
+        return None
+    tags, j = list(first[0]), i + first[1]
+    while j < len(tokens):
+        k = j + 1 if tokens[j] in _LIST_JOINERS else j
+        more = _allergen_at(tokens, k)
+        if more is None:
+            break
+        tags.extend(more[0])
+        j = k + more[1]
+    return tags, j
+
+
 def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
     """Read diet words out of a query; return them and the query's remaining tokens.
 
-    "veg"/"vegetarian" (optionally "only") set veg-only, "jain" keeps Jain-friendly
-    dishes, "vegan" is veg-only without dairy or egg, and an allergen after "no",
-    "without" or "allergic to", before "free", or as "<allergen>less" is excluded.
+    - "veg"/"vegetarian" (optionally "only") set veg-only; "jain" keeps Jain-friendly
+      dishes; "vegan" is veg-only without dairy or egg. "non veg", "nonveg" and
+      "non vegetarian" set nothing.
+    - A list of allergens after "no", "without", "not" or "allergic to", or before
+      "free"/"less", is excluded, as is "<allergen>less" ("eggless").
+    - A negation followed by something that is not an allergen ("no chicken") cannot be
+      applied: both words are dropped and the phrase is reported.
     Unknown allergens ("sugar free") are left in the tokens.
     """
     tokens = _split(query or "")
     veg = jain = False
     exclude: set[Allergen] = set()
+    not_applied: list[str] = []
     rest: list[str] = []
     i = 0
     while i < len(tokens):
         t = tokens[i]
         after = tokens[i + 1] if i + 1 < len(tokens) else None
-        if t == "non" and after == "veg":  # "non veg" is not a narrowing request
+        if t == "nonveg":
+            i += 1
+            continue
+        if t == "non" and after in _VEG_WORDS:
             i += 2
             continue
         if t in _VEG_WORDS:
@@ -207,14 +235,23 @@ def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
             i += 1
             continue
         lead = 1 if t in _NEGATIONS else 2 if (t, after) == ("allergic", "to") else 0
-        if lead and (found := _allergen_at(tokens, i + lead)):
-            exclude.update(found[0])
-            i += lead + found[1]
+        if lead:
+            if found := _allergen_list(tokens, i + lead):
+                exclude.update(found[0])
+                i = found[1]
+                continue
+            # Not an allergen: the negated word cannot be matched or filtered out.
+            j = i + lead
+            while j < len(tokens) and tokens[j] in FILLER_WORDS:
+                j += 1
+            if j < len(tokens):
+                not_applied.append(" ".join(tokens[i : j + 1]))
+            i = j + 1
             continue
-        found = _allergen_at(tokens, i)
-        if found and i + found[1] < len(tokens) and tokens[i + found[1]] == "free":
+        found = _allergen_list(tokens, i)
+        if found and found[1] < len(tokens) and tokens[found[1]] in _FREE_WORDS:
             exclude.update(found[0])
-            i += found[1] + 1
+            i = found[1] + 1
             continue
         if len(t) > 4 and t.endswith("less") and (less := _allergen_at([t[:-4]], 0)):
             exclude.update(less[0])
@@ -222,7 +259,7 @@ def parse_query_diet(query: str | None) -> tuple[QueryDiet, list[str]]:
             continue
         rest.append(t)
         i += 1
-    return QueryDiet(veg, jain, tuple(sorted(exclude))), rest
+    return QueryDiet(veg, jain, tuple(sorted(exclude)), tuple(not_applied)), rest
 
 
 # --- validation ---------------------------------------------------------------------------
@@ -510,6 +547,14 @@ async def search_restaurants(
         dishes.setdefault(dish.restaurant_id, []).append(dish)
 
     messages = _untracked_message(profile)
+    for phrase in query_diet.not_applied:
+        messages.append(
+            Message(
+                code="filter_not_applied",
+                severity="requires_buyer_review",
+                content=f"Couldn't apply '{phrase}' as a filter; results may include it.",
+            )
+        )
     if query_diet.describe():
         messages.append(
             Message(
@@ -532,7 +577,7 @@ async def search_restaurants(
                 code="ignored_words",
                 severity="requires_buyer_review",
                 content=f"Nothing on the menu matches '{' '.join(words)}'. "
-                "These are other restaurants nearby, not the one asked for.",
+                "These are other options nearby, not a match for what was asked.",
             )
         )
     elif unknown:

@@ -340,7 +340,7 @@ async def test_unknown_restaurant_name_is_flagged_not_substituted(veg: Ctx):
     assert out.restaurants and out.scope == "city"  # nearby options, still listed
     ignored = next(m for m in out.messages if m.code == "ignored_words")
     assert ignored.severity == "requires_buyer_review"
-    assert "pizza palace" in ignored.content and "not the one asked for" in ignored.content
+    assert "pizza palace" in ignored.content and "not a match for what was asked" in ignored.content
     assert out.did_you_mean and len(out.did_you_mean) <= 3
 
 
@@ -348,7 +348,7 @@ async def test_partly_ignored_query_stays_informational(make_user: MakeUser):
     pune = await make_user(diet="veg", city="Pune")
     out = await search_restaurants(pune, query="order 10 paneer biryanis for the office")
     ignored = next(m for m in out.messages if m.code == "ignored_words")
-    assert ignored.severity == "info" and "not the one asked for" not in ignored.content
+    assert ignored.severity == "info" and "not a match for what was asked" not in ignored.content
 
 
 async def test_filters_that_remove_everything_are_explained(veg: Ctx):
@@ -478,6 +478,81 @@ async def test_query_exclusions_apply_to_similar_in_city(make_user: MakeUser):
     assert plain.similar_in_city  # Pune has paneer dishes; all of them contain dairy
 
 
+async def test_egg_less_written_apart_excludes_egg(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query="egg-less biryani", limit=20)
+    assert out.restaurants
+    assert all("egg" not in d.allergens and d.veg_type != "egg" for d in _all_dishes(out))
+    assert "egg" in _applied(out)
+    blr = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(blr, query="egg less", limit=20)
+    assert out.restaurants and all("egg" not in d.allergens for d in _all_dishes(out))
+    out = await search_restaurants(blr, query="nut-less", limit=20)
+    assert out.restaurants
+    assert all(not {"peanut", "tree_nut"} & set(d.allergens) for d in _all_dishes(out))
+
+
+_ALLERGEN_LISTS = [
+    ("allergic to nuts and dairy", {"peanut", "tree_nut", "dairy"}),
+    ("allergic to peanuts and milk", {"peanut", "dairy"}),
+    ("no egg or dairy", {"egg", "dairy"}),
+    ("dairy and gluten free", {"dairy", "gluten"}),
+    ("nut and egg free", {"peanut", "tree_nut", "egg"}),
+    ("allergic to egg and soy", {"egg", "soy"}),
+    ("allergic to nuts, dairy and soy", {"peanut", "tree_nut", "dairy", "soy"}),
+    ("egg, dairy & gluten free", {"egg", "dairy", "gluten"}),
+    ("without egg/dairy", {"egg", "dairy"}),
+]
+
+
+@pytest.mark.parametrize(("query", "named"), _ALLERGEN_LISTS)
+async def test_every_allergen_in_a_list_is_excluded(
+    make_user: MakeUser, query: str, named: set[str]
+):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query=query, limit=20)
+    assert all(not named & set(d.allergens) for d in _all_dishes(out))
+    applied = _applied(out)
+    for tag in named:
+        assert tag.replace("_", " ") in applied
+    assert "ignored_words" not in _codes(out)  # nothing left over, nothing misreported
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["non vegetarian biryani", "non-vegetarian biryani", "non veg biryani", "nonveg biryani"],
+)
+async def test_non_veg_words_set_no_diet_filter(make_user: MakeUser, query: str):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query=query, limit=20)
+    assert "query_filters_applied" not in _codes(out) and "ignored_words" not in _codes(out)
+    assert any(d.veg_type == "nonveg" for d in _all_dishes(out))
+    assert all(r.cuisine == "Biryani" for r in out.restaurants)
+
+
+async def test_negated_food_is_flagged_not_matched(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    baseline = await search_restaurants(ctx, limit=20)
+    out = await search_restaurants(ctx, query="no chicken", limit=20)
+    msg = next(m for m in out.messages if m.code == "filter_not_applied")
+    assert msg.severity == "requires_buyer_review" and "no chicken" in msg.content
+    assert _ids(out) == _ids(baseline)  # "no" never prefix-matches "North Indian"
+    out = await search_restaurants(ctx, query="without onion", limit=20)
+    assert any(
+        m.code == "filter_not_applied" and "without onion" in m.content for m in out.messages
+    )
+    assert "ignored_words" not in _codes(out)
+    out = await search_restaurants(ctx, query="no", limit=20)
+    assert _ids(out) == _ids(baseline)
+
+
+async def test_negated_food_keeps_the_rest_of_the_query(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query="biryani without onion", limit=20)
+    assert out.restaurants and all(r.cuisine == "Biryani" for r in out.restaurants)
+    assert "filter_not_applied" in _codes(out)
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -584,3 +659,12 @@ async def test_messages(make_user: MakeUser):
     menu = await get_menu(sesame, restaurant_id="R001")
     msg = next(m for m in menu.messages if m.code == "allergen_untracked")
     assert msg.severity == "requires_buyer_review" and "sesame" in msg.content
+
+
+async def test_unknown_allergy_in_the_query_is_flagged(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", city="Bengaluru")
+    out = await search_restaurants(ctx, query="allergic to sesame")
+    assert any(
+        m.code == "filter_not_applied" and "allergic to sesame" in m.content for m in out.messages
+    )
+    assert out.restaurants and "query_filters_applied" not in _codes(out)
