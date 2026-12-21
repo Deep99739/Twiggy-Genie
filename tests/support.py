@@ -83,7 +83,9 @@ async def find_dish(
     return dishes[0]
 
 
-async def _write_restaurant(db: AsyncSession, restaurant_id: str, values: dict[str, Any]) -> None:
+async def _write_restaurant(
+    db: AsyncSession, restaurant_id: str, values: dict[str, Any], *, refresh: bool = True
+) -> None:
     """Commit new column values from a separate session, then refresh `db`'s copy.
 
     Using a separate session means only these values are committed; whatever the
@@ -95,7 +97,7 @@ async def _write_restaurant(db: AsyncSession, restaurant_id: str, values: dict[s
         )
         await writer.commit()
     loaded = db.identity_map.get(identity_key(Restaurant, restaurant_id))
-    if loaded is not None:
+    if refresh and loaded is not None:
         await db.refresh(loaded)
 
 
@@ -109,7 +111,11 @@ async def catalog_patch(db: AsyncSession, restaurant_id: str, **fields: Any) -> 
     columns = [getattr(Restaurant, name) for name in fields]
     original = (await db.execute(select(*columns).where(Restaurant.id == restaurant_id))).one()
     await _write_restaurant(db, restaurant_id, fields)
+    restore = dict(zip(fields, original, strict=True))
     try:
         yield
-    finally:
-        await _write_restaurant(db, restaurant_id, dict(zip(fields, original, strict=True)))
+    except BaseException:
+        # `db` may be in a failed transaction; refreshing it would mask the real error.
+        await _write_restaurant(db, restaurant_id, restore, refresh=False)
+        raise
+    await _write_restaurant(db, restaurant_id, restore)

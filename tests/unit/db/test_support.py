@@ -1,10 +1,11 @@
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.support import Clock, catalog_patch, find_dish
 from twiggy.core.types import Ctx
-from twiggy.db.models import Profile, Restaurant, User
+from twiggy.db.models import Dish, Profile, Restaurant, User
 
 
 async def test_find_dish_applies_every_filter(db: AsyncSession):
@@ -87,3 +88,28 @@ async def test_catalog_patch_refreshes_a_loaded_restaurant(db: AsyncSession):
     async with catalog_patch(db, "R001", is_open=False):
         assert r1.is_open is False
     assert r1.is_open is True
+
+
+async def test_catalog_patch_lets_a_database_error_propagate_and_still_restores(
+    db: AsyncSession, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    r1 = await db.get(Restaurant, "R001")  # loaded, so the helper would try to refresh it
+    assert r1 is not None
+    with pytest.raises(IntegrityError):
+        async with catalog_patch(db, "R001", is_open=False):
+            db.add(
+                Dish(
+                    id="D_BAD",
+                    restaurant_id="R_MISSING",
+                    name="Orphan",
+                    veg_type="veg",
+                    jain_friendly=False,
+                    spice_level=1,
+                    allergens=[],
+                    price=100,
+                    prep_minutes=5,
+                    rating=4.0,
+                )
+            )
+            await db.flush()
+    assert await _is_open(sessionmaker, "R001") is True
