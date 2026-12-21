@@ -119,12 +119,14 @@ async def test_internal_token_fails_closed_without_secret(
 ):
     from twiggy.config import get_settings
 
-    twi = mint_internal_token("usr_" + "a" * 24, clock.now())
+    u = await create_eval_user(db, {}, clock.now())
+    twi = mint_internal_token(u.user_id, clock.now())
+    assert await verify_bearer(db, twi, clock.now()) == u.user_id
     monkeypatch.setenv("INTERNAL_TOKEN_SECRET", "")
     get_settings.cache_clear()
     assert await verify_bearer(db, twi, clock.now()) is None
     with pytest.raises(RuntimeError):
-        mint_internal_token("usr_" + "a" * 24, clock.now())
+        mint_internal_token(u.user_id, clock.now())
 
 
 async def test_internal_token_signed_with_other_secret_rejected(
@@ -132,10 +134,24 @@ async def test_internal_token_signed_with_other_secret_rejected(
 ):
     from twiggy.config import get_settings
 
-    twi = mint_internal_token("usr_" + "a" * 24, clock.now())
+    u = await create_eval_user(db, {}, clock.now())
+    twi = mint_internal_token(u.user_id, clock.now())
+    assert await verify_bearer(db, twi, clock.now()) == u.user_id
     monkeypatch.setenv("INTERNAL_TOKEN_SECRET", "a-different-secret")
     get_settings.cache_clear()
     assert await verify_bearer(db, twi, clock.now()) is None
+
+
+async def test_internal_token_for_an_unknown_user_is_rejected(
+    db: AsyncSession, clock: Clock, internal_secret: str
+):
+    """A correctly signed token still needs a real user behind it."""
+    ghost = mint_internal_token("usr_" + "a" * 24, clock.now())
+    assert await verify_bearer(db, ghost, clock.now()) is None
+    u = await create_eval_user(db, {}, clock.now())
+    assert await verify_bearer(db, mint_internal_token(u.user_id, clock.now()), clock.now()) == (
+        u.user_id
+    )
 
 
 async def test_rate_limit(db: AsyncSession, clock: Clock):
@@ -156,7 +172,7 @@ async def test_internal_token_signature_is_domain_separated(
     db: AsyncSession, clock: Clock, internal_secret: str
 ):
     """An HMAC of the bare message under the same secret (e.g. from another use) is refused."""
-    user_id = "usr_" + "a" * 24
+    user_id = (await create_eval_user(db, {}, clock.now())).user_id
     expiry = int(clock.now().timestamp()) + 300
     bare = hmac.new(internal_secret.encode(), f"{user_id}.{expiry}".encode(), hashlib.sha256)
     forged = f"twi_{user_id}.{expiry}.{bare.hexdigest()}"

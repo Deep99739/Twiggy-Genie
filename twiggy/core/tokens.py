@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.config import get_settings
 from twiggy.core.constants import EVAL_TOKEN_TTL_DAYS
-from twiggy.db.models import ApiToken
+from twiggy.db.models import ApiToken, User
 
 API_TOKEN_PREFIX = "twg_"
 INTERNAL_TOKEN_PREFIX = "twi_"
@@ -120,5 +120,11 @@ async def verify_bearer(session: AsyncSession, token: str, now: datetime) -> str
     if _API_TOKEN_RE.fullmatch(token):
         return await _verify_api_token(session, token, now)
     if token.startswith(INTERNAL_TOKEN_PREFIX):
-        return _verify_internal_token(token, now)
+        user_id = _verify_internal_token(token, now)
+        if user_id is None:
+            return None
+        # A valid signature for a user that does not exist (deleted, or never was) is
+        # refused here rather than failing later on a foreign key.
+        exists = await session.scalar(select(User.id).where(User.id == user_id))
+        return user_id if exists is not None else None
     return None
