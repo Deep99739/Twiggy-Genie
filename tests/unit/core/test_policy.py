@@ -69,6 +69,75 @@ def test_allergen_aliases(value: str, tag: str):
     assert normalize_allergens([value]) == ([tag], [])
 
 
+# Spellings people type that once fell through to "untracked" (and so were never checked).
+@pytest.mark.parametrize(
+    "value,tags",
+    [
+        ("nut", ["peanut", "tree_nut"]),
+        ("Nuts", ["peanut", "tree_nut"]),
+        ("tree-nut", ["tree_nut"]),
+        ("Tree_Nuts", ["tree_nut"]),
+        ("tree  nuts", ["tree_nut"]),
+        ("treenuts", ["tree_nut"]),
+        ("tree_nut", ["tree_nut"]),
+        ("cashews", ["tree_nut"]),
+        ("almonds", ["tree_nut"]),
+        ("walnut", ["tree_nut"]),
+        ("Walnuts", ["tree_nut"]),
+        ("pistachio", ["tree_nut"]),
+        ("pistachios", ["tree_nut"]),
+        ("hazelnuts", ["tree_nut"]),
+        ("groundnuts", ["peanut"]),
+        ("peanuts", ["peanut"]),
+        ("crabs", ["shellfish"]),
+        ("prawns", ["shellfish"]),
+        ("shrimps", ["shellfish"]),
+        ("lobster", ["shellfish"]),
+        ("lobsters", ["shellfish"]),
+        ("shell fish", ["shellfish"]),
+        ("shell-fish", ["shellfish"]),
+        ("soybean", ["soy"]),
+        ("soybeans", ["soy"]),
+        ("soy bean", ["soy"]),
+        ("soy-beans", ["soy"]),
+        ("tofu", ["soy"]),
+        ("dairy products", ["dairy"]),
+        ("dairy-product", ["dairy"]),
+        ("cheese", ["dairy"]),
+        ("cheeses", ["dairy"]),
+        ("butter", ["dairy"]),
+        ("ghee", ["dairy"]),
+        ("cream", ["dairy"]),
+        ("curd", ["dairy"]),
+        ("yogurt", ["dairy"]),
+        ("Yoghurt", ["dairy"]),
+        ("maida", ["gluten"]),
+        ("atta", ["gluten"]),
+        ("EGGS", ["egg"]),
+    ],
+)
+def test_common_spellings_are_tracked(value: str, tags: list[str]):
+    assert normalize_allergens([value]) == (tags, [])
+
+
+@pytest.mark.parametrize("value", ["sesame", "mustard", "celery", "peas", "kiwis", "s", "es"])
+def test_singular_folding_does_not_invent_tags(value: str):
+    tracked, untracked = normalize_allergens([value])
+    assert tracked == [] and untracked == [value]
+
+
+@pytest.mark.parametrize("profile", [["nut"], ["tree-nut"], ["cashews"], ["Tree_Nuts"]])
+def test_check_dish_blocks_folded_spellings(profile: list[str]):
+    ok, reasons = check_dish(
+        veg_type="veg",
+        jain_friendly=True,
+        allergens=["tree_nut"],
+        diet="veg",
+        profile_allergens=profile,
+    )
+    assert not ok and [r.code for r in reasons] == ["allergen_conflict"]
+
+
 def test_allergens_sorted_unique_and_untracked_deduplicated():
     tracked, untracked = normalize_allergens(
         ["soy", "Mustard", "", "  ", "dairy", "milk", "mustard ", "Celery", "SOY"]

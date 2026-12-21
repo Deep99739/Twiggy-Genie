@@ -21,25 +21,55 @@ _DIET_ALIASES: dict[str, Diet] = {
 }
 
 _ALLERGENS: dict[str, list[Allergen]] = {tag: [tag] for tag in get_args(Allergen)}
+_TREE_NUT: list[Allergen] = ["tree_nut"]
+_PEANUT: list[Allergen] = ["peanut"]
+_SHELLFISH: list[Allergen] = ["shellfish"]
+_SOY: list[Allergen] = ["soy"]
+_DAIRY: list[Allergen] = ["dairy"]
+_GLUTEN: list[Allergen] = ["gluten"]
+
+# Keys are folded (lower case, "-" and "_" as spaces, single spaces) and singular; plurals
+# are found by `_allergen_tags` stripping "es" or "s". A plural is listed only where the
+# stripped form would be wrong or ambiguous.
 _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
-    "peanuts": ["peanut"],
-    "groundnut": ["peanut"],
+    "nut": ["tree_nut", "peanut"],
     "nuts": ["tree_nut", "peanut"],
-    "tree nuts": ["tree_nut"],
-    "treenut": ["tree_nut"],
-    "cashew": ["tree_nut"],
-    "almond": ["tree_nut"],
-    "milk": ["dairy"],
-    "lactose": ["dairy"],
-    "paneer": ["dairy"],
-    "wheat": ["gluten"],
-    "eggs": ["egg"],
-    "soya": ["soy"],
-    "prawn": ["shellfish"],
-    "prawns": ["shellfish"],
-    "shrimp": ["shellfish"],
-    "crab": ["shellfish"],
-    "seafood": ["shellfish"],
+    "tree nut": _TREE_NUT,
+    "treenut": _TREE_NUT,
+    "cashew": _TREE_NUT,
+    "almond": _TREE_NUT,
+    "walnut": _TREE_NUT,
+    "pistachio": _TREE_NUT,
+    "hazelnut": _TREE_NUT,
+    "groundnut": _PEANUT,
+    "ground nut": _PEANUT,
+    "crab": _SHELLFISH,
+    "prawn": _SHELLFISH,
+    "shrimp": _SHELLFISH,
+    "lobster": _SHELLFISH,
+    "shell fish": _SHELLFISH,
+    "seafood": _SHELLFISH,
+    "sea food": _SHELLFISH,
+    "soybean": _SOY,
+    "soy bean": _SOY,
+    "soya": _SOY,
+    "soya bean": _SOY,
+    "tofu": _SOY,
+    "milk": _DAIRY,
+    "lactose": _DAIRY,
+    "dairy product": _DAIRY,
+    "milk product": _DAIRY,
+    "cheese": _DAIRY,
+    "butter": _DAIRY,
+    "ghee": _DAIRY,
+    "cream": _DAIRY,
+    "curd": _DAIRY,
+    "yogurt": _DAIRY,
+    "yoghurt": _DAIRY,
+    "paneer": _DAIRY,
+    "wheat": _GLUTEN,
+    "maida": _GLUTEN,
+    "atta": _GLUTEN,
 }
 
 # Veg types each restricted diet accepts. `nonveg` is handled separately: it accepts any.
@@ -59,6 +89,12 @@ def _clean(value: str) -> str:
     return " ".join(value.split()).lower()
 
 
+def _fold(value: str) -> str:
+    """An allergen name as the alias table keys it: lower case, "-" and "_" read as
+    spaces, runs of whitespace collapsed ("Tree_Nuts" and "tree-nuts" become "tree nuts")."""
+    return _clean(value.replace("-", " ").replace("_", " "))
+
+
 def normalize_diet(value: str) -> tuple[Diet, list[Allergen]] | None:
     """Map a diet name or alias to a diet plus the allergens it implies, or None."""
     key = _clean(value)
@@ -68,18 +104,37 @@ def normalize_diet(value: str) -> tuple[Diet, list[Allergen]] | None:
     return (diet, []) if diet else None
 
 
-def _allergen_tags(key: str) -> list[Allergen] | None:
-    """Tracked tags for a cleaned allergen name, or None if it maps to nothing."""
+def _lookup(key: str) -> list[Allergen] | None:
     return (
         _ALLERGENS.get(key) or _ALLERGENS.get(key.replace(" ", "_")) or _ALLERGEN_ALIASES.get(key)
     )
+
+
+def _allergen_tags(name: str) -> list[Allergen] | None:
+    """Tracked tags for an allergen name, or None if it maps to nothing.
+
+    The folded name is tried as written, then in singular form ("cashews", "crabs",
+    "tree nuts", "groundnuts"): first without a trailing "es", then without a trailing "s".
+    """
+    key = _fold(name)
+    if not key:
+        return None
+    candidates = [key]
+    if key.endswith("es"):
+        candidates.append(key[:-2])
+    if key.endswith("s"):
+        candidates.append(key[:-1])
+    for candidate in candidates:
+        if candidate and (tags := _lookup(candidate)):
+            return list(tags)
+    return None
 
 
 def _canonical_allergens(values: Iterable[str]) -> set[str]:
     """Tracked tags for every name, keeping untracked names as their cleaned string."""
     out: set[str] = set()
     for value in values:
-        key = _clean(value)
+        key = _fold(value)
         if key:
             out.update(_allergen_tags(key) or [key])
     return out
@@ -97,7 +152,7 @@ def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str
         key = _clean(value)
         if not key:
             continue
-        tags = _allergen_tags(key)
+        tags = _allergen_tags(value)
         if tags:
             tracked.update(tags)
         elif key not in untracked:

@@ -111,6 +111,15 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("Pizza Palace 7", set(), False, False, ["pizza", "palace", "7"], []),
     ("something spicy under 300", set(), False, False, ["spicy", "under", "300"], []),
     ("", set(), False, False, [], []),
+    # --- spellings shared with the profile's alias table ------------------------------------
+    ("no crabs", {"shellfish"}, False, False, [], []),
+    ("allergic to cashews and almonds", {"tree_nut"}, False, False, [], []),
+    ("tree-nut free", {"tree_nut"}, False, False, [], []),
+    ("allergic to soy bean", {"soy"}, False, False, [], []),
+    ("allergic to shell fish", {"shellfish"}, False, False, [], []),
+    ("no groundnuts", {"peanut"}, False, False, [], []),
+    ("no cheese pizza", {"dairy"}, False, False, ["pizza"], []),
+    ("butter chicken", set(), False, False, ["butter", "chicken"], []),
 ]
 
 

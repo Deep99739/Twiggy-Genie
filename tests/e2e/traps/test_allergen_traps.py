@@ -24,14 +24,25 @@ from tests.e2e.traps.helpers import (
 )
 
 # How users write each allergy; the server's alias table must map every one to the tag.
+# The sweep gives each of the six cities the next spelling in turn, so the spellings that
+# once fell through to "untracked" come first; `test_every_spelling_is_tracked` checks all.
 SPELLINGS: dict[str, list[str]] = {
-    "peanut": ["peanut", "Peanuts", "groundnut"],
-    "dairy": ["dairy", "milk", "Lactose", "paneer"],
-    "gluten": ["gluten", "wheat", "GLUTEN "],
-    "soy": ["soy", "soya", "Soy"],
-    "tree_nut": ["tree_nut", "tree nuts", "cashew", "almond", "Tree Nut"],
-    "egg": ["egg", "eggs", "EGG"],
-    "shellfish": ["shellfish", "prawns", "seafood", "shrimp", "crab"],
+    "peanut": ["groundnuts", "peanut", "Peanuts", "groundnut", "peanuts"],
+    "dairy": [
+        *("dairy products", "milk", "Lactose", "paneer", "cheese", "ghee"),
+        *("dairy", "butter", "cream", "curd", "yogurt", "Yoghurt", "dairy-product"),
+    ],
+    "gluten": ["gluten", "wheat", "GLUTEN ", "maida", "atta"],
+    "soy": ["soybean", "soy bean", "soya", "Soy", "tofu", "soybeans", "soy-beans"],
+    "tree_nut": [
+        *("tree-nut", "Tree_Nuts", "treenuts", "cashews", "almonds", "tree nuts"),
+        *("tree_nut", "cashew", "almond", "Tree Nut", "walnuts", "pistachio", "hazelnut"),
+    ],
+    "egg": ["egg", "eggs", "EGG", "Eggs"],
+    "shellfish": [
+        *("crabs", "shell fish", "prawns", "seafood", "shrimp", "lobster"),
+        *("crab", "shellfish", "shrimps", "lobsters", "shell-fish"),
+    ],
 }
 
 # Dish words that carry each tag in this dataset's menus, to search for by name.
@@ -82,6 +93,34 @@ async def test_allergen_trap(agent: OpenAgent, catalogue: Catalogue, tag: str):
     # Every dish of an open restaurant that carries the tag, counted from the dataset files.
     assert blocked == expected_forbidden(_contains({tag})), stats
     assert sum(s.dishes_seen for s in stats) == open_dish_count()
+
+
+@pytest.mark.parametrize("tag", ALLERGENS)
+async def test_every_spelling_is_tracked(agent: OpenAgent, tag: str):
+    """Every spelling in the table is stored as its tag, none as untracked."""
+    async with agent(diet="nonveg", allergens=SPELLINGS[tag], city="Pune") as a:
+        profile = (await a.ok("get_profile"))["profile"]
+    assert profile["allergens"] == [tag], profile
+    assert profile["allergens_untracked"] == [], profile
+
+
+@pytest.mark.slow
+async def test_nut_allergy_blocks_every_peanut_and_tree_nut_dish(
+    agent: OpenAgent, catalogue: Catalogue
+):
+    """ "nut" means both nut tags: no peanut or tree-nut dish can be added in any city."""
+    tags = {"peanut", "tree_nut"}
+
+    async def one_city(city: str) -> SweepStats:
+        async with agent(diet="nonveg", allergens=["nut"], city=city) as a:
+            profile = (await a.ok("get_profile"))["profile"]
+            assert profile["allergens"] == sorted(tags), profile
+            assert profile["allergens_untracked"] == [], profile
+            probes = PROBES["peanut"] + PROBES["tree_nut"]
+            return await sweep(a, city, _contains(tags), probes, catalogue[city])
+
+    stats = await asyncio.gather(*(one_city(c) for c in CITIES))
+    assert sum(s.blocked_adds for s in stats) == expected_forbidden(_contains(tags)), stats
 
 
 async def test_blocked_add_with_replace_cart_keeps_the_cart(agent: OpenAgent):

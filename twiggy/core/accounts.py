@@ -283,7 +283,7 @@ async def update_web_profile(ctx: Ctx, raw: dict[str, Any]) -> tuple[Profile, li
     if profile.allergens_untracked:
         messages.append(
             Message(
-                code="allergens_untracked",
+                code="allergen_untracked",
                 severity="info",
                 content="These allergens are not tracked in the menu data and cannot be "
                 f"checked: {', '.join(profile.allergens_untracked)}.",

@@ -177,7 +177,7 @@ async def test_update_web_profile_normalises_and_onboards(db: AsyncSession, cloc
     assert profile.diet == "veg" and profile.city == "Mumbai" and profile.budget == 500
     assert "dairy" in profile.allergens and "peanut" in profile.allergens
     assert profile.allergens_untracked == ["kiwi"]
-    assert [m.code for m in messages] == ["allergens_untracked"]
+    assert [m.code for m in messages] == ["allergen_untracked"]
     row = await db.get(ProfileRow, ctx.user_id)
     assert row is not None and row.onboarded is True
 

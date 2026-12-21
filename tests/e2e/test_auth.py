@@ -290,7 +290,7 @@ async def test_onboarding_through_the_profile(base_url: str):
         assert body["ok"] is True
         assert body["profile"]["diet"] == "veg" and body["profile"]["city"] == "Mumbai"
         assert {"dairy", "egg", "peanut"} <= set(body["profile"]["allergens"])
-        assert [m["code"] for m in body["messages"]] == ["allergens_untracked"]
+        assert [m["code"] for m in body["messages"]] == ["allergen_untracked"]
         assert (await http.get("/api/auth/me")).json()["onboarded"] is True
         bad = await http.patch("/api/v1/profile", json={"diet": "keto"})
         assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_input"
