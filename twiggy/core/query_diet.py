@@ -21,11 +21,13 @@ always ends a list unconsumed, so "no egg, veg" is veg-only and excludes egg.
 
 Some dairy aliases are dishes in their own right ("cream", "cheese", "butter"). In a
 marker run they always count for the allergen the run ends on ("cheese free", "cheese
-and butter free"), and they count whenever a word joiner ("and", "or", "&", "/") comes
-after them in the run, which makes them part of a list ("cheese and egg free", "cheese,
-butter and egg free"). Only when the dish word is linked to a different allergen by
-adjacency or commas alone ("ice cream, nut free", "cheese gluten free pizza") does it
-stay a food word, with only the marked allergen excluded. Ambiguous lists fail closed.
+and butter free"). They also count when the run reads as a list: a list joiner ("and",
+"or", "&", "/", "+", and inside a run "n" or "plus") comes after them ("cheese and egg
+free", "cheese + egg free"), or the run has three or more comma-separated items
+("cheese, butter, egg free"). Only when the dish word is linked to a different
+allergen by adjacency or a single comma ("ice cream, nut free", "cheese gluten free
+pizza") does it stay a food word, with only the marked allergen excluded. Ambiguous
+lists fail closed.
 """
 
 import re
@@ -43,10 +45,13 @@ FILLER_WORDS = frozenset(
     }
 )
 
-_TOKEN = re.compile(r"[a-z0-9]+|[,&/]")
-_JOINERS = frozenset({",", "&", "/", "and", "or"})
+_TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
+_JOINERS = frozenset({",", "&", "/", "+", "and", "or"})
+# Inside a marker run only: "cheese n egg free". Elsewhere they are words ("mac n cheese").
+_RUN_JOINERS = _JOINERS | {"n", "plus"}
 # Joiners that make a list; a comma alone may just separate a dish from a marked allergen.
-_LIST_JOINERS = _JOINERS - {","}
+_LIST_JOINERS = _RUN_JOINERS - {","}
+_COMMA_LIST_ITEMS = 3  # "cheese, butter, egg free" is a list; "cheese, egg free" may not be
 _NEGATIONS = frozenset({"no", "without", "not", "allergic"})
 _MARKERS = frozenset({"free", "less"})
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
@@ -144,8 +149,9 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
     """Allergens from tokens[i] up to a marker, joined or adjacent, or None.
 
     A dish word whose tags are not all the marked allergen's (the one right before the
-    marker) is kept as a food word instead of being excluded, unless a list joiner
-    ("and", "or", "&", "/") follows it within the run (see the module docstring).
+    marker) is kept as a food word instead of being excluded, unless the run reads as a
+    list: a list joiner follows it, or the run has three or more comma-separated items
+    (see the module docstring).
     """
     terms: list[tuple[list[Allergen], list[str], int]] = []  # tags, words, joiner index
     j = i
@@ -153,7 +159,7 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
         terms.append((found[0], tokens[j : j + found[1]], j + found[1]))
         j += found[1]
         k = j
-        while k < len(tokens) and tokens[k] in _JOINERS:
+        while k < len(tokens) and tokens[k] in _RUN_JOINERS:
             k += 1
         if not _allergen(tokens, k):
             break
@@ -161,11 +167,12 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
     if not terms:
         return None
     marked = set(terms[-1][0])
+    comma_list = len(terms) >= _COMMA_LIST_ITEMS and "," in tokens[terms[0][2] : j]
     exclude: list[Allergen] = []
     food: list[str] = []
     kept = 0
     for tags, words, after in terms:
-        listed = any(t in _LIST_JOINERS for t in tokens[after:j])
+        listed = comma_list or any(t in _LIST_JOINERS for t in tokens[after:j])
         if _is_dish_word(words) and not set(tags) <= marked and not listed:
             food += words
         else:

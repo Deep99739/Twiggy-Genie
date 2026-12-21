@@ -129,7 +129,8 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("paneer tikka, egg free", {"egg"}, False, False, ["paneer", "tikka"], []),
     ("milk, nut free", NUTS, False, False, ["milk"], []),
     ("ghee roast gluten free", {"gluten"}, False, False, ["ghee", "roast"], []),
-    ("nut, cheese, gluten free", {"gluten", *NUTS}, False, False, ["cheese"], []),
+    # Ruling (Task 0 fix round 2): three or more comma items are a list; all are excluded.
+    ("nut, cheese, gluten free", {"gluten", "dairy", *NUTS}, False, False, [], []),
     # ...but it still counts beside its own marker or negation, or with its own allergen
     ("paneer free", {"dairy"}, False, False, [], []),
     ("cheese free pizza", {"dairy"}, False, False, ["pizza"], []),
@@ -149,6 +150,22 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("cheese, butter and egg free", {"egg", "dairy"}, False, False, [], []),
     # fails closed: a list joined by "and" anywhere after the dish word excludes it
     ("ice cream, nut and egg free", {"egg", "dairy", *NUTS}, False, False, ["ice"], []),
+    ("cheese + egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese+egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese n egg free", {"egg", "dairy"}, False, False, [], []),
+    ("cheese plus egg free", {"egg", "dairy"}, False, False, [], []),
+    ("milk + nut free cake", {"dairy", *NUTS}, False, False, ["cake"], []),
+    # "n" and "plus" join only inside a marker run; elsewhere they stay search words
+    ("mac n cheese", set(), False, False, ["mac", "n", "cheese"], []),
+    ("paneer plus naan", set(), False, False, ["paneer", "plus", "naan"], []),
+    ("dal + rice", set(), False, False, ["dal", "rice"], []),
+    # Ruling (Task 0 fix round 2): three or more comma items are an allergen list
+    ("cheese, butter, egg free", {"egg", "dairy"}, False, False, [], []),
+    ("milk, cheese, nut free", {"dairy", *NUTS}, False, False, [], []),
+    # Ruling (Task 0 fix round 2): one comma or pure adjacency keeps the food-word reading,
+    # as the required rows "ice cream, nut free" and "garlic butter gluten free" need
+    ("cheese, egg free", {"egg"}, False, False, ["cheese"], []),
+    ("cheese egg free", {"egg"}, False, False, ["cheese"], []),
 ]
 
 
