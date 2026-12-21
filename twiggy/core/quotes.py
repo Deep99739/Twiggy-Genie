@@ -12,11 +12,11 @@ time: a new preview supersedes the earlier ones. Nothing here commits.
 import hashlib
 import json
 import secrets
-from datetime import UTC, timedelta
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, field_validator
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from twiggy.core.cart import (
     LoadedCart,
@@ -46,7 +46,7 @@ from twiggy.core.types import (
     RestaurantRef,
 )
 from twiggy.core.users import get_profile, hold_addresses, resolve_address
-from twiggy.db.models import Address, Quote
+from twiggy.db.models import Address, Cart, Quote
 
 AckReason = Literal["above_2000", "above_profile_budget"]
 
@@ -335,4 +335,50 @@ async def preview_order(
         acknowledgment_reasons=reasons,
         next_step=_next_step(total, reasons, profile.budget),
         messages=messages,
+    )
+
+
+class PendingQuote(BaseModel):
+    """The caller's live confirmation: what Genie may ask the user to say yes to."""
+
+    confirmation_id: str
+    total: int
+    requires_ack: bool
+    ack_challenged: bool
+    ack_reasons: list[AckReason]
+    expires_at: datetime
+
+
+async def get_pending_quote(ctx: Ctx) -> PendingQuote | None:
+    """The caller's active, unexpired quote for their cart as it is now, or None.
+
+    "As it is now" means the quote was issued for the caller's active cart at its current
+    version: any cart change since the preview makes it stale, and so not pending. Read
+    only: no locks and no writes, so `place_order`'s own checks still decide.
+    """
+    now = ctx.now()
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("ctx.now() must return a timezone-aware datetime")
+    quote = await ctx.session.scalar(
+        select(Quote)
+        .join(Cart, Cart.id == Quote.cart_id)
+        .where(
+            Quote.user_id == ctx.user_id,
+            Quote.status == "active",
+            Quote.expires_at > now,
+            Cart.user_id == ctx.user_id,
+            Cart.status == "active",
+            Cart.version == Quote.cart_version,
+        )
+    )
+    if quote is None:
+        return None
+    return PendingQuote(
+        confirmation_id=quote.id,
+        total=quote.total,
+        requires_ack=quote.requires_ack,
+        ack_challenged=quote.ack_challenged_at is not None,
+        # Validated against AckReason by the model; the column only ever holds those.
+        ack_reasons=cast(list[AckReason], list(quote.ack_reasons)),
+        expires_at=quote.expires_at.astimezone(UTC),
     )
