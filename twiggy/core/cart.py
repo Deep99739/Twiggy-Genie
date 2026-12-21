@@ -377,17 +377,36 @@ def outside_owner_profile_messages(
     """For each group guest's line whose dish breaks the cart owner's own diet or allergens:
     a server-written warning naming the dish and why. The guest chose it for themselves and
     it is checked against their profile, but the food arrives at one table and an agent
-    could join a group to get around a refusal, so the owner is always told."""
-    return [
-        Message(
-            code="group_line_outside_your_profile",
-            severity="requires_buyer_review",
-            content=f"{dish.name} is for a group member and does not fit your own profile "
-            f"({'; '.join(r.detail.rstrip('.') for r in reasons)}).",
+    could join a group to get around a refusal, so the owner is always told.
+
+    One message per dish, however many guests chose it: the reasons depend only on the dish
+    and the owner's profile, so repeats would say the same thing again."""
+    messages: list[Message] = []
+    seen: set[str] = set()
+    for line, dish in lines:
+        if line.policy_profile is None or dish.id in seen:
+            continue
+        reasons = profile_reasons(dish, owner)
+        if not reasons:
+            continue
+        seen.add(dish.id)
+        why = "; ".join(_mid_sentence(r.detail) for r in reasons)
+        messages.append(
+            Message(
+                code="group_line_outside_your_profile",
+                severity="requires_buyer_review",
+                content=f"{dish.name} is for a group member and does not fit your own "
+                f"profile ({why}).",
+            )
         )
-        for line, dish in lines
-        if line.policy_profile is not None and (reasons := profile_reasons(dish, owner))
-    ]
+    return messages
+
+
+def _mid_sentence(detail: str) -> str:
+    """A reason written as its own sentence, made to sit inside another: no full stop, and a
+    lower-case first letter (only the first, so "Jain-friendly" keeps its capital)."""
+    detail = detail.rstrip(".")
+    return detail[:1].lower() + detail[1:]
 
 
 def group_cap_error(cap: int, subtotal: int, would_be: int, who: str = "you") -> DomainError:

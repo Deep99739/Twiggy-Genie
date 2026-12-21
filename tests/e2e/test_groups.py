@@ -176,6 +176,7 @@ async def test_the_host_is_told_when_a_guest_line_breaks_their_own_profile(
     for result in (locked, preview):
         flagged = [m for m in result["messages"] if m["code"] == "group_line_outside_your_profile"]
         assert len(flagged) == 1 and "peanut" in flagged[0]["content"], result["messages"]
+        assert "profile (contains peanut" in flagged[0]["content"]  # one sentence, lower case
         assert "Made Up" not in flagged[0]["content"]
     assert locked["cart"]["lines"][0]["for_group_member"] is True
     async with _client(base_url) as http:

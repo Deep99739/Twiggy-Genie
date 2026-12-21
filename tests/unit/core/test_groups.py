@@ -1008,6 +1008,25 @@ async def test_a_guest_line_that_breaks_the_host_profile_is_flagged_to_the_host(
     assert placed.order.order_id
 
 
+async def test_the_outside_profile_warning_is_one_per_dish_and_reads_as_one_sentence(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    """Three guests ordering the same peanut dish is one thing for the host to check, not
+    three; and the reason sits mid-sentence, so it starts in lower case."""
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    for name in ("Ravi", "Asha", "Zubin"):
+        token = await _join(db, code, clock, name, diet="veg")
+        await _add(db, token, clock, LEMON_RICE)
+    locked = await lock_group(veg)
+    assert len(locked.cart.lines) == 3
+
+    for messages in (locked.messages, (await preview_order(veg)).messages):
+        flagged = [m for m in messages if m.code == OUTSIDE]
+        assert len(flagged) == 1, flagged
+        assert flagged[0].content.startswith("Lemon Rice") and "group member" in flagged[0].content
+        assert "profile (contains peanut" in flagged[0].content, flagged[0].content
+
+
 async def test_the_host_own_lines_are_not_group_member_lines(veg: Ctx):
     out = await add_to_cart(veg, dish_id=DOSA)
     assert [ln.for_group_member for ln in out.cart.lines] == [False]
