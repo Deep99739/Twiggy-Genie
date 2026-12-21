@@ -5,6 +5,19 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_INTERNAL_SECRET_CHARS = 32
+MODEL_PROVIDERS = ("groq", "google")
+MODEL_SETTINGS = (
+    "GENIE_MODEL",
+    "GENIE_FALLBACK_MODEL",
+    "GENIE_INTENT_MODEL",
+    "GENIE_INTENT_FALLBACK_MODEL",
+)
+
+
+def model_spec_is_valid(spec: str) -> bool:
+    """Whether `spec` reads `provider:model`, provider groq or google, model not blank."""
+    provider, sep, name = spec.partition(":")
+    return bool(sep) and provider in MODEL_PROVIDERS and bool(name.strip())
 
 
 class Settings(BaseSettings):
@@ -30,9 +43,15 @@ class Settings(BaseSettings):
     MCP_RATE_PER_MINUTE: int = Field(
         default=600, ge=1
     )  # requests per user (all tokens), per process
-    # `provider:model`, provider `groq` or `google` (see twiggy.genie.models).
-    GENIE_MODEL: str = "groq:openai/gpt-oss-120b"
-    GENIE_INTENT_MODEL: str = "groq:openai/gpt-oss-20b"
+    # `provider:model`, provider `groq` or `google` (see twiggy.genie.models). Each model has
+    # an optional fallback, tried when the first fails with a provider error (rate limits on
+    # every key, 5xx, 413, timeouts, connection errors). Blank: no fallback.
+    # Groq's free tier allows 8,000 tokens per minute per model, under one Genie request
+    # (about 9.3k), so Genie runs on Gemini and keeps Groq behind it.
+    GENIE_MODEL: str = "google:gemini-3-flash-preview"
+    GENIE_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-120b"
+    GENIE_INTENT_MODEL: str = "google:gemini-3.1-flash-lite"
+    GENIE_INTENT_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-20b"
     ALLOW_MOCK_MODELS: bool = False
     EVAL_JUDGE_MODEL: str = "groq:openai/gpt-oss-120b"
     # Comma-separated key pools, one key per request in turn. SecretStr keeps them out of
@@ -44,6 +63,11 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_log_level(cls, value: object) -> object:
         return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("GENIE_FALLBACK_MODEL", "GENIE_INTENT_FALLBACK_MODEL", mode="before")
+    @classmethod
+    def _blank_is_no_fallback(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _refuse_unsafe_production(self) -> Self:
@@ -65,6 +89,10 @@ class Settings(BaseSettings):
             )
         if self.ALLOW_MOCK_MODELS:
             problems.append("ALLOW_MOCK_MODELS must be false (mock models are for tests)")
+        for name in MODEL_SETTINGS:
+            spec = getattr(self, name)
+            if spec is not None and not model_spec_is_valid(spec):
+                problems.append(f"{name} must be provider:model with provider groq or google")
         if problems:
             raise ValueError("ENV=production refuses to start: " + "; ".join(problems) + ".")
         return self

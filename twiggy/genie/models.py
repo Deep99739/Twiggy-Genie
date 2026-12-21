@@ -8,11 +8,22 @@ Each provider has a pool of API keys (GROQ_API_KEYS, GEMINI_API_KEYS, comma-sepa
 The pool sits in the model's HTTP transport: every outgoing request is stamped with the
 next key in turn, and a 429 from the provider puts that key on cooldown (the provider's
 Retry-After, or Gemini's RetryInfo, else 60 s) and sends the same request again with the
-next free key, once per key. When every key is cooling down the transport answers 429
-itself, with a message saying so, `Retry-After` set to the shortest wait and
-`x-should-retry: false` so the SDK does not loop on it. The provider SDK only ever holds a
-placeholder key, and the pool logs keys by position, so a key cannot reach a log line,
-an exception or a repr.
+next free key, once per key. A key the provider rejects (401, 403, or Gemini's 400 with
+reason API_KEY_INVALID, which is how it reports an expired key) is retired for an hour,
+and the request likewise moves on to the next key. When every key is cooling down the
+transport answers 429 itself, with a message saying so, `Retry-After` set to the shortest
+wait and `x-should-retry: false` so the SDK does not loop on it. The provider SDK only ever
+holds a placeholder key, and the pool logs keys by position, so a key cannot reach a log
+line, an exception or a repr.
+
+Each setting can name a fallback (GENIE_FALLBACK_MODEL, GENIE_INTENT_FALLBACK_MODEL).
+`resolve_with_fallback` then returns a Pydantic AI `FallbackModel`: the first model, and
+the fallback when the first fails with provider trouble (`should_fall_back`). It works for
+streamed requests too: a stream is handed to the agent only once it has produced its first
+event, so a failure before then (an error status, a timeout, no first event within
+FIRST_EVENT_TIMEOUT_SECONDS) moves on to the fallback before anything reaches the user. A
+failure after the first event is not retried. `served_models` collects, per turn, the
+names of the models that actually answered.
 
 `mock_model` plays scripted steps instead of calling a provider. It refuses to exist
 unless ALLOW_MOCK_MODELS is set, which production refuses at startup.
@@ -22,7 +33,9 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal
@@ -31,6 +44,20 @@ import httpx
 import httpx2
 from groq import AsyncGroq
 from pydantic import BaseModel, Field, model_validator
+from pydantic_ai import RunContext
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelAuthenticationError,
+    ModelConnectionError,
+    ModelHTTPError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    ModelRequestRejectedError,
+    ModelRequestTimeout,
+    ModelServerError,
+    ModelUnavailableError,
+)
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -38,12 +65,19 @@ from pydantic_ai.messages import (
     TextPart,
     ToolCallPart,
 )
-from pydantic_ai.models import Model, create_async_httpx2_client
+from pydantic_ai.models import (
+    Model,
+    ModelRequestParameters,
+    StreamedResponse,
+    create_async_httpx2_client,
+)
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.groq import GroqModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.groq import GroqProvider
+from pydantic_ai.settings import ModelSettings
 
 from twiggy.config import get_settings
 
@@ -54,10 +88,14 @@ KEY_SETTINGS: dict[Provider, str] = {"groq": "GROQ_API_KEYS", "google": "GEMINI_
 
 DEFAULT_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 3600.0  # a bogus Retry-After must not retire a key for good
+AUTH_COOLDOWN_SECONDS = 3600.0  # a key the provider rejected (expired, revoked) sits out
 PLACEHOLDER_KEY = "pooled"  # what the SDKs hold; the transport swaps in the real key
 GROQ_BASE_URL = "https://api.groq.com"
 HTTP_TIMEOUT_SECONDS = 600
 CONNECT_TIMEOUT_SECONDS = 5
+# A streamed request that has produced nothing after this long is given up on (and goes to
+# the fallback, if there is one). Long answers are not cut: it stops at the first event.
+FIRST_EVENT_TIMEOUT_SECONDS = 45.0
 
 
 # ---------------------------------------------------------------- the key pool
@@ -162,6 +200,20 @@ def _seconds_from_gemini_body(body: bytes) -> float | None:
     return None
 
 
+def _gemini_rejects_the_key(body: bytes) -> bool:
+    """Whether a Gemini 400 says the key itself is bad: `ErrorInfo.reason` API_KEY_INVALID
+    (Gemini answers an invalid or expired key with 400, not 401)."""
+    try:
+        details = json.loads(body)["error"]["details"]
+        return any(
+            str(detail.get("@type", "")).endswith("google.rpc.ErrorInfo")
+            and detail.get("reason") == "API_KEY_INVALID"
+            for detail in details
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def cooldown_seconds(retry_after: str | None, body: bytes) -> float:
     """How long a rate-limited key sits out: the provider's word, else 60 s."""
     seconds = _seconds_from_header(retry_after)
@@ -182,7 +234,8 @@ async def _send_pooled(
     request_cls: Any,
     response_cls: Any,
 ) -> Any:
-    """Send `request` with the pool's next key, moving on to the next key after each 429.
+    """Send `request` with the pool's next key, moving on to the next key after each 429
+    and each rejected key.
 
     Works the same for `httpx` and `httpx2` objects, which share this API. Each attempt is
     a copy of the request, so the caller's request (and the SDK error built from it) keeps
@@ -202,8 +255,25 @@ async def _send_pooled(
             extensions=request.extensions,
         )
         response = await wrapped.handle_async_request(attempt)
-        if response.status_code != 429:
+        status = response.status_code
+        if status == 400:
+            body = await response.aread()  # the response keeps it for the SDK to read again
+            if not _gemini_rejects_the_key(body):
+                return response
+        elif status not in (401, 403, 429):
             return response
+        if status != 429:
+            await response.aclose()
+            pool.cool(slot, AUTH_COOLDOWN_SECONDS)
+            logger.warning(
+                "%s API key #%d of %d was rejected (HTTP %d); retiring it for %.0f min",
+                pool.provider,
+                slot + 1,
+                len(pool),
+                status,
+                AUTH_COOLDOWN_SECONDS / 60,
+            )
+            continue
         body = await response.aread()
         await response.aclose()
         seconds = cooldown_seconds(response.headers.get("retry-after"), body)
@@ -217,8 +287,8 @@ async def _send_pooled(
         )
     wait = max(1, math.ceil(pool.seconds_until_free()))
     message = (
-        f"All {len(pool)} {pool.provider} API keys are cooling down after rate limits; "
-        f"the first is free again in {wait} s."
+        f"All {len(pool)} {pool.provider} API keys are cooling down after rate limits or "
+        f"rejections; the first is free again in {wait} s."
     )
     logger.warning(message)
     return response_cls(
@@ -333,17 +403,26 @@ def build_model(
             timeout=httpx.Timeout(HTTP_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
         )
         groq = AsyncGroq(api_key=PLACEHOLDER_KEY, base_url=GROQ_BASE_URL, http_client=client)
-        return GroqModel(name, provider=GroqProvider(groq_client=groq))
+        return GroqModel(name, provider=GroqProvider(groq_client=groq), settings=_model_settings())
     assert transport is None or isinstance(transport, httpx2.AsyncBaseTransport)
     client2 = create_async_httpx2_client(
         timeout=httpx2.Timeout(HTTP_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
         transport=PooledTransport2(pool, header="x-goog-api-key", wrapped=transport),
     )
-    return GoogleModel(name, provider=GoogleProvider(api_key=PLACEHOLDER_KEY, http_client=client2))
+    return GoogleModel(
+        name,
+        provider=GoogleProvider(api_key=PLACEHOLDER_KEY, http_client=client2),
+        settings=_model_settings(),
+    )
+
+
+def _model_settings() -> ModelSettings:
+    return ModelSettings(first_event_timeout=FIRST_EVENT_TIMEOUT_SECONDS)
 
 
 _pools: dict[Provider, KeyPool] = {}
 _models: dict[str, Model] = {}
+_chains: dict[tuple[str, str], Model] = {}
 
 
 def pool_for(provider: Provider) -> KeyPool:
@@ -375,10 +454,145 @@ def resolve_model(spec: str | None = None) -> Model:
     return model
 
 
+def resolve_with_fallback(spec: str, fallback_spec: str | None) -> Model:
+    """`spec`'s model, backed by `fallback_spec`'s when one is given (built once per process).
+
+    A fallback whose provider has no keys is left out, with a warning, rather than failing
+    turns the first model could serve.
+    """
+    primary = resolve_model(spec)
+    if fallback_spec is None or fallback_spec == spec:
+        return primary
+    chain = _chains.get((spec, fallback_spec))
+    if chain is None:
+        try:
+            chain = with_fallback(primary, resolve_model(fallback_spec))
+        except RuntimeError as error:  # the fallback's provider has no keys
+            logger.warning("%s runs without its fallback %s: %s", spec, fallback_spec, error)
+            chain = primary
+        _chains[(spec, fallback_spec)] = chain
+    return chain
+
+
+def genie_model() -> Model:
+    """Genie's main model: GENIE_MODEL, backed by GENIE_FALLBACK_MODEL."""
+    settings = get_settings()
+    return resolve_with_fallback(settings.GENIE_MODEL, settings.GENIE_FALLBACK_MODEL)
+
+
+def genie_intent_model() -> Model:
+    """The intent model: GENIE_INTENT_MODEL, backed by GENIE_INTENT_FALLBACK_MODEL."""
+    settings = get_settings()
+    return resolve_with_fallback(settings.GENIE_INTENT_MODEL, settings.GENIE_INTENT_FALLBACK_MODEL)
+
+
 def clear_model_cache() -> None:
     """Forget built models and key pools (tests, or after the settings change)."""
+    _chains.clear()
     _models.clear()
     _pools.clear()
+
+
+# ---------------------------------------------------------------- fallback
+
+# Provider trouble another model can get past. A request the provider refuses as invalid
+# (400, 422) would be refused by the fallback too, so it is not here.
+_FALLBACK_ERRORS = (
+    ModelRateLimitError,
+    ModelQuotaExceededError,
+    ModelUnavailableError,
+    ModelServerError,
+    ModelConnectionError,  # and ModelTimeoutError
+    ModelRequestTimeout,  # no first event within FIRST_EVENT_TIMEOUT_SECONDS
+    ModelAuthenticationError,
+    ModelNotFoundError,
+)
+# 401/403: this provider's keys; 404: the model is not served for them; 408: a timeout;
+# 413: Groq's answer to a request above the model's tokens per minute; 429: every key is
+# cooling down.
+_FALLBACK_STATUSES = frozenset({401, 403, 404, 408, 413, 429})
+
+
+def should_fall_back(error: Exception) -> bool:
+    """Whether a model's failure should move the request on to the fallback model."""
+    if not isinstance(error, ModelAPIError):
+        return False  # a bug, or the model's output: not the provider's trouble
+    if isinstance(error, _FALLBACK_ERRORS):
+        falls_back = True
+    elif isinstance(error, ModelHTTPError):
+        falls_back = error.status_code >= 500 or error.status_code in _FALLBACK_STATUSES
+    else:
+        falls_back = not isinstance(error, ModelRequestRejectedError)
+    if falls_back:
+        # The class and status only: a provider's message or body is never logged.
+        status = error.status_code if isinstance(error, ModelHTTPError) else None
+        logger.warning(
+            "model %s failed (%s%s); trying the fallback model",
+            error.model_name,
+            type(error).__name__,
+            f", HTTP {status}" if status is not None else "",
+        )
+    return falls_back
+
+
+_served: ContextVar[list[str] | None] = ContextVar("genie_served_models", default=None)
+
+
+@contextmanager
+def served_models(into: list[str] | None = None) -> Iterator[list[str]]:
+    """`with served_models() as served:` the names of the models that answered each request
+    a fallback chain made in this block, in order (as the provider reported them).
+
+    Tasks started in the block share the list. Do not hold it open across the yields of an
+    async generator, whose context may differ between them.
+    """
+    served: list[str] = into if into is not None else []
+    token = _served.set(served)
+    try:
+        yield served
+    finally:
+        _served.reset(token)
+
+
+def _note_served(name: str | None) -> None:
+    served = _served.get()
+    if served is not None and name:
+        served.append(name)
+
+
+class ServedFallbackModel(FallbackModel):
+    """A `FallbackModel` that notes which of its models answered (see `served_models`)."""
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        response = await super().request(messages, model_settings, model_request_parameters)
+        _note_served(response.model_name)
+        return response
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        async with super().request_stream(
+            messages, model_settings, model_request_parameters, run_context
+        ) as stream:
+            _note_served(stream.model_name)
+            yield stream
+
+
+def with_fallback(primary: Model, fallback: Model | None) -> Model:
+    """`primary`, falling back to `fallback` on provider trouble (`should_fall_back`)."""
+    if fallback is None or fallback is primary:
+        return primary
+    return ServedFallbackModel(primary, fallback, fallback_on=should_fall_back)
 
 
 # ---------------------------------------------------------------- mock models
@@ -390,10 +604,15 @@ class MockToolCall(BaseModel):
 
 
 class MockStep(BaseModel):
-    """What the mock model answers to one model call: text, tool calls, or both."""
+    """What the mock model answers to one model call: text, tool calls, or both.
+
+    With `primary_fails_with`, the mock is a fallback chain whose first model fails this
+    call with that HTTP status; the fallback mock answers it (if the status falls back).
+    """
 
     text: str | None = None
     tool_calls: list[MockToolCall] = Field(default_factory=list)
+    primary_fails_with: int | None = Field(default=None, ge=400, le=599)
 
     @model_validator(mode="after")
     def _says_something(self) -> "MockStep":
@@ -407,6 +626,15 @@ class _Script:
         self._steps = list(steps)
         self._played = 0
 
+    def fail_if_scripted(self, model_name: str) -> None:
+        """Raise the HTTP error the next step scripts for the primary, without playing it."""
+        if self._played < len(self._steps):
+            status = self._steps[self._played].primary_fails_with
+            if status is not None:
+                raise ModelHTTPError(
+                    status, model_name, body={"error": {"message": "scripted mock failure"}}
+                )
+
     def _next(self) -> tuple[int, MockStep]:
         number = self._played + 1
         if self._played >= len(self._steps):
@@ -416,7 +644,25 @@ class _Script:
         self._played = number
         return number, self._steps[number - 1]
 
-    async def respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    def model(self, name: str, *, primary: bool) -> FunctionModel:
+        """A model playing this script; a `primary` one fails the steps scripted to fail."""
+
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if primary:
+                self.fail_if_scripted(name)
+            return await self.respond(name)
+
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str | DeltaToolCalls]:
+            if primary:
+                self.fail_if_scripted(name)
+            async for chunk in self.stream():
+                yield chunk
+
+        return FunctionModel(respond, stream_function=stream, model_name=name)
+
+    async def respond(self, name: str) -> ModelResponse:
         number, step = self._next()
         parts: list[ModelResponsePart] = []
         if step.text is not None:
@@ -425,11 +671,9 @@ class _Script:
             ToolCallPart(call.name, dict(call.args), tool_call_id=f"mock_{number}_{i}")
             for i, call in enumerate(step.tool_calls)
         )
-        return ModelResponse(parts=parts, model_name="mock")
+        return ModelResponse(parts=parts, model_name=name)
 
-    async def stream(
-        self, messages: list[ModelMessage], info: AgentInfo
-    ) -> AsyncIterator[str | DeltaToolCalls]:
+    async def stream(self) -> AsyncIterator[str | DeltaToolCalls]:
         number, step = self._next()
         if step.text is not None:
             yield step.text
@@ -447,9 +691,15 @@ class _Script:
 def mock_model(steps: Sequence[MockStep]) -> Model:
     """A model that answers each call with the next step, in order (tests and demos only).
 
+    It is named "mock". If a step sets `primary_fails_with`, it is a fallback chain like
+    `resolve_with_fallback` builds: "mock" fails those steps and "mock-fallback" plays them.
     Raises RuntimeError unless ALLOW_MOCK_MODELS is set, and when a call finds no step left.
     """
     if not get_settings().ALLOW_MOCK_MODELS:
         raise RuntimeError("mock models need ALLOW_MOCK_MODELS=1 (tests only, never production)")
     script = _Script(steps)
-    return FunctionModel(script.respond, stream_function=script.stream, model_name="mock")
+    if not any(step.primary_fails_with is not None for step in steps):
+        return script.model("mock", primary=False)
+    return with_fallback(
+        script.model("mock", primary=True), script.model("mock-fallback", primary=False)
+    )
