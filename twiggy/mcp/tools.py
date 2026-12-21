@@ -483,9 +483,23 @@ async def run_tool(
 ) -> dict[str, Any]:
     """Run one tool call for `user_id` and return its envelope as a JSON-ready dict.
 
-    Never raises (cancellation aside). An unknown tool is `not_found` and is not audited:
-    its name is caller-controlled text with no tool behind it.
+    Never raises (cancellation aside): anything unexpected, wherever it happens, becomes
+    an `internal_error` envelope. An unknown tool is `not_found` and is not audited: its
+    name is caller-controlled text with no tool behind it.
     """
+    try:
+        return await _run_tool(sessionmaker, user_id, name, raw, now)
+    except Exception as e:
+        return dump(fail_internal(Envelope, e))
+
+
+async def _run_tool(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    user_id: str,
+    name: str,
+    raw: Any,
+    now: Callable[[], datetime],
+) -> dict[str, Any]:
     tool = TOOLS_BY_NAME.get(name)
     if tool is None:
         unknown = DomainError(

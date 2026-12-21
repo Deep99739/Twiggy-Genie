@@ -10,7 +10,7 @@ from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Connection, MetaData, text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.support import Clock
 from twiggy.api.app import create_app
@@ -22,7 +22,7 @@ from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user
 from twiggy.db.models import Base
 from twiggy.db.seed import seed_catalog
-from twiggy.db.session import make_sessionmaker
+from twiggy.db.session import make_engine, make_sessionmaker
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,7 +47,7 @@ def _upgrade_head(url: str) -> None:
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     url = get_settings().TEST_DATABASE_URL
-    engine = create_async_engine(url)
+    engine = make_engine(url)
     async with engine.begin() as conn:
         await conn.run_sync(_drop_everything)
     # env.py drives its own event loop, so run Alembic off this one.

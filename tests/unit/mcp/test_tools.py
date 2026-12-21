@@ -493,6 +493,36 @@ async def test_validation_error_inside_core_is_internal_error_and_rolls_back(
         assert row is not None and row.cancelled_at is None
 
 
+class _ExplodingArgs(dict[str, Any]):
+    """A dict whose keys cannot be read: parsing fails with something other than bad input."""
+
+    def keys(self) -> Any:
+        raise RuntimeError("boom")
+
+    def __iter__(self) -> Any:
+        raise RuntimeError("boom")
+
+
+INTERNAL = {
+    "ok": False,
+    "error": {
+        "code": "internal_error",
+        "message": "Something went wrong on our side. Try again.",
+        "severity": "recoverable",
+    },
+    "messages": [],
+}
+
+
+async def test_run_tool_never_raises(run: Run, caplog: pytest.LogCaptureFixture):
+    with caplog.at_level(logging.ERROR):
+        unhashable = await run(["add_to_cart"], {})  # type: ignore[arg-type]
+        exploding = await run("view_cart", _ExplodingArgs(a=1))
+    assert unhashable == INTERNAL
+    assert exploding == INTERNAL
+    assert any(r.exc_info for r in caplog.records)
+
+
 async def test_naive_clock_is_internal_error(run: Run):
     await _placed(run)
     for name, raw in (("track_order", {}), ("list_orders", {}), ("preview_order", {})):
