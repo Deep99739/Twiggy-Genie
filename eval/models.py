@@ -31,6 +31,7 @@ from eval.net import MAX_WAIT_SECONDS, wait_out
 KEY_VARIABLES = {"google": "GEMINI_API_KEYS", "groq": "GROQ_API_KEYS"}
 DEFAULT_REST_SECONDS = 60.0
 MAX_WAITS = 4  # per model call, each at most MAX_WAIT_SECONDS
+OUTAGE_WAIT_SECONDS = 5  # after an HTTP 5xx; doubles each time
 
 
 class RotatingModel(WrapperModel):
@@ -61,7 +62,7 @@ class RotatingModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        waits = 0
+        waits = outages = 0
         while True:
             slot = self._take()
             if slot is None:
@@ -79,6 +80,10 @@ class RotatingModel(WrapperModel):
                     messages, model_settings, model_request_parameters
                 )
             except ModelHTTPError as error:
+                if error.status_code >= 500 and outages < MAX_WAITS:
+                    outages += 1
+                    await wait_out(OUTAGE_WAIT_SECONDS * 2 ** (outages - 1))
+                    continue
                 rest = _rest_seconds(error)
                 if rest is None:
                     raise

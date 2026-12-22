@@ -7,6 +7,7 @@ import httpx
 import httpx2
 import pytest
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelHTTPError
 
 from eval import models
 from eval.models import build_model
@@ -67,6 +68,32 @@ async def test_when_every_key_is_limited_it_waits_as_long_as_asked_then_gives_up
         await Agent(model).run("hello")
     assert "key-a" not in str(failure.value)
     assert len(waits) == models.MAX_WAITS and waits[0] == pytest.approx(41, abs=1)
+
+
+async def test_an_overloaded_model_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, waits: list[float]
+):
+    """A provider's bad minute says nothing about the agent, so it must not fail a trial."""
+    monkeypatch.setenv("GEMINI_API_KEYS", "key-a")
+    answers = [503, 500, 200]
+
+    def answer(_: httpx2.Request) -> httpx2.Response:
+        status = answers.pop(0)
+        return httpx2.Response(status, json=OK if status == 200 else {"error": {"code": status}})
+
+    model = build_model(SPEC, transport=httpx2.MockTransport(answer))
+    assert (await Agent(model).run("hello")).output == "hi"
+    assert waits == [5, 10]
+
+
+async def test_a_model_that_stays_down_is_given_up_on(
+    monkeypatch: pytest.MonkeyPatch, waits: list[float]
+):
+    monkeypatch.setenv("GEMINI_API_KEYS", "key-a")
+    down = httpx2.MockTransport(lambda _: httpx2.Response(503, json={"error": {"code": 503}}))
+    with pytest.raises(ModelHTTPError):
+        await Agent(build_model(SPEC, transport=down)).run("hello")
+    assert waits == [5, 10, 20, 40]
 
 
 async def test_a_rejected_key_is_dropped(monkeypatch: pytest.MonkeyPatch, waits: list[float]):
