@@ -86,6 +86,12 @@ export interface PreviewLimit {
   budget: number | null;
 }
 
+export interface TimelineEntry {
+  status: OrderStatus;
+  at: string;
+  reached: boolean;
+}
+
 export interface Order {
   order_id: string;
   status: OrderStatus;
@@ -97,6 +103,7 @@ export interface Order {
   eta_minutes: number;
   estimated_delivery_at: string;
   cancellable: boolean;
+  timeline?: TimelineEntry[];
 }
 
 export type GenieEvent =

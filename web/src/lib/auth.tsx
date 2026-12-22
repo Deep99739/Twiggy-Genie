@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, setUnauthorizedHandler } from "./api";
+import { takeAsk } from "./ask";
 import { clearLog, sessionStore } from "./status-lines";
 import type { Me } from "./types";
 
@@ -23,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** Signed out: forget this account's per-tab display state too. */
   const signedOut = useCallback(() => {
     if (userId.current) clearLog(sessionStore(), userId.current);
+    takeAsk(sessionStore());
     setUser(null);
   }, []);
 

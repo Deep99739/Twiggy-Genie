@@ -45,9 +45,12 @@ export function afterStream(failures: number, stream: { events: number; ms: numb
   return { failures: failures + 1, wait: backoff(failures + 1) };
 }
 
-/** The newer of two carts: the stream and a REST answer can arrive in either order. */
+/** The newer of two carts: the stream and a REST answer can arrive in either order. A user
+ * with no cart yet (no id) takes the one their first add created. */
 export function newerCart(current: CartView | null, offered: CartView): CartView | null {
-  if (current === null || current.cart_id !== offered.cart_id) return current;
+  if (current === null) return current;
+  if (current.cart_id === null) return offered;
+  if (current.cart_id !== offered.cart_id) return current;
   return offered.version > current.version ? offered : current;
 }
 
@@ -67,7 +70,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export function useLive(): Live {
+/** Opens the stream; use it once per page, through <LiveProvider> (lib/live.tsx). */
+export function useLiveStream(): Live {
   const [cart, setCart] = useState<CartView | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [connected, setConnected] = useState(false);
