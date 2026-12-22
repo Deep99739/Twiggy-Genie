@@ -1223,3 +1223,6 @@ async def test_the_suite_refuses_real_provider_calls():
     async with httpx2.AsyncClient() as client2:
         with pytest.raises(ProviderCallRefused):
             await client2.get("https://generativelanguage.googleapis.com/v1beta/models")
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ProviderCallRefused):
+            await client.get("https://api.open-meteo.com/v1/forecast")

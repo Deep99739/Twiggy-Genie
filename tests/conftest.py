@@ -75,9 +75,12 @@ def _upgrade_head(url: str) -> None:
     command.upgrade(config, "head")
 
 
-# Model providers the suite must never reach: every model test uses fake keys and a fake
-# transport. A request to one of these from this process fails the test instead.
-PROVIDER_HOSTS = frozenset({"api.groq.com", "generativelanguage.googleapis.com"})
+# Services the suite must never reach: every model test uses fake keys and a fake
+# transport, and no test looks up the real weather. A request to one of these from this
+# process fails the test instead.
+PROVIDER_HOSTS = frozenset(
+    {"api.groq.com", "generativelanguage.googleapis.com", "api.open-meteo.com"}
+)
 
 
 class ProviderCallRefused(RuntimeError):
