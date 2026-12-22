@@ -252,6 +252,23 @@ async def test_falls_back_to_other_cities_when_the_city_has_none(make_user: Make
     assert all(r.travel_minutes > 60 for r in out.restaurants)
 
 
+async def test_with_nothing_like_it_in_the_city_it_says_how_to_find_what_there_is(
+    make_user: MakeUser,
+):
+    """No dessert at all in Mumbai (sample intent 20), but there are snacks at the price."""
+    mumbai = await make_user(diet="veg", allergens=["tree_nut"], city="Mumbai", budget=400)
+    out = await search_restaurants(mumbai, query="gulab jamun", max_price=150)
+    note = next(m for m in out.messages if m.code == "no_match_in_city")
+    assert out.similar_in_city == [] and "search again with no query" in note.content
+    again = await search_restaurants(mumbai, max_price=150)
+    assert again.scope == "city"
+    assert any(d.price <= 150 for r in again.restaurants for d in r.matching_dishes)
+    pune = await make_user(diet="veg", allergens=[], city="Pune", budget=400)
+    out = await search_restaurants(pune, query="paneer biryani")
+    note = next(m for m in out.messages if m.code == "no_match_in_city")
+    assert "search again" not in note.content
+
+
 async def test_no_fallback_when_the_city_has_matches(veg: Ctx):
     out = await search_restaurants(veg, query="masala dosa")
     assert out.scope == "city" and "no_match_in_city" not in _codes(out)
