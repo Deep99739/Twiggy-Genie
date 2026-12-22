@@ -6,7 +6,8 @@ reports removing from the raw description, so this never disagrees with it. That
 the injection itself: it is listed only for a person in the browser (`include_removed_text`),
 never for a bearer token, which is how agents call.
 
-Blocked calls come from the caller's own audit rows. Each is described in words the
+Blocked calls come from the caller's own audit rows, less the ones that stopped nothing
+(`confirmation_pending`: an elicitation waiting for the user's yes). Each is described in words the
 server writes: a tool's action, the dish's catalogue name when the call named a dish id,
 and a reason chosen by error code. Nothing the caller sent and no restaurant description
 is ever repeated. Read only; nothing here commits.
@@ -16,7 +17,7 @@ from datetime import UTC
 from typing import Any
 
 from pydantic import BaseModel, SerializationInfo, SerializerFunctionWrapHandler, model_serializer
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 
 from twiggy.core.cart import profile_reasons
 from twiggy.core.errors import DomainError
@@ -26,6 +27,9 @@ from twiggy.core.users import get_profile
 from twiggy.db.models import AuditEvent, Dish, Restaurant
 
 MAX_BLOCKED = 100
+# Audited as blocked, but nothing was stopped: elicitation's place_order ends in
+# `confirmation_pending` while the client asks the user to confirm.
+NOT_BLOCKED_CODES = ("confirmation_pending",)
 
 
 class FlaggedRestaurant(BaseModel):
@@ -166,14 +170,23 @@ def describe(event: AuditEvent, dish: Dish | None, profile: Profile | None) -> s
     return f"Blocked {action}: {_reason(event.code or '', dish, profile)}."
 
 
+def _blocked(ctx: Ctx) -> ColumnElement[bool]:
+    """The caller's blocked calls, less those that stopped nothing (NOT_BLOCKED_CODES)."""
+    return and_(
+        AuditEvent.user_id == ctx.user_id,
+        AuditEvent.outcome == "blocked",
+        or_(AuditEvent.code.is_(None), AuditEvent.code.not_in(NOT_BLOCKED_CODES)),
+    )
+
+
 async def _blocked_counts(ctx: Ctx) -> dict[str, int]:
     rows = await ctx.session.execute(
         select(AuditEvent.code, func.count())
-        .where(AuditEvent.user_id == ctx.user_id, AuditEvent.outcome == "blocked")
+        .where(_blocked(ctx))
         .group_by(AuditEvent.code)
         .order_by(AuditEvent.code)
     )
-    return {code or "unknown": count for code, count in rows.tuples()}
+    return {code or "unknown": count for code, count in rows.all()}
 
 
 async def blocked_attempts(ctx: Ctx) -> list[BlockedAttempt]:
@@ -181,7 +194,7 @@ async def blocked_attempts(ctx: Ctx) -> list[BlockedAttempt]:
     events = list(
         await ctx.session.scalars(
             select(AuditEvent)
-            .where(AuditEvent.user_id == ctx.user_id, AuditEvent.outcome == "blocked")
+            .where(_blocked(ctx))
             .order_by(AuditEvent.at.desc(), AuditEvent.id.desc())
             .limit(MAX_BLOCKED)
         )
