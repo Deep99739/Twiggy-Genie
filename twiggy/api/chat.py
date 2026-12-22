@@ -6,8 +6,9 @@ optionally `"voice": bool` (strictly a JSON boolean; true adds one `speech` even
 `done`), and answers `text/event-stream` (see twiggy.genie.stream for the events).
 Before a turn starts the route checks, in order: who is calling (a bearer token, or the
 session cookie with the CSRF rule), the body, the mock header, and the per-user turn
-limit. A refusal is a plain JSON error, never a stream. `GET` lists the caller's turns;
-`DELETE` clears them.
+limit. A refusal is a plain JSON error, never a stream. `GET` lists the caller's last
+HISTORY_LIMIT turns, the tool results of all but the newest FULL_RESULT_TURNS cut to
+`{ok, code}` (`trim_results`); `DELETE` clears them.
 
 `POST /api/chat/parts` takes `{"order_id": str}` and records that order on the caller's
 latest turn, for an order placed outside the stream (the chat's Confirm button posts to
@@ -52,7 +53,11 @@ router = APIRouter(prefix="/api/chat")
 
 MOCK_HEADER = "x-genie-mock"
 MAX_ORDER_ID_CHARS = 100
-HISTORY_LIMIT = 200  # turns GET returns, newest kept
+HISTORY_LIMIT = 50  # turns GET returns, newest kept
+# GET keeps whole tool results for this many of the newest turns, whose cards are the ones
+# still in use; older tool_end results are cut to {ok, code}. Preview, order and clarify
+# parts are never cut: they are the cards that confirm and track orders.
+FULL_RESULT_TURNS = 5
 STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 # A comment line (": ping") this often while a turn is quiet (a slow model call, say), so
 # a proxy does not drop the connection as idle. Clients ignore comments.
@@ -164,6 +169,20 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
     return EventSourceResponse(body(), headers=STREAM_HEADERS, ping=PING_SECONDS, sep="\n")
 
 
+def trim_results(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`parts` with each tool_end's result cut to `{ok, code}`; every other part as is."""
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        if part.get("type") == "tool_end":
+            result = part.get("result")
+            result = result if isinstance(result, dict) else {}
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            part = {**part, "result": {"ok": result.get("ok") is True, "code": code}}
+        out.append(part)
+    return out
+
+
 @router.get("")
 async def history(request: Request, user_id: UserDep) -> JSONResponse:
     async with request_sessionmaker(request)() as session:
@@ -176,8 +195,12 @@ async def history(request: Request, user_id: UserDep) -> JSONResponse:
             )
         ).all()
     turns = [
-        {"user_text": row.user_text, "parts": row.parts, "created_at": row.created_at.isoformat()}
-        for row in reversed(rows)
+        {
+            "user_text": row.user_text,
+            "parts": row.parts if newest < FULL_RESULT_TURNS else trim_results(row.parts),
+            "created_at": row.created_at.isoformat(),
+        }
+        for newest, row in reversed(list(enumerate(rows)))
     ]
     return JSONResponse({"turns": turns})
 

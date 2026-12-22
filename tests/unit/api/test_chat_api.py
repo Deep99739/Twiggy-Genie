@@ -219,3 +219,76 @@ async def test_a_quiet_turn_gets_keep_alive_comments(
     assert r.status_code == 200
     assert ": ping" in r.text  # comments that every SSE client ignores
     assert _events(r.text) == [{"type": "text", "delta": "Hello"}, {"type": "done"}]
+
+
+def _full_turn(i: int) -> list[dict[str, Any]]:
+    menu = {"ok": True, "dishes": [{"id": "D0001", "name": "Dosa"}] * 20, "messages": []}
+    refused = {
+        "ok": False,
+        "error": {"code": "allergen_conflict", "message": "contains peanut", "details": {}},
+        "messages": [],
+    }
+    return [
+        {"type": "tool_start", "id": f"c{i}", "name": "get_menu", "input": {}},
+        {
+            "type": "tool_end",
+            "id": f"c{i}",
+            "name": "get_menu",
+            "ok": True,
+            "result": menu,
+            "ms": 3,
+        },
+        {
+            "type": "tool_end",
+            "id": f"d{i}",
+            "name": "add_to_cart",
+            "ok": False,
+            "result": refused,
+            "ms": 2,
+        },
+        {"type": "clarify", "question": "Which one?", "chips": ["A", "B"]},
+        {"type": "preview", "stage": "confirm", "preview": {"confirmation_id": f"cnf_{i}"}},
+        {"type": "order", "order": {"order_id": f"ord_{i}", "status": "PLACED"}},
+        {"type": "text", "text": f"reply {i}"},
+    ]
+
+
+async def test_history_returns_the_last_50_turns_with_older_tool_results_trimmed(
+    client: AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    headers, user_id = await _user(client)
+    async with sessionmaker() as s:
+        for i in range(60):
+            s.add(
+                ChatTurn(
+                    id=f"turn_{i:02d}",
+                    user_id=user_id,
+                    user_text=f"message {i}",
+                    parts=_full_turn(i),
+                    model_messages=[],
+                )
+            )
+            await s.flush()
+        await s.commit()
+
+    listed = (await client.get(URL, headers=headers)).json()["turns"]
+    assert chat_routes.HISTORY_LIMIT == 50 and chat_routes.FULL_RESULT_TURNS == 5
+    assert [t["user_text"] for t in listed] == [f"message {i}" for i in range(10, 60)]
+    for turn, i in zip(listed, range(10, 60), strict=True):
+        parts = turn["parts"]
+        if i >= 55:  # the last five: exactly as stored
+            assert parts == _full_turn(i)
+            continue
+        ends = [p for p in parts if p["type"] == "tool_end"]
+        assert [e["result"] for e in ends] == [
+            {"ok": True, "code": None},
+            {"ok": False, "code": "allergen_conflict"},
+        ]
+        # Everything but tool_end results is untouched: previews, orders, questions, text.
+        others = [p for p in parts if p["type"] != "tool_end"]
+        assert others == [p for p in _full_turn(i) if p["type"] != "tool_end"]
+        assert [{k: v for k, v in e.items() if k != "result"} for e in ends] == [
+            {k: v for k, v in p.items() if k != "result"}
+            for p in _full_turn(i)
+            if p["type"] == "tool_end"
+        ]
