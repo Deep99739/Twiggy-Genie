@@ -1,4 +1,5 @@
 import { type APIRequestContext, type Page, expect, test } from "@playwright/test";
+import { submitSignUp } from "./support";
 
 // Every test makes its own account with a unique email, so runs never collide and
 // nothing needs deleting afterwards.
@@ -62,7 +63,7 @@ test("sign up → onboarding → chat", async ({ page }) => {
   await page.getByLabel("Your name").fill("Asha Rao");
   await page.getByLabel("Email").fill(uniqueEmail("signup"));
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
+  await submitSignUp(page);
 
   await expect(page).toHaveURL(/\/onboarding$/);
   await page.getByLabel("City").selectOption({ label: "Pune" });

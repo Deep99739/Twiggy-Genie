@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { PASSWORD, signUp, uniqueEmail } from "./support";
+import { createAccount, signUp } from "./support";
 
 test("Settings leads to connecting an assistant, with the address to paste", async ({ page, context, baseURL }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -14,11 +14,8 @@ test("Settings leads to connecting an assistant, with the address to paste", asy
 });
 
 test("setup shows which dishes fit as the choices change", async ({ page }) => {
-  await page.goto("/signup");
-  await page.getByLabel("Your name").fill("Asha");
-  await page.getByLabel("Email").fill(uniqueEmail("fit"));
-  await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
+  await createAccount(page, "fit");
+  await page.goto("/onboarding");
 
   const fit = page.getByRole("complementary", { name: "What this changes" });
   const row = (name: string) => fit.getByRole("listitem").filter({ hasText: name });

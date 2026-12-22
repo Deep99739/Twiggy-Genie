@@ -26,9 +26,9 @@ export function uniqueEmail(tag: string): string {
   return `ui-${tag}-${salt}@example.com`;
 }
 
-/** A signed-in, onboarded user with a default address in their city; returns the email.
- * Sign-ups are limited per IP and minute, so this may wait out the window. */
-export async function signUp(page: Page, tag: string, profile: ProfileSetup = VEG_BENGALURU): Promise<string> {
+/** A signed-in user who has not said what they eat yet; returns the email. Sign-ups are
+ * limited per IP and minute, so this may wait out the window. */
+export async function createAccount(page: Page, tag: string): Promise<string> {
   const email = uniqueEmail(tag);
   for (let attempt = 0; ; attempt++) {
     const r = await page.request.post("/api/auth/signup", { data: { email, password: PASSWORD, name: "Asha" } });
@@ -37,8 +37,21 @@ export async function signUp(page: Page, tag: string, profile: ProfileSetup = VE
       continue;
     }
     expect(r.status(), await r.text()).toBe(200);
-    break;
+    return email;
   }
+}
+
+/** Press "Create account" on the filled-in form, again in the next minute if the limit says so. */
+export async function submitSignUp(page: Page): Promise<void> {
+  await expect(async () => {
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page).not.toHaveURL(/\/signup/, { timeout: 3000 });
+  }).toPass({ intervals: [10_000], timeout: 90_000 });
+}
+
+/** A signed-in, onboarded user with a default address in their city; returns the email. */
+export async function signUp(page: Page, tag: string, profile: ProfileSetup = VEG_BENGALURU): Promise<string> {
+  const email = await createAccount(page, tag);
   const saved = await page.request.patch("/api/v1/profile", { data: profile });
   expect(saved.status(), await saved.text()).toBe(200);
   const address = await page.request.post("/api/v1/addresses", {

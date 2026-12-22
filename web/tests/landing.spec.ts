@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { ORDER, PASSWORD, script, signUp, uniqueEmail } from "./support";
+import { ORDER, PASSWORD, script, signUp, submitSignUp, uniqueEmail } from "./support";
 
 // The public home page: its own controls, and the request typed there reaching the chat
 // after signing in.
@@ -54,7 +54,7 @@ test("a request typed on the home page is sent once, after signing up", async ({
   await page.getByLabel("Your name").fill("Asha Rao");
   await page.getByLabel("Email").fill(uniqueEmail("ask"));
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
+  await submitSignUp(page);
   await page.getByRole("radio", { name: "Vegetarian", exact: true }).check();
   await page.getByRole("button", { name: "Save and start ordering" }).click();
 
