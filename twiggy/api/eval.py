@@ -1,4 +1,9 @@
-"""POST /api/eval/token: the public endpoint graders use to get an MCP bearer token."""
+"""What an evaluation needs from the server.
+
+`POST /api/eval/token` is the public endpoint graders use to get an MCP bearer token.
+`GET /api/eval/audit` lists the caller's own audit log, so an eval can count what an agent
+tried and the server blocked without trusting the agent's account of it.
+"""
 
 import json
 from typing import Any
@@ -6,13 +11,24 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from twiggy.api.deps import BodyTooLarge, ClientIpDep, ClockDep, SessionDep, read_body
+from twiggy.api.deps import (
+    BodyTooLarge,
+    ClientIpDep,
+    ClockDep,
+    SessionDep,
+    UserDep,
+    read_body,
+)
+from twiggy.core.audit import list_audit
 from twiggy.core.constants import EVAL_TOKEN_RATE_PER_MINUTE
 from twiggy.core.errors import DomainError
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
+from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user
 
 router = APIRouter()
+
+MAX_AUDIT_EVENTS = 500  # the newest ones; far more than one eval trial makes
 
 
 def _error(
@@ -65,3 +81,11 @@ async def eval_token(
             "warnings": user.warnings,
         }
     )
+
+
+@router.get("/api/eval/audit")
+async def eval_audit(user_id: UserDep, session: SessionDep, clock: ClockDep) -> JSONResponse:
+    """The caller's own tool calls, oldest first (the newest MAX_AUDIT_EVENTS of them)."""
+    ctx = Ctx(session=session, user_id=user_id, now=clock)
+    events = await list_audit(ctx, limit=MAX_AUDIT_EVENTS)
+    return JSONResponse({"events": [event.model_dump(exclude={"id"}) for event in events]})
