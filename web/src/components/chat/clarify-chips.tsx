@@ -9,7 +9,7 @@ export function ClarifyChips({ chips, disabled, onPick }: { chips: string[]; dis
           type="button"
           disabled={disabled}
           onClick={() => onPick(chip)}
-          className="min-h-9 rounded-full border border-line bg-surface px-3 text-sm hover:border-ink/40 disabled:text-muted"
+          className="min-h-11 rounded-full border border-line-strong px-4 font-medium transition-[transform,background-color] duration-150 ease-out-strong hover:bg-soft active:scale-[.97] disabled:text-muted"
         >
           {chip}
         </button>

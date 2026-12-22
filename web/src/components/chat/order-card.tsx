@@ -1,54 +1,42 @@
 import type { Order } from "../../lib/genie-types";
-import { formatRupees } from "../../lib/profile";
+import { useMinutesLeft } from "../../lib/order-page";
+import { statusText } from "../../lib/order-words";
 import { laterOrder } from "../../lib/status-lines";
 import { useCancelOrder, useLiveOrder } from "../../lib/use-order-tracking";
-import { TrackerCard } from "./tracker-card";
-
-const STATUS: Record<Order["status"], string> = {
-  PLACED: "Placed",
-  ACCEPTED: "Accepted",
-  PREPARING: "Preparing",
-  OUT_FOR_DELIVERY: "Out for delivery",
-  DELIVERED: "Delivered",
-  CANCELLED: "Cancelled",
-};
+import { BillLines, BillTotal } from "../bill";
+import { CancelOrder } from "../cancel-order";
+import { OrderSteps } from "../order-steps";
+import { ButtonLink } from "../ui/button";
 
 /** An order the server placed, kept up to date from the live stream. Can be cancelled from here. */
 export function OrderCard({ order: placed }: { order: Order }) {
   const cancel = useCancelOrder(placed.order_id);
   const order = laterOrder(useLiveOrder(placed), cancel.result);
+  const left = useMinutesLeft(order);
   const cancelled = order.status === "CANCELLED";
   const headingId = `order-${order.order_id}`;
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-2 rounded-panel border border-line bg-surface p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id={headingId} className="font-bold">
+    <section aria-labelledby={headingId} className="card flex max-w-[32rem] flex-col gap-5">
+      <div>
+        <h3 id={headingId} className="title-section">
           {cancelled ? "Order cancelled" : "Order placed"}
         </h3>
-        <span className="text-xs text-muted">
-          {STATUS[order.status]} · {order.order_id}
-        </span>
+        <p className="text-muted">
+          {order.restaurant.name}. {left === null ? `${statusText(order.status)}.` : `About ${left} min left.`}
+        </p>
       </div>
-      <p className="text-sm">{order.restaurant.name}</p>
-      <ul className="text-sm">
-        {order.lines.map((l) => (
-          <li key={l.line_id} className="flex justify-between gap-3">
-            <span>
-              {l.quantity} × {l.name}
-            </span>
-            <span className="tabular">{formatRupees(l.line_total)}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="flex justify-between border-t border-line pt-2 text-sm font-semibold">
-        <span>Total</span>
-        <span className="tabular">{formatRupees(order.bill.total)}</span>
-      </p>
-      <p className="text-xs text-muted">
-        To {order.deliver_to.label}, {order.deliver_to.line} · about {order.eta_minutes} min
-      </p>
-      <TrackerCard order={order} cancel={cancel} />
+      {!cancelled && <OrderSteps order={order} />}
+      <BillLines lines={order.lines} />
+      <BillTotal delivery={order.bill.delivery_fee} total={order.bill.total} />
+      <div className="flex flex-wrap items-start gap-2">
+        {!cancel.asking && (
+          <ButtonLink variant="secondary" to={`/orders/${encodeURIComponent(order.order_id)}`}>
+            Track order
+          </ButtonLink>
+        )}
+        <CancelOrder order={order} cancel={cancel} />
+      </div>
     </section>
   );
 }

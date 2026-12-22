@@ -266,7 +266,7 @@ test("only the latest turn's preview can be confirmed; an older one says to ask 
   await expect(page.getByText("Happy to help.")).toBeVisible();
 
   // A typed yes now would bind to nothing, so the card must not offer Confirm either.
-  const earlier = "This preview is from earlier — ask Genie to show it again.";
+  const earlier = "This preview is from earlier. Ask Genie to show it again.";
   await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Order preview" })).toContainText(earlier);
   await page.reload();

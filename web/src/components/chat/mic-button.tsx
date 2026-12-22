@@ -19,11 +19,11 @@ export function MicButton({
       aria-pressed={listening}
       disabled={disabled && !listening}
       onClick={listening ? onStop : onStart}
-      className={`inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-line ${
-        listening ? "bg-danger text-surface" : "bg-surface text-ink hover:border-ink/40"
+      className={`inline-flex size-11 shrink-0 items-center justify-center rounded-full transition-[transform,background-color] duration-150 ease-out-strong active:scale-[.97] ${
+        listening ? "bg-danger text-canvas" : "text-ink hover:bg-soft"
       } disabled:text-muted`}
     >
-      {listening ? <Square aria-hidden="true" size={16} /> : <Mic aria-hidden="true" size={18} />}
+      {listening ? <Square aria-hidden="true" size={16} /> : <Mic aria-hidden="true" size={20} strokeWidth={1.75} />}
     </button>
   );
 }

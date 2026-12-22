@@ -1,38 +1,51 @@
-import { type FormEvent, Fragment, useCallback, useEffect, useMemo, useRef } from "react";
-import { PageHeading } from "../components/app-layout";
+import { Fragment, useCallback, useEffect, useMemo, useRef } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { CartPanel } from "../components/cart-panel";
-import { OpeningChips } from "../components/opening-chips";
 import { TurnView } from "../components/chat/message";
-import { MicButton } from "../components/chat/mic-button";
+import { Composer } from "../components/composer";
+import { OpeningChips } from "../components/opening-chips";
 import { Button } from "../components/ui/button";
-import { FormError } from "../components/ui/notice";
+import { FormError, LoadError } from "../components/ui/notice";
+import { takeAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
+import { useCartReview } from "../lib/cart-review";
 import type { Order } from "../lib/genie-types";
+import { useLive } from "../lib/live";
 import { openingChips, suggestionChips } from "../lib/opening-chips";
-import { MAX_MESSAGE_CHARS, previewStatuses, useChatReset, useGenieChat } from "../lib/use-genie-chat";
-import { useLive } from "../lib/use-live";
-import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
+import { sessionStore } from "../lib/status-lines";
+import { useTitle } from "../lib/title";
+import { previewStatuses, useChatReset, useGenieChat } from "../lib/use-genie-chat";
+import { useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
 import { useVoiceComposer } from "../lib/use-voice-composer";
 
+const START_GROUP = "Start a group order";
+
+/** Ordering by asking: the conversation, with the live cart beside it. */
 export function ChatPage() {
+  useTitle("Order");
   const chat = useGenieChat();
   const live = useLive();
+  const navigate = useNavigate();
+  const { user } = useAuth();
   const input = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLLIElement>(null);
   const { send, append, streaming } = chat;
   const blocked = streaming || chat.loading;
-  const { user } = useAuth();
   const status = useStatusLines(user?.user_id ?? "", chat.turns, chat.loading, live.orders);
-  const liveOrders = useMemo(() => new Map(live.orders.map((o) => [o.order_id, o])), [live.orders]);
   const { usual } = useUsual();
   const suggestions = useSuggestions();
   const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
   const composer = useVoiceComposer(send, blocked);
+  const newChat = useChatReset(chat.reset, status.clear);
+  const previews = useMemo(() => previewStatuses(chat.turns), [chat.turns]);
+  const review = useCartReview(live.cart);
+  useReviewOnArrival(live.cart !== null, review.start);
+  useAskFromHome(!chat.loading && !chat.loadError, composer.submit);
 
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    if (chat.turns.length > 0) end.current?.scrollIntoView({ block: "end" });
   }, [chat.turns, status.lines.length]);
 
   // Back to the box once a reply finishes (it is disabled while one streams).
@@ -43,112 +56,140 @@ export function ChatPage() {
   }, [streaming]);
 
   const onPlaced = useCallback((order: Order) => append({ type: "order", order }), [append]);
+  const onCartPlaced = useCallback(
+    (order: Order) => navigate(`/orders/${encodeURIComponent(order.order_id)}`),
+    [navigate],
+  );
 
-  function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    composer.submitDraft();
-  }
-
-  const newChat = useChatReset(chat.reset, status.clear);
-  const previews = useMemo(() => previewStatuses(chat.turns), [chat.turns]);
   const lastIndex = chat.turns.length - 1;
+  const started = chat.turns.length > 0;
+  const starting = !started && !chat.loading && !chat.loadError;
+  const beside = started || (live.cart !== null && live.cart.lines.length > 0);
+
   /** Status lines sit after the turns there were when they arrived. */
   const linesAfter = (count: number) =>
     status.lines
       .filter((l) => Math.min(l.after, chat.turns.length) === count)
       .map((l) => (
-        <li key={`${l.order_id}-${l.status}`} data-testid="status-line" className="text-sm text-muted">
+        <li key={`${l.order_id}-${l.status}`} data-testid="status-line" className="text-muted">
           {l.text}
         </li>
       ));
 
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-      <div className="flex max-w-[48rem] min-w-0 flex-1 flex-col">
-        <PageHeading title="Chat with Genie" lede="Tell Genie what you feel like eating. Nothing is ordered until you confirm.">
-          <Button
-            variant="secondary"
-            onClick={newChat.reset}
-            busy={newChat.resetting}
-            disabled={blocked || chat.turns.length === 0}
-          >
-            New chat
-          </Button>
-        </PageHeading>
-        <FormError>{newChat.error}</FormError>
-        {chat.loadError && (
-          <div className="mb-4 flex flex-col items-start gap-2">
-            <FormError>{chat.loadError}</FormError>
-            <Button variant="secondary" onClick={chat.reload}>
-              Try again
+    <div
+      className={`wrap flex flex-1 flex-col ${beside ? "nav:grid nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start nav:gap-10" : ""}`}
+    >
+      <h1 className="sr-only">Chat with Genie</h1>
+      <div
+        className={
+          started
+            ? "max-nav:contents nav:flex nav:min-h-[calc(100dvh-4.5rem)] nav:flex-col"
+            : "mx-auto flex w-full max-w-[52rem] flex-col gap-8 pt-8 pb-10 nav:pt-[9vh] nav:pb-16"
+        }
+      >
+        {starting && (
+          <h2 className="text-center text-4xl leading-[1.1] font-[650] tracking-[-0.03em] nav:text-5xl">
+            What do you feel like eating?
+          </h2>
+        )}
+        {started && (
+          <div className="flex justify-end pt-3">
+            <Button variant="quiet" className="-mr-3" onClick={newChat.reset} busy={newChat.resetting} disabled={blocked}>
+              New chat
             </Button>
           </div>
         )}
-        {chat.loading && <p className="text-sm text-muted">Loading the conversation…</p>}
-        {!chat.loading && chat.turns.length === 0 && !chat.loadError && (
-          <div className="flex flex-col gap-3">
-            <OpeningChips chips={opening} disabled={blocked} onPick={composer.submit} />
-            <p className="text-sm text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
-          </div>
-        )}
+        {newChat.error && <FormError>{newChat.error}</FormError>}
+        {chat.loadError && <LoadError onRetry={chat.reload}>{chat.loadError}</LoadError>}
+        {chat.loading && <p className="text-muted">Loading the conversation…</p>}
 
         <ol
           role="log"
           aria-label="Conversation"
           aria-live="polite"
           onClickCapture={composer.interrupt}
-          className="flex flex-col gap-6 pb-6"
+          className={started ? "flex flex-col gap-10 pt-2 pb-8 nav:flex-1" : "sr-only"}
         >
-          <LiveOrders value={liveOrders}>
-            {linesAfter(0)}
-            {chat.turns.map((turn, i) => (
-              <Fragment key={turn.key}>
-                <TurnView
-                  turn={turn}
-                  latest={i === lastIndex}
-                  live={streaming && i === lastIndex}
-                  streaming={streaming}
-                  previews={previews}
-                  onSend={composer.submit}
-                  onPlaced={onPlaced}
-                />
-                {linesAfter(i + 1)}
-              </Fragment>
-            ))}
-          </LiveOrders>
+          {linesAfter(0)}
+          {chat.turns.map((turn, i) => (
+            <Fragment key={turn.key}>
+              <TurnView
+                turn={turn}
+                latest={i === lastIndex}
+                live={streaming && i === lastIndex}
+                streaming={streaming}
+                previews={previews}
+                onSend={composer.submit}
+                onPlaced={onPlaced}
+              />
+              {linesAfter(i + 1)}
+            </Fragment>
+          ))}
+          <li ref={end} aria-hidden="true" className="-mt-10 h-px scroll-mb-44" />
         </ol>
-        <div ref={end} />
 
-        <form onSubmit={onSubmit} className="sticky bottom-0 flex items-end gap-2 border-t border-line bg-canvas py-3">
-          <label htmlFor="genie-message" className="sr-only">
-            Message Genie
-          </label>
-          <textarea
-            id="genie-message"
-            ref={input}
-            rows={2}
-            value={composer.draft}
-            maxLength={MAX_MESSAGE_CHARS}
-            disabled={blocked}
-            onChange={(e) => composer.setDraft(e.target.value)}
-            onKeyDown={composer.onKeyDown}
-            placeholder="Message Genie (Enter to send, Shift+Enter for a new line)"
-            className="min-h-11 flex-1 resize-y rounded-control border border-line bg-surface px-3 py-2 text-base disabled:bg-canvas"
-          />
-          {composer.mic && <MicButton {...composer.mic} />}
-          <Button type="submit" busy={streaming} disabled={blocked || !composer.draft.trim()}>
-            Send
-          </Button>
-        </form>
-        {composer.mic && (
-          <p role="status" className="min-h-5 text-sm text-muted">
-            {composer.status}
-          </p>
+        <div
+          className={
+            started
+              ? "z-10 bg-canvas pt-1 pb-3 max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto nav:sticky nav:bottom-0 nav:pb-7"
+              : "mx-auto w-full max-w-[44rem]"
+          }
+        >
+          <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} />
+        </div>
+
+        {starting && (
+          <>
+            <OpeningChips chips={opening} disabled={blocked} onPick={composer.submit} />
+            <div className="grid gap-1 text-center text-muted">
+              <p>Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+              <p>
+                Ordering with friends?{" "}
+                <button type="button" className="link min-h-11 text-ink" onClick={() => composer.submit(START_GROUP)}>
+                  {START_GROUP}
+                </button>
+              </p>
+            </div>
+          </>
         )}
       </div>
-      <div className="lg:sticky lg:top-6 lg:w-80 lg:shrink-0">
-        <CartPanel cart={live.cart} orders={live.orders} connected={live.connected} onCart={live.offerCart} />
-      </div>
+      <CartPanel
+        cart={live.cart}
+        orders={live.orders}
+        connected={live.connected}
+        review={review}
+        asking={[...previews.values()].includes("active")}
+        waiting={streaming}
+        onCart={live.offerCart}
+        onPlaced={onCartPlaced}
+        className={
+          beside
+            ? "max-nav:order-1 max-nav:mb-6 max-nav:has-[.plate-served]:mt-28 nav:sticky nav:top-6 nav:mt-16 nav:has-[.plate-served]:mt-32"
+            : "mx-auto w-full max-w-[24rem] pb-12"
+        }
+      />
     </div>
   );
+}
+
+/** "Review order" on a menu leads here with `{ review: true }`: open the review once. */
+function useReviewOnArrival(ready: boolean, start: () => Promise<void>): void {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const wanted = (location.state as { review?: unknown } | null)?.review === true;
+  useEffect(() => {
+    if (!wanted || !ready) return;
+    navigate(location.pathname, { replace: true, state: null });
+    void start();
+  }, [wanted, ready, start, navigate, location.pathname]);
+}
+
+/** A request typed on the home page is sent once the conversation has loaded. */
+function useAskFromHome(ready: boolean, submit: (text: string) => void): void {
+  useEffect(() => {
+    if (!ready) return;
+    const ask = takeAsk(sessionStore());
+    if (ask) submit(ask);
+  }, [ready, submit]);
 }

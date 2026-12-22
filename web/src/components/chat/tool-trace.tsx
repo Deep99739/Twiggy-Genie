@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import type { Envelope } from "../../lib/genie-types";
 import { type TraceState, toolLabel } from "./labels";
 
@@ -14,14 +15,19 @@ export function ToolTrace({ call }: { call: TraceCall }) {
   const state: TraceState = !call.end ? "running" : call.end.ok ? "done" : "error";
   const label = toolLabel(call.name, call.input, state, call.end?.result);
   return (
-    <details data-testid="tool-trace" className="text-sm">
+    <details data-testid="tool-trace" className="group min-w-0">
       <summary
-        className={`cursor-pointer select-none py-0.5 ${state === "error" ? "text-danger" : "text-muted"}`}
+        className={`inline-flex items-center gap-1.5 select-none [&::-webkit-details-marker]:hidden ${state === "error" ? "text-danger" : "text-muted"}`}
         aria-busy={state === "running" || undefined}
       >
         {label}
+        <ChevronDown
+          aria-hidden="true"
+          size={16}
+          className="shrink-0 transition-transform duration-150 ease-out-strong group-open:rotate-180"
+        />
       </summary>
-      <div className="mt-1 flex flex-col gap-2 rounded-control border border-line bg-surface p-3 text-xs">
+      <div className="mt-2 flex flex-col gap-3 rounded-control bg-soft p-4 text-sm">
         <p className="font-mono text-muted">{call.name}</p>
         <div>
           <p className="font-semibold">Input</p>

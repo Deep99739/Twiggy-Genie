@@ -16,8 +16,9 @@ describe("usualChip", () => {
   it("names the restaurant and today's total, and sends just 'my usual'", () => {
     expect(usualChip(USUAL)).toEqual({
       key: "usual",
-      label: "Your usual from Chaat Hub 1 · ₹1,343",
+      label: "Your usual from Chaat Hub 1, ₹1,343",
       message: "my usual",
+      dish: "Mysore Masala Dosa",
     });
   });
 
@@ -28,7 +29,7 @@ describe("usualChip", () => {
 });
 
 describe("openingChips", () => {
-  const other: OpeningChip = { key: "s1", label: "Something warm", message: "something warm" };
+  const other: OpeningChip = { key: "s1", label: "Something warm", message: "something warm", dish: null };
 
   it("puts the usual first", () => {
     expect(openingChips(USUAL, [other]).map((c) => c.key)).toEqual(["usual", "s1"]);
@@ -45,15 +46,20 @@ describe("suggestionChips", () => {
 
   it("shows each headline and sends 'Show me <headline>'", () => {
     expect(suggestionChips([suggestion("Quick lunch")])).toEqual([
-      { key: "suggestion-0", label: "Quick lunch", message: "Show me Quick lunch" },
+      { key: "suggestion-0", label: "Quick lunch", message: "Show me Quick lunch", dish: null },
     ]);
+  });
+
+  it("pictures the first dish there is a photo of, ignoring anything malformed", () => {
+    const dishes = [null, 7, {}, { name: 3 }, { name: "Lemon Rice" }, { name: "Idli Sambar (Special)" }];
+    expect(suggestionChips([{ headline: "Quick lunch", reason: "r", dishes }])[0]?.dish).toBe("Idli Sambar (Special)");
   });
 
   it("keeps at most three, after the usual", () => {
     const four = ["A", "B", "C", "D"].map(suggestion);
     expect(suggestionChips(four).map((c) => c.label)).toEqual(["A", "B", "C"]);
     expect(openingChips(USUAL, suggestionChips(four)).map((c) => c.label)).toEqual([
-      "Your usual from Chaat Hub 1 · ₹1,343",
+      "Your usual from Chaat Hub 1, ₹1,343",
       "A",
       "B",
       "C",

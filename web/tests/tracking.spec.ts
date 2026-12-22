@@ -231,6 +231,7 @@ test("status lines never carry over to the next user on the same tab", async ({ 
   const restaurant = ((await statusLines(page).first().textContent()) ?? "").replace(/ accepted your order$/, "");
   expect(restaurant).not.toBe("");
 
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Log out" }).click();
   await expect(page).toHaveURL(/\/login/);
   // Logout forgets A's record in this tab.

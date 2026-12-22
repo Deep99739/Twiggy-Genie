@@ -1,119 +1,167 @@
+import { useEffect, useRef } from "react";
+import { Link } from "react-router";
 import { MAX_QTY_PER_LINE, useCartEdits } from "../lib/cart-edit";
-import { lineFor } from "../lib/group";
+import type { CartReview } from "../lib/cart-review";
+import { pictured } from "../lib/dishes";
 import type { Order } from "../lib/genie-types";
+import { lineFor } from "../lib/group";
+import { statusText } from "../lib/order-words";
 import { formatRupees } from "../lib/profile";
+import type { CartLine } from "../lib/types";
 import type { CartView } from "../lib/use-live";
+import { BillTotal } from "./bill";
+import { ConfirmCard } from "./chat/confirm-card";
 import { Button } from "./ui/button";
-
-const STATUS_TEXT: Record<Order["status"], string> = {
-  PLACED: "Placed",
-  ACCEPTED: "Accepted",
-  PREPARING: "Preparing",
-  OUT_FOR_DELIVERY: "Out for delivery",
-  DELIVERED: "Delivered",
-  CANCELLED: "Cancelled",
-};
+import { DietMark } from "./ui/diet-mark";
+import { Plate } from "./ui/plate";
+import { Stepper } from "./ui/stepper";
 
 interface CartPanelProps {
   cart: CartView | null;
   orders: Order[];
   connected: boolean;
+  review: CartReview;
+  /** The conversation is already asking for a yes: that is the main action, not this one. */
+  asking: boolean;
+  /** Genie is answering, and may be changing this cart. */
+  waiting: boolean;
   /** A cart the server returned for an edit made here. */
   onCart: (cart: CartView) => void;
+  onPlaced: (order: Order) => void;
+  className?: string;
 }
 
 /** The live cart: only what the server last said, with buttons that ask it to change. */
-export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
-  // Lines with a change in flight; each stays disabled until its own answer arrives.
-  const { pending, error, setQuantity } = useCartEdits(onCart);
+export function CartPanel({ cart, orders, connected, review, asking, waiting, onCart, onPlaced, className = "" }: CartPanelProps) {
+  const panel = useRef<HTMLElement>(null);
+  const filled = cart !== null && cart.lines.length > 0;
+  const { preview } = review;
+
+  // On a phone the cart sits below the conversation: bring the review into view.
+  useEffect(() => {
+    const el = panel.current;
+    if (!preview || !el) return;
+    const { top } = el.getBoundingClientRect();
+    if (top < 0 || top > innerHeight / 2) el.scrollIntoView({ block: "start" });
+  }, [preview]);
 
   return (
-    <aside aria-label="Your cart" className="flex flex-col gap-3 rounded-panel border border-line bg-surface p-4 text-sm">
-      <h2 className="font-bold">Your cart</h2>
-      {cart === null ? (
-        <p className="text-muted">{connected ? "Loading your cart…" : "Connecting…"}</p>
-      ) : cart.lines.length === 0 ? (
-        <p className="text-muted">Your cart is empty. Ask Genie for something.</p>
+    <aside ref={panel} aria-label="Your cart" className={`scroll-mt-28 ${className}`}>
+      {filled ? (
+        <div className="card">
+          <Plate
+            key={pictured(cart.lines.map((l) => l.name))}
+            name={pictured(cart.lines.map((l) => l.name))}
+            size="large"
+            className="plate-served"
+          />
+          {preview ? (
+            <>
+              <ConfirmCard
+                key={preview.confirmation_id}
+                preview={preview}
+                stage="confirm"
+                status="active"
+                disabled={waiting}
+                onPlaced={onPlaced}
+                onRefresh={review.start}
+                className=""
+              />
+              <Button variant="quiet" className="mt-3 w-full" onClick={review.close}>
+                Change the cart
+              </Button>
+            </>
+          ) : (
+            <CartContents cart={cart} review={review} asking={asking} waiting={waiting} onCart={onCart} />
+          )}
+        </div>
       ) : (
-        <>
-          {cart.restaurant && <h3 className="font-semibold">{cart.restaurant.name}</h3>}
-          <ul className="flex flex-col gap-2">
-            {cart.lines.map((line) => {
-              const busy = pending.has(line.line_id);
-              const forWhom = lineFor(line);
-              const label = forWhom === null ? line.name : `${line.name} for ${forWhom}`;
-              return (
-                <li key={line.line_id} className="flex flex-col gap-1">
-                  <div className="flex justify-between gap-2">
-                    <span>
-                      {line.name}
-                      {/* A guest's name: plain text only. */}
-                      {forWhom !== null && <span className="text-muted"> for {forWhom}</span>}
-                    </span>
-                    <span className="tabular">{formatRupees(line.line_total)}</span>
-                  </div>
-                  <div className="flex items-center gap-2" aria-busy={busy || undefined}>
-                    <Button
-                      variant="secondary"
-                      aria-label={`Decrease ${label}`}
-                      disabled={busy || line.quantity <= 1}
-                      onClick={() => setQuantity(line, line.quantity - 1)}
-                    >
-                      −
-                    </Button>
-                    <output aria-label={`Quantity of ${label}`} className="tabular min-w-6 text-center">
-                      {line.quantity}
-                    </output>
-                    <Button
-                      variant="secondary"
-                      aria-label={`Increase ${label}`}
-                      disabled={busy || line.quantity >= MAX_QTY_PER_LINE}
-                      onClick={() => setQuantity(line, line.quantity + 1)}
-                    >
-                      +
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      aria-label={`Remove ${label}`}
-                      disabled={busy}
-                      onClick={() => setQuantity(line, 0)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          <dl className="grid grid-cols-[1fr_auto] gap-x-3 border-t border-line pt-2">
-            <dt>Delivery</dt>
-            <dd className="tabular">{formatRupees(cart.bill.delivery_fee)}</dd>
-            <dt className="font-semibold">Total</dt>
-            <dd className="tabular font-semibold" data-testid="cart-total">
-              {formatRupees(cart.bill.total)}
-            </dd>
-          </dl>
-          {cart.eta_minutes !== null && <p className="text-muted">Arrives in about {cart.eta_minutes} min</p>}
-        </>
-      )}
-      {error && (
-        <p role="alert" className="text-danger">
-          {error}
+        <p className="text-center text-muted">
+          {cart ? "Your cart is empty. Ask Genie for something." : connected ? "Loading your cart…" : "Connecting…"}
         </p>
       )}
-      {orders.length > 0 && (
-        <div className="border-t border-line pt-2">
-          <h3 className="font-semibold">Recent orders</h3>
-          <ul aria-live="polite">
-            {orders.map((o) => (
-              <li key={o.order_id} className="flex justify-between gap-2">
-                <span>{o.restaurant.name}</span>
-                <span>{STATUS_TEXT[o.status]}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {orders.length > 0 && <RecentOrders orders={orders} />}
     </aside>
+  );
+}
+
+function CartContents({
+  cart,
+  review,
+  asking,
+  waiting,
+  onCart,
+}: { cart: CartView } & Pick<CartPanelProps, "review" | "asking" | "waiting" | "onCart">) {
+  // Lines with a change in flight; each stays disabled until its own answer arrives.
+  const { pending, error, setQuantity } = useCartEdits(onCart);
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h2 className="title-section">Your cart</h2>
+        {cart.restaurant && <h3 className="text-muted">{cart.restaurant.name}</h3>}
+      </div>
+      <ul className="border-y border-line">
+        {cart.lines.map((line) => (
+          <CartRow key={line.line_id} line={line} busy={pending.has(line.line_id)} onChange={(q) => setQuantity(line, q)} />
+        ))}
+      </ul>
+      <BillTotal delivery={cart.bill.delivery_fee} total={cart.bill.total} totalTestId="cart-total" />
+      {cart.eta_minutes !== null && <p className="text-muted">Arrives in about {cart.eta_minutes} min</p>}
+      {(error ?? review.error) && (
+        <p role="alert" className="text-danger">
+          {error ?? review.error}
+        </p>
+      )}
+      <Button
+        variant={asking ? "secondary" : "primary"}
+        busy={review.busy}
+        disabled={waiting || pending.size > 0}
+        onClick={() => void review.start()}
+      >
+        Review order
+      </Button>
+    </div>
+  );
+}
+
+function CartRow({ line, busy, onChange }: { line: CartLine; busy: boolean; onChange: (quantity: number) => void }) {
+  const who = lineFor(line);
+  const label = who === null ? line.name : `${line.name} for ${who}`;
+  return (
+    <li className="grid gap-2 border-t border-line py-4 first:border-t-0">
+      <div className="grid grid-cols-[auto_1fr_auto] items-baseline gap-x-3">
+        <DietMark type={line.veg_type} size={14} labelled />
+        <span className="min-w-0">
+          {line.name}
+          {/* A guest's name: plain text only. */}
+          {who !== null && <span className="text-muted"> for {who}</span>}
+        </span>
+        <span className="tabular">{formatRupees(line.line_total)}</span>
+      </div>
+      <div className="flex items-center justify-between pl-6.5">
+        <Stepper name={label} quantity={line.quantity} min={1} max={MAX_QTY_PER_LINE} busy={busy} onChange={onChange} />
+        <Button variant="quiet" aria-label={`Remove ${label}`} disabled={busy} onClick={() => onChange(0)}>
+          Remove
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function RecentOrders({ orders }: { orders: Order[] }) {
+  return (
+    <div className="mt-8">
+      <h2 className="mb-1 font-semibold">Recent orders</h2>
+      <ul aria-live="polite">
+        {orders.map((o) => (
+          <li key={o.order_id} className="border-t border-line first:border-t-0">
+            <Link to={`/orders/${encodeURIComponent(o.order_id)}`} className="flex min-h-11 items-center justify-between gap-3">
+              <span className="link">{o.restaurant.name}</span>
+              <span className="text-muted">{statusText(o.status)}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

@@ -40,7 +40,7 @@ test("the usual comes first and sends just 'my usual'", async ({ page }) => {
   await orderDosa(page);
   await orderDosa(page);
   const expected = await openChat(page);
-  await expect(chips(page)).toHaveText(["Your usual from Chaat Hub 1 · ₹343", ...expected]);
+  await expect(chips(page)).toHaveText(["Your usual from Chaat Hub 1, ₹343", ...expected]);
 
   await script(page, { intent: ORDER, steps: [{ text: "Your usual, coming up." }] });
   await chips(page).first().click();
