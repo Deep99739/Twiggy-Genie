@@ -250,6 +250,23 @@ async def test_go_ahead_after_genies_own_question_is_acted_on(chat: Chat, token:
     assert len(third.of("clarify")) == 1
 
 
+async def test_the_opening_question_is_asked_once_until_an_order(chat: Chat, token: str):
+    """No dessert under ₹150; "go ahead"; "you choose"; still none; "go ahead": the same
+    question again would send the user round in a circle."""
+    vague = {**ORDER, "has_target": False}
+    first = await chat(token, "something nice", {"intent": vague})
+    assert len(first.of("clarify")) == 1
+    says = {"steps": [{"text": "The closest is Gulab Jamun at ₹175."}]}
+    await chat(token, "you choose", {"intent": vague, **says})
+    third = await chat(token, "go ahead", {"intent": vague, "steps": [{"text": "On it."}]})
+    assert third.of("clarify") == [] and third.text == "On it."
+
+    # An order closes the matter, so the next vague request is asked about again.
+    await previewed(chat, token)
+    assert (await chat(token, "yes")).of("order")
+    assert len((await chat(token, "something nice", {"intent": vague})).of("clarify")) == 1
+
+
 async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Orders):
     t = await chat(
         token,

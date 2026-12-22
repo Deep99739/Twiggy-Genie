@@ -84,6 +84,24 @@ EMPTY: dict[str, Any] = dict(
             "ask:what",
         ),
         (
+            "go ahead and order it, dishes just offered",
+            {**BASE, "has_target": False, "refers_to_previous": True},
+            {**EMPTY, "offered_dishes_last_turn": True},
+            "act",
+        ),
+        (
+            "something nice, dishes just offered",
+            {**BASE, "has_target": False},
+            {**EMPTY, "offered_dishes_last_turn": True},
+            "ask:what",
+        ),
+        (
+            "vague again, asked two turns ago",
+            {**BASE, "has_target": False},
+            {**EMPTY, "asked_what_before": True},
+            "act",
+        ),
+        (
             "a question with no target",
             {**BASE, "kind": "question", "has_target": False},
             EMPTY,

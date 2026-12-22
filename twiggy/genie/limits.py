@@ -45,5 +45,5 @@ def limit_hint(limit: int | None) -> str | None:
         f"Earlier in this chat the user set a price limit of ₹{limit:,}. It still holds, even "
         f'after "you choose" or "anything", unless this message changes it: pass max_price '
         f"{limit} in every search. If nothing fits, add nothing: say so, name one dish just "
-        "above the limit with its price, and ask."
+        "above the limit with its price, and ask if they want it instead."
     )

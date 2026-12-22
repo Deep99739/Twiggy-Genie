@@ -7,7 +7,9 @@ The model never decides whether to ask. The rules, in order:
    points back at an order, not at the cart.
 2. The message edits the cart or points back at something ("make it two"), the cart is
    empty and nothing was offered last turn: ask what it refers to.
-3. An order with no target and no constraints ("something nice"): ask what they want.
+3. An order with no target and no constraints ("something nice"): ask what they want, once
+   until an order is placed. Not after dishes were offered last turn, if the message points
+   back at them ("go ahead and order it"): the model knows what was discussed.
 4. Otherwise act.
 
 Genie never asks about quantity (default 1), spice, restaurant choice or address: it acts
@@ -43,6 +45,7 @@ class TurnState:
     offered_dishes_last_turn: bool
     asked_last_turn: bool
     has_past_orders: bool
+    asked_what_before: bool = False  # in this chat, since the last order
 
 
 @dataclass
@@ -78,6 +81,13 @@ def decide(intent: Intent, state: TurnState) -> Decision:
             ),
             chips=[REPEAT_CHIP] if state.has_past_orders else [],
         )
-    if intent.kind == "order" and not intent.has_target and not intent.has_constraints:
+    follows_up = intent.refers_to_previous and state.offered_dishes_last_turn
+    if (
+        intent.kind == "order"
+        and not intent.has_target
+        and not intent.has_constraints
+        and not follows_up
+        and not state.asked_what_before
+    ):
         return Decision(action="ask", slot="what", question=WHAT_QUESTION, chips=list(WHAT_CHIPS))
     return Decision(action="act")
