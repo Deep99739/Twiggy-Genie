@@ -12,16 +12,8 @@ export interface ShowcaseDish {
   restaurant: string;
   city: string;
   price: number;
-  /** Minutes to cook, without the ride. */
-  minutes: number;
   veg: boolean;
   allergens: readonly Allergen[];
-  /** What somebody might type to find it: short, as it is typed out in the search box. */
-  ask: string;
-  /** What the request asked for and the dish meets, in the order card. */
-  checks: readonly string[];
-  /** The circle behind the plate. */
-  disc: "tomato" | "gold" | "rose" | "pink";
 }
 
 export const SHOWCASE: readonly ShowcaseDish[] = [
@@ -31,12 +23,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Tiffin Express 76",
     city: "Hyderabad",
     price: 228,
-    minutes: 12,
     veg: false,
     allergens: [],
-    ask: "Chicken biryani under ₹250",
-    checks: ["Under ₹250"],
-    disc: "tomato",
   },
   {
     dish_id: "D2114",
@@ -44,12 +32,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Sweet Corner 85",
     city: "Bengaluru",
     price: 272,
-    minutes: 12,
     veg: true,
     allergens: [],
-    ask: "Spicy veg dosa under ₹300",
-    checks: ["Vegetarian", "Under ₹300"],
-    disc: "gold",
   },
   {
     dish_id: "D2227",
@@ -57,12 +41,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Tiffin Junction 90",
     city: "Chennai",
     price: 272,
-    minutes: 10,
     veg: true,
     allergens: [],
-    ask: "Light breakfast, not spicy",
-    checks: ["Vegetarian", "Not spicy"],
-    disc: "rose",
   },
   {
     dish_id: "D1832",
@@ -70,12 +50,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Desi Kitchen 74",
     city: "Mumbai",
     price: 272,
-    minutes: 12,
     veg: true,
     allergens: [],
-    ask: "Crisp vegetarian snack",
-    checks: ["Vegetarian", "Cooks in 12 minutes"],
-    disc: "tomato",
   },
   {
     dish_id: "D1152",
@@ -83,12 +59,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Coastal Point 47",
     city: "Pune",
     price: 100,
-    minutes: 20,
     veg: true,
     allergens: ["dairy", "gluten"],
-    ask: "Dessert under ₹150",
-    checks: ["Vegetarian", "Under ₹150"],
-    disc: "pink",
   },
   {
     dish_id: "D0211",
@@ -96,21 +68,33 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     restaurant: "Dragon Express 9",
     city: "Delhi",
     price: 272,
-    minutes: 20,
     veg: true,
     allergens: ["dairy", "gluten"],
-    ask: "Filling veg breakfast",
-    checks: ["Vegetarian"],
-    disc: "gold",
   },
 ];
 
-/** What the order card says about a dish's allergens: who is asking is not known yet, so
- * it never says a dish is safe for them. */
-export function allergenFact(allergens: readonly Allergen[]): string {
-  const names = allergens.map((a) => a.replaceAll("_", " "));
-  return names.length > 0 ? `Contains ${names.join(" and ")}` : "No listed allergens";
-}
+/** What people ask for in the home page's opening, and the dish that is drawn for it. */
+export const ASKS: readonly { words: string; dish: string }[] = [
+  { words: "Vada pav under ₹100", dish: "Vada Pav" },
+  { words: "Hot medu vada for breakfast", dish: "Medu Vada" },
+  { words: "Gulab jamun under ₹150", dish: "Gulab Jamun" },
+  { words: "Masala dosa under ₹200", dish: "Masala Dosa" },
+  { words: "Pani puri, very spicy", dish: "Pani Puri" },
+  { words: "Chicken biryani under ₹250", dish: "Hyderabadi Chicken Biryani" },
+];
+
+/** The order made in the chat on the home page's phone, with the bill the server gives it. */
+export const PHONE_ORDER = {
+  dish_id: "D0416",
+  name: "Butter Chicken",
+  restaurant: "Masala Kitchen 17",
+  city: "Pune",
+  rating: 4.9,
+  price: 286,
+  delivery: 0,
+  /** Until it arrives. */
+  minutes: 27,
+} as const;
 
 export type ShowcaseRule = "veg" | "dairy" | "gluten";
 

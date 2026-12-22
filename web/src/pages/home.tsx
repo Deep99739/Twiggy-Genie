@@ -4,40 +4,31 @@ import { Link, useNavigate } from "react-router";
 import { AccountMenu } from "../components/account-menu";
 import { SkipLink } from "../components/app-layout";
 import { PhoneScene } from "../components/phone-scene";
-import { RuleList } from "../components/rule-list";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
 import { platePhoto, platePhotoSet } from "../lib/dishes";
-import { formatRupees } from "../lib/profile";
-import { SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, allergenFact, showcaseProblem } from "../lib/showcase";
+import { ASKS, SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
-import { prefersStill, useDishes, useOpening, usePhoneChat } from "../lib/use-home-show";
+import { type Asking, prefersStill, useAsking, usePhoneChat } from "../lib/use-home-show";
 import "./home.css";
+
+const ASKED: readonly Asking[] = ASKS.map((a) => ({ words: a.words, photo: platePhoto(a.dish, "large") }));
 
 /** The public home page. Typing a request here opens the chat with it, after signing in. */
 export function HomePage() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
-  const { now, paused, picked, pick, next, togglePaused } = useDishes(SHOWCASE.length);
   const [text, setText] = useState("");
-  const [writing, setWriting] = useState(false);
+  const [paused, setPaused] = useState(prefersStill);
   const box = useRef<HTMLInputElement>(null);
-  const dish = SHOWCASE[now] ?? SHOWCASE[0];
-  // Somebody using the box has it to themselves: the examples stop.
-  const inUse = writing || text !== "";
-  const opening = useOpening({ request: dish?.ask ?? "", now, paused, picked, stay: picked || inUse, next });
-  const phone = usePhoneChat({ now, paused, picked, next });
-  if (!dish) return null;
-
-  function ask(request: string) {
-    saveAsk(sessionStore(), request);
-    navigate("/chat");
-  }
+  const asking = useAsking(ASKED, paused);
+  const phone = usePhoneChat(paused);
 
   function onFind(e: FormEvent) {
     e.preventDefault();
-    if (text.trim()) ask(text.trim());
-    else box.current?.focus();
+    if (!text.trim()) return box.current?.focus();
+    saveAsk(sessionStore(), text.trim());
+    navigate("/chat");
   }
 
   return (
@@ -49,100 +40,63 @@ export function HomePage() {
             Twiggy
           </Link>
           <nav aria-label="Main">
-            <button type="button" className="home-pause" aria-label={paused ? "Play motion" : "Pause motion"} onClick={togglePaused}>
-              {paused ? (
-                <Play aria-hidden="true" size={18} fill="currentColor" strokeWidth={0} />
-              ) : (
-                <Pause aria-hidden="true" size={18} fill="currentColor" strokeWidth={0} />
-              )}
-            </button>
             <Link to="/connect" className="home-connect">
               Connect Claude
             </Link>
             <Link to={user ? "/chat" : "/login"} className={`home-enter ${loading ? "invisible" : ""}`}>
               {user ? "Open Twiggy" : "Log in"}
             </Link>
-            {user && <AccountMenu user={user} onDark />}
+            {user && <AccountMenu user={user} />}
           </nav>
         </div>
       </header>
 
       <main id="main" tabIndex={-1} className="outline-none">
-        <section className="home-open" ref={opening.section}>
-          <div className="home-wide">
-            <div className="home-words">
-              <h1>Order food by asking</h1>
-              <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
-              <form className="home-find" onSubmit={onFind}>
-                <div className="home-box" data-example={!inUse || undefined}>
-                  <input
-                    ref={box}
-                    aria-label="What do you feel like eating?"
-                    placeholder="Spicy, veg, under ₹300"
-                    maxLength={MAX_ASK_CHARS}
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    onFocus={() => setWriting(true)}
-                    onBlur={() => setWriting(false)}
-                  />
-                  {/* An example being typed. The box itself is empty until somebody writes in it. */}
-                  <span className="home-example" aria-hidden="true">
-                    <span className="home-caret" />
-                    <span ref={opening.words} />
-                  </span>
-                </div>
-                <button type="submit" className="home-cta" data-tone="gold">
-                  Find food
-                </button>
-              </form>
-              <div className="home-picks" role="group" aria-label="Choose a plate">
-                {SHOWCASE.map((d, i) => (
-                  <button key={d.name} type="button" aria-pressed={i === now} aria-label={`Show ${d.name}`} onClick={() => pick(i)}>
-                    <img src={platePhoto(d.name)} alt="" width={56} height={56} />
-                  </button>
-                ))}
-              </div>
-              <p className="home-name" key={dish.name}>
-                <b>{dish.name}</b> {formatRupees(dish.price)} in {dish.city}
-              </p>
-            </div>
-            <div className="home-pic">
-              <div className="home-disc" data-tone={dish.disc} />
-              <div className="home-stage" ref={opening.stage}>
-                <canvas ref={opening.canvas} aria-hidden="true" />
-                {SHOWCASE.map((d, i) => (
-                  <img
-                    key={d.name}
-                    data-on={i === now || undefined}
-                    src={platePhoto(d.name, "large")}
-                    alt={i === now ? d.name : ""}
-                    aria-hidden={i !== now}
-                    fetchPriority={i === 0 ? "high" : "low"}
-                    width={600}
-                    height={600}
-                  />
-                ))}
-              </div>
-            </div>
+        <section className="home-open">
+          <div className="home-words">
+            <h1>Order food by asking</h1>
+            <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
+            <form className="home-find" onSubmit={onFind}>
+              <input
+                ref={box}
+                aria-label="What do you feel like eating?"
+                placeholder="Spicy, veg, under ₹300"
+                maxLength={MAX_ASK_CHARS}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+              <button type="submit" className="home-cta">
+                Find food
+              </button>
+            </form>
+          </div>
+          <div className="home-asking" ref={asking.panel}>
+            <canvas ref={asking.canvas} aria-hidden="true" />
+            {asking.flat && <img src={asking.flat} alt="" width={600} height={600} />}
+            <p aria-hidden="true">
+              <span ref={asking.words} />
+              <span className="home-caret" />
+            </p>
+            <button type="button" aria-label={paused ? "Play motion" : "Pause motion"} onClick={() => setPaused(!paused)}>
+              {paused ? (
+                <Play aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <Pause aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
+              )}
+            </button>
           </div>
         </section>
 
         <section className="home-once">
           <div className="home-wide">
-            <h2>Ask once. Get one good answer.</h2>
-            <PhoneScene dish={dish} step={phone.step} ref={phone.scene} />
-            <div className="home-answer" key={dish.name}>
-              <h3>
-                {dish.name} <span className="tabular">{formatRupees(dish.price)}</span>
-              </h3>
+            <div>
+              <h2>One chat, from craving to order</h2>
               <p>
-                {dish.restaurant}, {dish.city}. {allergenFact(dish.allergens)}.
+                Twiggy asks when it needs to, then shows you the full bill. Nothing is ordered until you confirm it, and
+                anything above ₹2,000 is asked twice.
               </p>
-              <RuleList className="my-6" rules={dish.checks.map((text) => ({ ok: true, text }))} />
-              <button type="button" className="home-cta" onClick={() => ask(dish.ask)}>
-                Order this
-              </button>
             </div>
+            <PhoneScene step={phone.step} ref={phone.scene} />
           </div>
         </section>
 
@@ -228,8 +182,7 @@ function RulesSection() {
           })}
         </ul>
         <p className="home-after">
-          <span aria-live="polite">{left === SHOWCASE.length ? "All six" : left} of these can be ordered.</span> If a
-          total goes above your budget, or above ₹2,000, Twiggy asks you a second time.
+          <span aria-live="polite">{left === SHOWCASE.length ? "All six" : left} of these can be ordered.</span>
         </p>
       </div>
     </section>

@@ -24,7 +24,7 @@ export function BareLayout({ children }: { children: ReactNode }) {
 
 /** Log in and sign up: the form on the left; on the right what Twiggy is for, as one real
  * dish from the catalogue and the words that find it. */
-export function PlateLayout({ dish, tone, children }: { dish: string; tone: "tomato" | "gold"; children: ReactNode }) {
+export function PlateLayout({ dish, ask, tone, children }: { dish: string; ask: string; tone: "tomato" | "gold"; children: ReactNode }) {
   const example = SHOWCASE.find((d) => d.name === dish);
   return (
     <div className="grid min-h-dvh nav:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
@@ -42,7 +42,7 @@ export function PlateLayout({ dish, tone, children }: { dish: string; tone: "tom
           className={`sticky top-3 flex h-[calc(100dvh-1.5rem)] min-h-[40rem] flex-col items-center justify-center gap-8 overflow-clip rounded-[1.75rem] p-8 ${tone === "tomato" ? "bg-tomato" : "bg-gold"}`}
         >
           {example && (
-            <p className="rounded-[1.25rem_1.25rem_0.375rem_1.25rem] bg-ink px-5 py-3 text-lg font-medium text-canvas">{example.ask}</p>
+            <p className="rounded-[1.25rem_1.25rem_0.375rem_1.25rem] bg-ink px-5 py-3 text-lg font-medium text-canvas">{ask}</p>
           )}
           <Plate name={dish} size="large" className="aspect-square h-auto max-h-[56dvh] w-[min(80%,31rem)] drop-shadow-[0_20px_26px_#2a0d0a4d]" />
           {example && (

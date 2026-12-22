@@ -48,7 +48,7 @@ export function App() {
         path="/login"
         element={
           <Guard area="public">
-            <PlateLayout dish="Hyderabadi Chicken Biryani" tone="tomato">
+            <PlateLayout dish="Hyderabadi Chicken Biryani" ask="Chicken biryani under ₹250" tone="tomato">
               <LoginPage />
             </PlateLayout>
           </Guard>
@@ -58,7 +58,7 @@ export function App() {
         path="/signup"
         element={
           <Guard area="public">
-            <PlateLayout dish="Mysore Masala Dosa" tone="gold">
+            <PlateLayout dish="Mysore Masala Dosa" ask="Spicy veg dosa under ₹300" tone="gold">
               <SignupPage />
             </PlateLayout>
           </Guard>

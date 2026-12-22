@@ -17,9 +17,8 @@ export function Initial({ name, className = "size-9" }: { name: string; classNam
 const ITEM =
   "flex min-h-11 w-full items-center gap-3 rounded-control px-3 text-left font-medium transition-colors duration-150 hover:bg-soft";
 
-/** Who is signed in, and the way out. The browser closes it on Escape or a click elsewhere.
- * `onDark` is for the home page's brown header. */
-export function AccountMenu({ user, onDark = false }: { user: Me; onDark?: boolean }) {
+/** Who is signed in, and the way out. The browser closes it on Escape or a click elsewhere. */
+export function AccountMenu({ user }: { user: Me }) {
   const id = useId();
   const menu = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -47,10 +46,10 @@ export function AccountMenu({ user, onDark = false }: { user: Me; onDark?: boole
         popoverTarget={id}
         onClick={place}
         aria-label={`Account: ${user.name}`}
-        className={`flex min-h-11 items-center gap-1.5 rounded-full pr-1 transition-colors duration-150 ${onDark ? "hover:bg-white/10" : "hover:bg-soft"}`}
+        className="flex min-h-11 items-center gap-1.5 rounded-full pr-1 transition-colors duration-150 hover:bg-soft"
       >
         <Initial name={user.name} />
-        <ChevronDown aria-hidden="true" size={16} strokeWidth={2} className={onDark ? "text-white" : "text-muted"} />
+        <ChevronDown aria-hidden="true" size={16} strokeWidth={2} className="text-muted" />
       </button>
       <div
         ref={menu}

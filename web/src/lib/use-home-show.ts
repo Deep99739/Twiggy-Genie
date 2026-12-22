@@ -1,10 +1,11 @@
-// What moves on the home page. The opening and the phone further down show the same dish;
-// whichever is on screen moves it on. Nothing moves when it is paused, out of view, in a
-// background tab, or when the visitor asked their system for less motion.
+// What moves on the home page: the opening, and the phone further down. Nothing moves when
+// it is paused, out of view, in a background tab, or when the visitor asked their system
+// for less motion.
 
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { type DotField, drawDots, readDots } from "./plate-dots";
-import { holdStart, pickStart, showFrame } from "./plate-show";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { askingFrame } from "./asking-show";
+import { type DishCanvas, createDishCanvas } from "./dish-canvas";
+import { LAST_STEP, PHONE_CHAT } from "./phone-chat";
 
 export function prefersStill(): boolean {
   return matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -23,149 +24,127 @@ function useOnScreen(element: RefObject<Element | null>, share: number): boolean
   return on;
 }
 
-/** Which of the dishes is showing, and what may change it. */
-export function useDishes(count: number) {
-  const [now, setNow] = useState(0);
-  const [paused, setPaused] = useState(prefersStill);
-  const [picked, setPicked] = useState(false);
-  return {
-    now,
-    paused,
-    /** Somebody chose this dish: it stays. */
-    picked,
-    pick: useCallback((i: number) => {
-      setPicked(true);
-      setNow(i);
-    }, []),
-    next: useCallback(() => setNow((i) => (i + 1) % count), [count]),
-    togglePaused: useCallback(() => {
-      setPaused((p) => !p);
-      setPicked(false);
-    }, []),
-  };
+export interface Asking {
+  /** The words somebody types, and the photo of what they get. */
+  words: string;
+  photo: string;
 }
 
-interface OpeningOptions {
-  /** The request of the dish showing. */
-  request: string;
+interface Turn {
   now: number;
-  paused: boolean;
-  /** Stay on this dish once it is whole. */
-  stay: boolean;
-  picked: boolean;
-  next: () => void;
+  /** The dish before this one; null for the first. */
+  last: number | null;
+  ms: number;
+  seconds: number;
 }
 
-/** Runs the opening's clock. The words, the dots and the photo are written straight to the
- * page: they change on every frame. */
-export function useOpening({ request, now, paused, stay, picked, next }: OpeningOptions) {
-  const section = useRef<HTMLElement>(null);
+/** Runs the opening's clock. The words and the picture are written straight to the page:
+ * they change on every frame. `flat` is the photo to show where the browser has no WebGL. */
+export function useAsking(asked: readonly Asking[], paused: boolean) {
+  const panel = useRef<HTMLDivElement>(null);
   const words = useRef<HTMLSpanElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const fields = useRef(new Map<number, DotField | null>());
-  const clock = useRef({ dish: -1, ms: 0 });
-  const onScreen = useOnScreen(section, 0.4);
-  const staying = useRef(stay);
+  const picture = useRef<DishCanvas | null>(null);
+  const photos = useRef(new Map<number, HTMLImageElement>());
+  const turn = useRef<Turn>({ now: 0, last: null, ms: 0, seconds: 0 });
+  const [flat, setFlat] = useState<string | null>(null);
+  const onScreen = useOnScreen(panel, 0.25);
+
   useEffect(() => {
-    staying.current = stay;
-  }, [stay]);
+    if (!canvas.current) return;
+    const made = createDishCanvas(canvas.current);
+    picture.current = made;
+    if (!made) setFlat(asked[turn.current.now]?.photo ?? null);
+    return () => {
+      made?.dispose();
+      picture.current = null;
+    };
+  }, [asked]);
 
   useEffect(() => {
     const text = words.current;
-    const plates = stage.current;
-    const board = canvas.current;
-    if (!text || !plates || !board) return;
-    const letters = [...request];
-    const show = (count: number, photo: number) => {
-      const typed = letters.slice(0, count).join("");
-      if (text.textContent !== typed) text.textContent = typed;
-      plates.style.setProperty("--photo", String(photo));
-    };
-
-    if (paused) {
-      clock.current = { dish: now, ms: holdStart(letters.length) };
-      show(letters.length, 1);
-      board.width = 0;
-      return;
-    }
-    if (clock.current.dish !== now) {
-      const again = clock.current.dish !== -1;
-      clock.current = { dish: now, ms: picked && again ? pickStart(letters.length) : 0 };
-      show(showFrame(clock.current.ms, letters.length).letters, 0);
-    }
-    if (!onScreen) return;
-
+    if (!text) return;
+    const at = turn.current;
     let frame = 0;
-    let last: number | null = null;
     let stopped = false;
+
+    const load = async (i: number) => {
+      const source = asked[i]?.photo;
+      if (!source || photos.current.has(i)) return;
+      const photo = new Image();
+      photo.src = source;
+      await photo.decode().catch(() => undefined);
+      photos.current.set(i, photo);
+    };
+    const draw = (swap: number) => {
+      const next = photos.current.get(at.now);
+      const last = at.last === null ? null : (photos.current.get(at.last) ?? null);
+      if (next) picture.current?.draw({ last, next, swap, seconds: at.seconds });
+    };
+    const write = (typed: string) => {
+      if (text.textContent !== typed) text.textContent = typed;
+    };
+    const following = () => (at.now + 1) % asked.length;
+
+    let before: number | null = null;
     const tick = (time: number) => {
-      const step = last === null ? 0 : Math.min(time - last, 100); // a tab coming back goes on from where it was
-      last = time;
-      const at = showFrame(clock.current.ms, letters.length);
-      if (at.phase === "over") {
-        next();
-        return;
+      const step = before === null ? 0 : Math.min(time - before, 100); // a tab coming back goes on from where it was
+      before = time;
+      const next = asked[at.now]?.words ?? "";
+      const last = at.last === null ? "" : (asked[at.last]?.words ?? "");
+      const show = askingFrame(at.ms, last.length, next.length);
+      write((show.words === "last" ? last : next).slice(0, show.letters));
+      draw(show.swap);
+      at.seconds += step / 1000;
+      if (!show.over) at.ms += step;
+      else if (photos.current.has(following())) {
+        at.last = at.now;
+        at.now = following();
+        at.ms = 0;
+        if (!picture.current) setFlat(asked[at.now]?.photo ?? null);
+        void load(following());
       }
-      // Whole, and asked to stay: everything holds, with nothing left to draw.
-      if (!(at.phase === "hold" && at.photo === 1 && staying.current)) clock.current.ms += step;
-      const field = fields.current.get(now);
-      show(at.letters, field ? at.photo : 1);
-      if (field) drawDots(board, field, at.gather, 1 - at.photo);
       frame = requestAnimationFrame(tick);
     };
+    const still = () => {
+      write(asked[at.now]?.words ?? "");
+      draw(1);
+    };
+
     const start = async () => {
-      if (!fields.current.has(now)) {
-        const photo = plates.querySelectorAll("img")[now];
-        await photo?.decode().catch(() => undefined);
-        if (photo) fields.current.set(now, readDots(photo));
+      await load(at.now);
+      if (stopped) return;
+      if (paused) {
+        still();
+        addEventListener("resize", still);
+        return;
       }
-      if (!stopped) frame = requestAnimationFrame(tick);
+      if (!onScreen) return;
+      frame = requestAnimationFrame(tick);
+      await load(following());
     };
     void start();
     return () => {
       stopped = true;
       cancelAnimationFrame(frame);
+      removeEventListener("resize", still);
     };
-  }, [request, now, paused, picked, onScreen, next]);
+  }, [asked, paused, onScreen]);
 
-  return { section, words, stage, canvas };
+  return { panel, words, canvas, flat };
 }
 
-/** The steps of the phone's chat: how long each one lasts. */
-export const PHONE_STEPS = [
-  { name: "empty", ms: 300 },
-  { name: "asked", ms: 900 },
-  { name: "thinking", ms: 1200 },
-  { name: "answered", ms: 1000 },
-  { name: "card", ms: 650 },
-  { name: "served", ms: 4600 },
-  { name: "leaving", ms: 420 },
-] as const;
-export const SERVED = PHONE_STEPS.findIndex((s) => s.name === "served");
-
-interface PhoneOptions {
-  now: number;
-  paused: boolean;
-  picked: boolean;
-  next: () => void;
-}
-
-/** Which step the phone's chat is at. It waits at the start until it is seen. */
-export function usePhoneChat({ now, paused, picked, next }: PhoneOptions) {
+/** How far the phone's chat has got. It plays once, when it is first seen. */
+export function usePhoneChat(paused: boolean) {
   const scene = useRef<HTMLDivElement>(null);
-  const onScreen = useOnScreen(scene, 0.3);
-  const [at, setAt] = useState({ dish: now, step: 0 });
-  const step = paused ? SERVED : at.dish === now ? at.step : 0;
+  const onScreen = useOnScreen(scene, 0.45);
+  const [step, setStep] = useState(() => (prefersStill() ? LAST_STEP : 0));
 
   useEffect(() => {
-    if (paused || !onScreen || (picked && step === SERVED)) return;
-    const timer = setTimeout(() => {
-      if (step === PHONE_STEPS.length - 1) next();
-      else setAt({ dish: now, step: step + 1 });
-    }, PHONE_STEPS[step]?.ms);
+    if (paused || !onScreen || step === LAST_STEP) return;
+    const timer = setTimeout(() => setStep(step + 1), step === 0 ? 400 : PHONE_CHAT[step - 1]?.ms);
     return () => clearTimeout(timer);
-  }, [now, paused, picked, onScreen, step, next]);
+  }, [paused, onScreen, step]);
 
-  return { scene, step };
+  return { scene, step: paused ? LAST_STEP : step };
 }

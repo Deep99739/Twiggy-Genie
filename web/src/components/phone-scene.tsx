@@ -1,63 +1,67 @@
-import type { Ref } from "react";
+import { type Ref, useLayoutEffect, useRef } from "react";
 import { platePhoto, platePhotoSet } from "../lib/dishes";
+import { type ChatPart, LAST_STEP, partsAt } from "../lib/phone-chat";
 import { formatRupees } from "../lib/profile";
-import type { ShowcaseDish } from "../lib/showcase";
+import { PHONE_ORDER } from "../lib/showcase";
+import { prefersStill } from "../lib/use-home-show";
 import { Mark } from "./ui/brand";
 
 interface PhoneSceneProps {
-  dish: ShowcaseDish;
-  /** How far the chat has got (PHONE_STEPS). */
+  /** How many steps of the chat have happened (PHONE_CHAT). */
   step: number;
   ref: Ref<HTMLDivElement>;
 }
 
-/** Somebody asks for a dish on their phone, and it comes out over the edge. A picture of
- * the chat: everything it says is also written beside it. */
-export function PhoneScene({ dish, step, ref }: PhoneSceneProps) {
+const { name, restaurant, rating, price, delivery, minutes } = PHONE_ORDER;
+const TOTAL = price + delivery;
+
+/** A whole order on a phone, from the first message on. Once it is placed, the food comes
+ * out over the phone's edge. */
+export function PhoneScene({ step, ref }: PhoneSceneProps) {
+  const chat = useRef<HTMLDivElement>(null);
+  const height = useRef(0);
+
+  // The chat grows from the bottom: what was there slides up by as much as was added.
+  useLayoutEffect(() => {
+    const el = chat.current;
+    if (!el) return;
+    const grown = el.offsetHeight - height.current;
+    height.current = el.offsetHeight;
+    if (grown <= 0 || step === 0 || prefersStill()) return;
+    el.animate([{ transform: `translateY(${grown}px)` }, { transform: "none" }], {
+      duration: 520,
+      easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+    });
+  }, [step]);
+
   return (
     <div
       ref={ref}
       role="img"
-      aria-label={`A chat on a phone. ${dish.ask}. Genie answers with ${dish.name}.`}
+      aria-label={`A chat on a phone. Somebody asks for a creamy dinner with chicken, under ₹300. Genie suggests ${name} for ${formatRupees(price)}, shows the bill, and places the order after it is confirmed.`}
       className="phone-scene"
-      data-step={step}
+      data-placed={step === LAST_STEP || undefined}
     >
-      <div className="phone-disc" data-tone={dish.disc} />
-      {/* A new dish starts a new chat, with nothing sliding over from the last one. */}
-      <div className="phone" key={dish.name} aria-hidden="true">
+      <div className="phone-disc" />
+      <div className="phone" aria-hidden="true">
         <div className="phone-body">
           <div className="phone-head">
             <Mark size={24} />
             Genie
           </div>
-          <div className="phone-chat">
-            <p>What do you feel like eating?</p>
-            <p className="phone-mine" data-from="1">
-              {dish.ask}
-            </p>
-            <div className="phone-reply">
-              <span className="phone-dots thinking-dots" data-only="2">
-                <span />
-                <span />
-                <span />
-              </span>
-              <p data-from="3">
-                {dish.restaurant} has it for {formatRupees(dish.price)}. It takes {dish.minutes} minutes to cook.
-              </p>
-            </div>
-            <div className="phone-card" data-from="4">
-              <span className="phone-slot" data-tone={dish.disc} />
-              <b>{dish.name.replace("Hyderabadi ", "")}</b>
-              <span>{formatRupees(dish.price)}</span>
-              <span className="phone-yes">Confirm order</span>
+          <div className="phone-window">
+            <div className="phone-chat" ref={chat}>
+              {partsAt(step).map(({ part, at }) => (
+                <Part key={at} part={part} />
+              ))}
             </div>
           </div>
           <div className="phone-box">Ask for a dish</div>
         </div>
         <img
           className="phone-plate"
-          src={platePhoto(dish.name, "large")}
-          srcSet={platePhotoSet(dish.name)}
+          src={platePhoto(name, "large")}
+          srcSet={platePhotoSet(name)}
           sizes="22rem"
           alt=""
           width={352}
@@ -67,4 +71,57 @@ export function PhoneScene({ dish, step, ref }: PhoneSceneProps) {
       </div>
     </div>
   );
+}
+
+function Part({ part }: { part: ChatPart }) {
+  switch (part.kind) {
+    case "me":
+      return <p className="phone-mine">{part.text}</p>;
+    case "genie":
+      return <p>{part.text}</p>;
+    case "thinking":
+      return (
+        <span className="phone-dots thinking-dots">
+          <span />
+          <span />
+          <span />
+        </span>
+      );
+    case "dish":
+      return (
+        <div className="phone-dish">
+          <p>This one is rated {rating} and fits.</p>
+          <img src={platePhoto(name)} alt="" width={64} height={64} />
+          <b>{name}</b>
+          <span>
+            {restaurant}, {formatRupees(price)}
+          </span>
+        </div>
+      );
+    case "bill":
+      return (
+        <dl className="phone-bill">
+          <div>
+            <dt>{name}</dt>
+            <dd>{formatRupees(price)}</dd>
+          </div>
+          <div>
+            <dt>Delivery</dt>
+            <dd>{delivery === 0 ? "Free" : formatRupees(delivery)}</dd>
+          </div>
+          <div>
+            <dt>Total</dt>
+            <dd>{formatRupees(TOTAL)}</dd>
+          </div>
+          <div className="phone-yes">Confirm order</div>
+        </dl>
+      );
+    case "placed":
+      return (
+        <p className="phone-placed">
+          <b>Order placed</b>
+          <span>About {minutes} min left</span>
+        </p>
+      );
+  }
 }

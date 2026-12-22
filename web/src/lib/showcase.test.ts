@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hasPlate, splitDishName } from "./dishes";
-import { SAMPLE_DISHES, SHOWCASE, allergenFact, showcaseProblem } from "./showcase";
+import { ASKS, PHONE_ORDER, SAMPLE_DISHES, SHOWCASE, showcaseProblem } from "./showcase";
 
 const data = (file: string) =>
   JSON.parse(readFileSync(new URL(`../../../twiggy_genie_v1_Dataset/${file}`, import.meta.url), "utf8"));
@@ -16,6 +16,7 @@ interface Row {
   price: number;
   prep_minutes: number;
   spice_level: number;
+  rating: number;
 }
 const dishes: Row[] = data("dishes.json");
 const restaurants: { id: string; name: string; city: string }[] = data("restaurants.json");
@@ -37,7 +38,6 @@ describe("the dishes the home page shows", () => {
         restaurant: r.place?.name,
         city: r.place?.city,
         price: r.price,
-        minutes: r.prep_minutes,
         veg: r.veg_type === "veg",
         allergens: r.allergens,
       }).toEqual({
@@ -45,7 +45,6 @@ describe("the dishes the home page shows", () => {
         restaurant: s.restaurant,
         city: s.city,
         price: s.price,
-        minutes: s.minutes,
         veg: s.veg,
         allergens: [...s.allergens].sort(),
       });
@@ -55,26 +54,25 @@ describe("the dishes the home page shows", () => {
   });
 });
 
-describe("what the order card says was checked", () => {
-  it("is true of the dish", () => {
-    for (const s of SHOWCASE) {
-      const r = row(s.dish_id);
-      for (const check of s.checks) {
-        const under = /^Under ₹(\d+)$/.exec(check);
-        const cooks = /^Cooks in (\d+) minutes$/.exec(check);
-        if (under) expect(r.price).toBeLessThan(Number(under[1]));
-        else if (cooks) expect(r.prep_minutes).toBe(Number(cooks[1]));
-        else if (check === "Vegetarian") expect(r.veg_type).toBe("veg");
-        else if (check === "Not spicy") expect(r.spice_level).toBe(0);
-        else throw new Error(`nothing checks "${check}"`);
-      }
+describe("what the opening asks for", () => {
+  it("can be ordered, and has a picture", () => {
+    for (const { words, dish } of ASKS) {
+      expect(hasPlate(dish)).toBe(true);
+      const under = Number(/under ₹(\d+)$/.exec(words)?.[1] ?? Infinity);
+      const hottest = words.includes("very spicy") ? 4 : 0;
+      const found = dishes.filter((d) => splitDishName(d.name).base === dish && d.price < under && d.spice_level >= hottest);
+      expect(found.length, words).toBeGreaterThan(0);
     }
   });
+});
 
-  it("names the allergens a dish has", () => {
-    expect(allergenFact(["dairy", "gluten"])).toBe("Contains dairy and gluten");
-    expect(allergenFact(["dairy"])).toBe("Contains dairy");
-    expect(allergenFact([])).toBe("No listed allergens");
+describe("the order on the phone", () => {
+  it("is a real dish at its real price, and fits what was asked for", () => {
+    const r = row(PHONE_ORDER.dish_id);
+    expect(PHONE_ORDER).toMatchObject({ name: r.name, restaurant: r.place?.name, city: r.place?.city, price: r.price, rating: r.rating });
+    expect(r.veg_type).toBe("nonveg");
+    expect(r.price).toBeLessThan(300);
+    expect(hasPlate(PHONE_ORDER.name)).toBe(true);
   });
 });
 
