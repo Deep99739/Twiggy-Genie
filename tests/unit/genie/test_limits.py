@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from twiggy.genie.limits import limit_hint, stated_limit
+from twiggy.genie.limits import limit_hint, stated_limit, without_profile_limit
 
 
 def search(**given: Any) -> dict[str, Any]:
@@ -44,3 +44,27 @@ def test_no_turns_no_hint():
     assert stated_limit([]) is None and limit_hint(None) is None
     hint = limit_hint(150)
     assert hint is not None and "max_price 150" in hint and "₹150" in hint
+
+
+def test_the_profile_budget_is_not_passed_off_as_a_limit_for_this_order():
+    """Ten portions with a ₹400 budget: refused at ₹3,410, the model quietly made it one."""
+    given = {"address_id": "adr_1", "max_total": 400}
+    said = ["Ten portions of paneer biryani, please."]
+    assert without_profile_limit(given, budget=400, said=said) == {"address_id": "adr_1"}
+    assert given["max_total"] == 400  # the caller's arguments are left alone
+
+
+def test_a_limit_the_user_gave_is_kept_even_if_it_equals_the_budget():
+    given = {"max_total": 1400}
+    for said in (["go ahead", "dinner under ₹1,400"], ["1400 max"]):
+        assert without_profile_limit(given, budget=1400, said=said) == given
+    assert without_profile_limit(given, budget=400, said=["dinner"]) == given
+    assert without_profile_limit(given, budget=None, said=["dinner"]) == given
+    assert without_profile_limit({}, budget=400, said=["dinner"]) == {}
+
+
+def test_a_limit_written_in_words_is_kept():
+    said = ["dinner under four hundred"]
+    assert without_profile_limit({"max_total": 400}, budget=400, said=said, read=400) == {
+        "max_total": 400
+    }

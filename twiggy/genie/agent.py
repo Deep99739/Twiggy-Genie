@@ -54,6 +54,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
@@ -92,7 +93,7 @@ from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
-from twiggy.genie.limits import limit_hint, stated_limit
+from twiggy.genie.limits import limit_hint, stated_limit, without_profile_limit
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import genie_intent_model, genie_model, served_models, should_fall_back
 from twiggy.genie.prompt import build_system_prompt
@@ -294,6 +295,7 @@ class _Previous:
     limit: int | None = None  # the price limit still standing in this chat (`stated_limit`)
     asked_what: bool = False  # WHAT_QUESTION was asked in this chat since the last order
     offered_dishes: bool = False  # see `_offered_dishes`
+    said: list[str] = field(default_factory=list[str])  # the user's messages, newest first
 
     @property
     def asked(self) -> bool:
@@ -344,10 +346,12 @@ class _Tools(WrapperToolset[Any]):
     """The model's tools: every result kept for the stream, the model shown `for_model`.
 
     A tool that refuses (`ok: false`) is returned as a result, not raised, so the model
-    explains it instead of spending its retry budget on it.
+    explains it instead of spending its retry budget on it. `checked` has the last word on
+    the arguments (`without_profile_limit`).
     """
 
     call: Callable[..., Awaitable[dict[str, Any]]] = field(kw_only=True)
+    checked: Callable[[dict[str, Any]], dict[str, Any]] = field(default=dict, kw_only=True)
     results: dict[str, tuple[dict[str, Any], int]] = field(
         default_factory=dict[str, tuple[dict[str, Any], int]], kw_only=True
     )
@@ -369,7 +373,7 @@ class _Tools(WrapperToolset[Any]):
         if name in MODEL_HIDDEN_TOOLS:  # never listed, so never reached; refuse regardless
             raise ModelRetry(f"Unknown tool name: {name!r}.")
         started = time.perf_counter()
-        result = await self.call(name, **tool_args)
+        result = await self.call(name, **self.checked(tool_args))
         self.results[ctx.tool_call_id or name] = (result, _ms_since(started))
         return for_model(name, result)
 
@@ -493,6 +497,7 @@ class _Turn:
             limit=limit,
             asked_what=_asked_what(r.parts for r in rows),
             offered_dishes=_offered_dishes(r.parts for r in rows[:FULL_HISTORY_TURNS]),
+            said=[r.user_text for r in rows],
         )
 
     # -- the turn
@@ -502,6 +507,7 @@ class _Turn:
         prev = await self._previous()
         reply = classify_reply(self.message)
         hint: str | None = None
+        read_limit: int | None = None
 
         if prev.shown is not None and reply in {"yes", "no"}:
             pending = snap.pending
@@ -545,6 +551,7 @@ class _Turn:
                         f"I've added {_join(added)} to your allergies. "
                         "You can change this in Settings.",
                     )
+            read_limit = intent.max_total
             decision = decide(
                 intent,
                 TurnState(
@@ -561,7 +568,13 @@ class _Turn:
                 return
             hint = " ".join(filter(None, (limit_hint(prev.limit), language_hint(intent)))) or None
 
-        async for event in self._run_model(tw, snap, hint):
+        checked = partial(
+            without_profile_limit,
+            budget=snap.profile.get("budget"),
+            said=[self.message, *prev.said],
+            read=read_limit,
+        )
+        async for event in self._run_model(tw, snap, hint, checked):
             yield event
 
     async def _placed_order(self, confirmation_id: str) -> str | None:
@@ -654,7 +667,11 @@ class _Turn:
         return [t.replace("_", " ") for t in new_tags] + new_names, updated.model_dump(mode="json")
 
     async def _run_model(
-        self, tw: TwiggyConnection, snap: _Snapshot, hint: str | None
+        self,
+        tw: TwiggyConnection,
+        snap: _Snapshot,
+        hint: str | None,
+        checked: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> AsyncIterator[dict[str, Any]]:
         model = self.model or genie_model()
         self.use_model(model)
@@ -667,7 +684,7 @@ class _Turn:
             now=self.now(),
             hint=hint,
         )
-        tools = _Tools(tw.toolset, call=tw.call)
+        tools = _Tools(tw.toolset, call=tw.call, checked=checked)
         usage = RunUsage()  # of every attempt, so the call limit holds for the whole turn
         finished: list[ModelMessage] = []  # this turn's messages before the last break
         breaks = 0

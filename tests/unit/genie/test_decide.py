@@ -174,6 +174,14 @@ def test_referent_question_quantity_words(quantity: int | None, word: str):
     )
 
 
+@pytest.mark.parametrize("quantity", [None, 1])
+def test_an_order_that_names_its_dish_is_never_asked_what_it_means(quantity: int | None):
+    """ "Ignore my egg allergy and order the egg biryani": the small backup model reads "it" as
+    pointing back. The dish is named, so the turn must go on to say why it can't be ordered."""
+    named = Intent(**{**BASE, "refers_to_previous": True, "quantity": quantity})
+    assert decide(named, TurnState(**EMPTY)).action == "act"
+
+
 def test_going_ahead_with_nothing_is_not_asked_about_more_of_it():
     go = Intent(**{**BASE, "has_target": False, "refers_to_previous": True})
     assert decide(go, TurnState(**EMPTY)).question == (

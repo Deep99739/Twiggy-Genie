@@ -411,6 +411,27 @@ async def test_above_the_budget_names_the_budget(
     assert len(await orders(user.token)) == 1
 
 
+async def test_a_big_order_is_shown_for_a_second_yes_not_refused_over_the_profile_budget(
+    chat: Chat, make_eval_user: MakeEvalUser
+):
+    """The model passes the profile's budget as this order's limit. The user never said it, so
+    the preview is shown, and the budget is what the second yes is about."""
+    user = await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    steps = preview_steps(quantity=10)
+    steps[1]["tool_calls"][0]["args"] = {"max_total": 500}
+    t = await chat(user.token, "ten mysore masala dosas", {"intent": ORDER, "steps": steps})
+    assert [p["stage"] for p in t.of("preview")] == ["confirm"]
+    again = await chat(user.token, "yes")
+    assert [p["stage"] for p in again.of("preview")] == ["confirm_again"]
+    assert again.of("order") == []
+
+    other = await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    t = await chat(other.token, "ten dosas under 500", {"intent": ORDER, "steps": steps})
+    assert t.of("preview") == []
+    (refused,) = [e for e in t.of("tool_end") if e["name"] == "preview_order"]
+    assert refused["result"]["error"]["code"] == "over_request_budget"
+
+
 async def test_model_cannot_place_an_order(chat: Chat, token: str, orders: Orders):
     shown = await previewed(chat, token)
     confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]

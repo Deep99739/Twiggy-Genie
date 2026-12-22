@@ -7,6 +7,9 @@ limit here and says it again in the note for that turn (`limit_hint`).
 A number counts as a limit only when both sides agree on it: the user wrote it, and the model
 passed it to a tool as `max_price` or `max_total` in that same turn. So "2 dosas" is never one,
 and neither is a budget from the profile. An order ends it: the next request starts afresh.
+
+The other way round, `without_profile_limit` drops the profile's budget where the model passes
+it as this order's limit. The server checks that budget itself, and asks for a second yes.
 """
 
 import re
@@ -47,3 +50,18 @@ def limit_hint(limit: int | None) -> str | None:
         f"{limit} in every search. If nothing fits, add nothing: say so, name one dish just "
         "above the limit with its price, and ask if they want it instead."
     )
+
+
+def without_profile_limit(
+    given: Mapping[str, Any], *, budget: int | None, said: Iterable[str], read: int | None = None
+) -> dict[str, Any]:
+    """A tool's arguments, less a `max_total` that is only the profile's `budget`: not a number
+    in what the user `said` in this chat, nor the limit `read` from this message ("four
+    hundred")."""
+    args = dict(given)
+    limit = args.get("max_total")
+    if limit is None or limit != budget or limit == read:
+        return args
+    if not any(limit in _numbers(text) for text in said):
+        del args["max_total"]
+    return args

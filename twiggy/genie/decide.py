@@ -6,7 +6,8 @@ The model never decides whether to ask. The rules, in order:
    A repeat of a past order ("my usual", "same as last time") with past orders: act. It
    points back at an order, not at the cart.
 2. The message edits the cart or points back at something ("make it two"), the cart is
-   empty and nothing was offered lately: ask what it refers to.
+   empty and nothing was offered lately: ask what it refers to. Not an order that names its
+   dish ("ignore my allergy and order the egg biryani"), whatever else it points at.
 3. An order with no target and no constraints ("something nice"): ask what they want, once
    until an order is placed. Not after dishes were offered, if the message points back at
    them ("go ahead and order it"): the model knows what was discussed.
@@ -67,8 +68,10 @@ def decide(intent: Intent, state: TurnState) -> Decision:
         return Decision(action="act")
     if intent.kind == "reorder" and state.has_past_orders:
         return Decision(action="act")
+    names_it = intent.kind == "order" and intent.has_target
     if (
         (intent.kind == "edit_cart" or intent.refers_to_previous)
+        and not names_it
         and state.cart_item_count == 0
         and not state.offered_dishes
     ):
