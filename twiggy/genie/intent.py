@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 from twiggy.core.policy import normalize_allergens
@@ -39,6 +40,7 @@ class Intent(BaseModel):
     max_total: int | None = None
     max_eta_minutes: int | None = None
     declared_allergens: list[str] = []  # allergies stated in this message
+    language: Literal["english", "hinglish", "hindi"] | None = None  # None: not read
 
 
 FALLBACK_INTENT = Intent(
@@ -73,10 +75,17 @@ null.
 - declared_allergens: only allergies the user states in this message ("I'm allergic to \
 peanuts" -> ["peanut"]). Never guess, infer or invent an allergen from a dish, a cuisine, \
 the earlier assistant message or anything else. If none is stated, return [].
+- language: hinglish if the message has Hindi words in Latin letters ("kuch teekha", \
+"mangwa do"), hindi if it is in Devanagari, otherwise english. Names of dishes, cuisines \
+and places do not count: "jain food" and "2 paneer biryanis in Pune" are english.
 
 The context below (cart size, the assistant's previous message) only helps you read \
 words like "it" or "two"; label the user's message, not the context.\
 """
+
+# How long each model of the chain has to label a message. It usually takes about a second,
+# and nothing shows on screen until it is done, so a stuck model must hand over soon.
+INTENT_SECONDS = 8.0
 
 # One call per turn: an output that does not validate goes straight to the fallback.
 _agent = Agent(output_type=Intent, instructions=INTENT_INSTRUCTIONS, retries={"output": 0})
@@ -119,7 +128,12 @@ async def parse_intent(
     """
     prompt = _prompt(text, cart_item_count=cart_item_count, last_assistant_text=last_assistant_text)
     try:
-        result = await _agent.run(prompt, model=model, usage=usage)
+        result = await _agent.run(
+            prompt,
+            model=model,
+            usage=usage,
+            model_settings=ModelSettings(request_timeout=INTENT_SECONDS),
+        )
     except ModelAPIError:
         raise  # provider or transport trouble is the caller's to report
     except UnexpectedModelBehavior as e:

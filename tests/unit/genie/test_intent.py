@@ -1,5 +1,6 @@
 """parse_intent: one structured-output call, a safe fallback on junk, provider errors raised."""
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from typing import Any
@@ -17,8 +18,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RunUsage
 
 from twiggy.config import get_settings
+from twiggy.genie import intent as intent_module
 from twiggy.genie.intent import FALLBACK_INTENT, INTENT_INSTRUCTIONS, Intent, parse_intent
-from twiggy.genie.models import MockStep, MockToolCall, mock_model
+from twiggy.genie.models import MockStep, MockToolCall, mock_model, with_fallback
 
 FALLBACK = Intent(kind="question", has_target=True, has_constraints=False, refers_to_previous=False)
 
@@ -84,6 +86,25 @@ async def test_parse_intent_happy_path(allow_mocks: None):
         last_assistant_text="",
     )
     assert got == Intent(**args)
+
+
+async def test_a_stuck_model_hands_over_in_seconds(monkeypatch: pytest.MonkeyPatch):
+    """The user sees nothing until the message is labelled, so this call cannot wait a minute."""
+    monkeypatch.setattr(intent_module, "INTENT_SECONDS", 0.05)
+    args = {**FALLBACK.model_dump(), "kind": "order", "language": "english"}
+
+    async def stuck(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await asyncio.sleep(30)
+        raise AssertionError("not cut off")  # pragma: no cover
+
+    async def answers(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("final_result", args)])
+
+    chain = with_fallback(
+        FunctionModel(stuck, model_name="stuck"), FunctionModel(answers, model_name="next")
+    )
+    async with asyncio.timeout(5):
+        assert (await _parse(chain)).kind == "order"
 
 
 async def test_the_model_sees_the_message_and_its_context():
