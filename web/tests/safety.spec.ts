@@ -18,7 +18,8 @@ test("the safety page shows a blocked attempt in plain words", async ({ page }) 
   expect(added.status()).toBe(409);
 
   await page.goto("/chat");
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Safety" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("link", { name: "See what was stopped" }).click();
   await expect(page).toHaveURL(/\/safety$/);
   await expect(page.getByRole("heading", { name: "Safety", level: 1 })).toBeVisible();
   await expect(

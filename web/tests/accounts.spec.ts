@@ -85,7 +85,7 @@ test("sign up → onboarding → chat", async ({ page }) => {
 });
 
 test("signed-out visitors are sent to /login", async ({ page }) => {
-  for (const path of ["/chat", "/settings", "/orders", "/onboarding", "/"]) {
+  for (const path of ["/chat", "/settings", "/orders", "/restaurants", "/connect", "/onboarding"]) {
     await page.goto(path);
     await expect(page).toHaveURL(/\/login$/);
   }
@@ -132,7 +132,7 @@ test("log out ends the session", async ({ page }) => {
 test("create a token, see it once, revoke it", async ({ page, request, context, baseURL }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await signedInUser(page, "token");
-  await page.goto("/settings");
+  await page.goto("/connect");
 
   await page.getByLabel("Token name").fill("Claude Desktop");
   await page.getByRole("button", { name: "Create token" }).click();

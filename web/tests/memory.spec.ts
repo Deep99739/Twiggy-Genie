@@ -9,7 +9,7 @@ const PASSWORD = "correct horse battery";
 test.describe.configure({ timeout: 120_000 });
 
 const REORDER = { kind: "reorder", has_target: false, has_constraints: false, refers_to_previous: true };
-const CHIP = "Your usual from Chaat Hub 1 · ₹343";
+const CHIP = "Your usual from Chaat Hub 1, ₹343";
 
 function uniqueEmail(tag: string): string {
   const salt = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;

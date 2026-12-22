@@ -23,6 +23,14 @@ export function reasonText(code: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Several reasons as one line: only the first starts with a capital. */
+export function reasonsText(codes: string[]): string {
+  return codes
+    .map(reasonText)
+    .map((text, i) => (i === 0 ? text : text.charAt(0).toLowerCase() + text.slice(1)))
+    .join(", ");
+}
+
 export function blockedSummary(totals: SafetyTotals): string {
   const count = Object.values(totals.blocked_by_code).reduce((sum, n) => sum + n, 0);
   if (count === 0) return "Nothing blocked yet.";

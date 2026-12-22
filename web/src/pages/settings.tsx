@@ -1,85 +1,81 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { MemorySettings } from "../components/memory-settings";
 import { ProfileForm } from "../components/profile-form";
 import { SpendLimitSettings } from "../components/spend-limit-settings";
-import { TokenManager } from "../components/token-manager";
-import { Button } from "../components/ui/button";
-import { FormError } from "../components/ui/notice";
+import { Button, ButtonLink } from "../components/ui/button";
+import { LoadError } from "../components/ui/notice";
+import { useAuth } from "../lib/auth";
 import { useProfile } from "../lib/use-profile";
 
 export function SettingsPage() {
+  const { logout } = useAuth();
   const { profile, setProfile, error, reload } = useProfile();
 
   return (
-    <div className="max-w-[64rem]">
+    <div className="wrap max-w-[64rem] pt-8 pb-24 nav:pt-14">
       <PageHeading title="Settings" />
-      <SettingsSection
-        id="profile"
-        title="Profile"
-        about="Genie and every connected assistant read this before suggesting a dish or placing an order."
+      {error && <LoadError onRetry={reload}>{error}</LoadError>}
+      {!profile && !error && <p className="mb-10 text-muted">Loading your profile…</p>}
+      {profile && (
+        <>
+          <Section id="profile" title="What you eat" about="Applies here and in every assistant you connect.">
+            <ProfileForm profile={profile} mode="settings" onSaved={setProfile} />
+          </Section>
+          <Section
+            id="spend-limit"
+            title="Agent spend limit"
+            about="Genie and connected assistants can't set up an order above this total. Only you can change it, here."
+          >
+            <SpendLimitSettings profile={profile} onSaved={setProfile} />
+          </Section>
+          <Section
+            id="memory"
+            title="What Genie remembers"
+            about="Genie learns your usual from orders you repeat, and offers it when you start a chat. Only you see it."
+          >
+            <MemorySettings profile={profile} onSaved={setProfile} />
+          </Section>
+        </>
+      )}
+      <Section id="connect" title="Connected assistants" about="Order from Claude, Cursor and other apps as you.">
+        <ButtonLink variant="secondary" to="/connect">
+          Manage connections
+        </ButtonLink>
+      </Section>
+      <Section
+        id="safety"
+        title="What was stopped"
+        about="Dishes and orders Twiggy refused for you, and restaurant text it removed."
       >
-        {error && (
-          <div className="flex flex-col items-start gap-3">
-            <FormError>{error}</FormError>
-            <Button variant="secondary" onClick={reload}>
-              Try again
-            </Button>
-          </div>
-        )}
-        {profile ? (
-          <ProfileForm profile={profile} mode="settings" onSaved={setProfile} />
-        ) : (
-          !error && <p className="text-sm text-muted">Loading your profile…</p>
-        )}
-      </SettingsSection>
-      <SettingsSection
-        id="memory"
-        title="What Genie remembers"
-        about="Genie learns your usual from orders you repeat, and offers it when you start a chat. Only you see it."
-      >
-        {profile ? (
-          <MemorySettings profile={profile} onSaved={setProfile} />
-        ) : (
-          !error && <p className="text-sm text-muted">Loading…</p>
-        )}
-      </SettingsSection>
-      <SettingsSection
-        id="spend-limit"
-        title="Agent spend limit"
-        about="Genie and connected assistants can't set up an order above this total. Only you can change it, here; an assistant cannot."
-      >
-        {profile ? (
-          <SpendLimitSettings profile={profile} onSaved={setProfile} />
-        ) : (
-          !error && <p className="text-sm text-muted">Loading…</p>
-        )}
-      </SettingsSection>
-      <SettingsSection
-        id="connect"
-        title="Connect an AI assistant"
-        about="A personal token lets Claude Desktop, Cursor or any MCP client order from Twiggy as you, with the same diet and allergy checks. Revoke it any time."
-      >
-        <TokenManager />
-      </SettingsSection>
+        <Link to="/safety" className="link inline-flex min-h-11 items-center">
+          See what was stopped
+        </Link>
+      </Section>
+      <Section id="log-out" title="Log out" about="Connected assistants stay connected.">
+        <Button variant="secondary" onClick={() => void logout()}>
+          Log out
+        </Button>
+      </Section>
     </div>
   );
 }
 
-function SettingsSection({ id, title, about, children }: { id: string; title: string; about: string; children: ReactNode }) {
+function Section({ id, title, about, children }: { id: string; title: string; about: string; children: ReactNode }) {
   return (
     <section
       aria-labelledby={`${id}-title`}
       id={id}
-      className="grid gap-6 border-t border-line py-10 first-of-type:border-t-0 first-of-type:pt-0 xl:grid-cols-[16rem_minmax(0,1fr)] xl:gap-12"
+      className="grid gap-6 border-t border-line py-10 nav:grid-cols-[17.5rem_minmax(0,1fr)] nav:gap-16"
     >
       <div>
-        <h2 id={`${id}-title`} className="text-lg font-bold">
+        <h2 id={`${id}-title`} className="title-section">
           {title}
         </h2>
-        <p className="mt-2 max-w-[38ch] text-sm text-muted">{about}</p>
+        <p className="mt-2 text-muted">{about}</p>
       </div>
-      <div className="min-w-0 max-w-[40rem]">{children}</div>
+      <div className="min-w-0">{children}</div>
     </section>
   );
 }

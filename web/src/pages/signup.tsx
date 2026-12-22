@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { AuthHeading } from "../components/auth-layout";
+import { PageHeading } from "../components/app-layout";
 import { Button } from "../components/ui/button";
 import { TextField } from "../components/ui/field";
 import { FormError } from "../components/ui/notice";
@@ -41,7 +41,7 @@ export function SignupPage() {
 
   return (
     <>
-      <AuthHeading title="Create your account" lede="Two minutes: an account, then how you eat. Genie does the rest." />
+      <PageHeading title="Create your account" lede="Next, you say what you can eat. Then you can order." />
       <form onSubmit={onSubmit} className="flex flex-col gap-5" noValidate>
         <TextField
           label="Your name"
@@ -76,9 +76,9 @@ export function SignupPage() {
           Create account
         </Button>
       </form>
-      <p className="mt-8 text-sm text-muted">
+      <p className="mt-8 text-muted">
         Already have an account?{" "}
-        <Link to="/login" className="font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
+        <Link to="/login" className="link text-ink">
           Log in
         </Link>
       </p>

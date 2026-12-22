@@ -1,8 +1,6 @@
-import type { ReactNode } from "react";
 import { PageHeading } from "../components/app-layout";
-import { Button } from "../components/ui/button";
-import { FormError } from "../components/ui/notice";
-import { blockedSummary, reasonText, useSafety } from "../lib/safety";
+import { LoadError } from "../components/ui/notice";
+import { blockedSummary, reasonsText, useSafety } from "../lib/safety";
 
 const WHEN = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" });
 
@@ -15,72 +13,60 @@ export function SafetyPage() {
   const { report, error, reload } = useSafety();
 
   return (
-    <div className="max-w-[48rem]">
+    <div className="wrap max-w-[60rem] pt-8 pb-24 nav:pt-14">
       <PageHeading
         title="Safety"
         lede="What Twiggy refused on your behalf, and the restaurant text it removed before any assistant could read it."
       />
-      {error && (
-        <div className="mb-6 flex flex-col items-start gap-3">
-          <FormError>{error}</FormError>
-          <Button variant="secondary" onClick={reload}>
-            Try again
-          </Button>
-        </div>
-      )}
-      {!report && !error && <p className="text-sm text-muted">Loading…</p>}
+      {error && <LoadError onRetry={reload}>{error}</LoadError>}
+      {!report && !error && <p className="text-muted">Loading…</p>}
       {report && (
-        <>
-          <Section id="stopped" title="What Twiggy stopped for you">
-            <p className="text-sm text-muted">{blockedSummary(report.totals)}</p>
+        <div className="grid gap-14">
+          <section aria-labelledby="stopped-title">
+            <h2 id="stopped-title" className="title-section">
+              What Twiggy stopped for you
+            </h2>
+            <p className="mt-1 text-muted">{blockedSummary(report.totals)}</p>
             {report.blocked.length > 0 && (
-              <ol className="flex flex-col gap-2">
+              <ol className="mt-5">
                 {report.blocked.map((b, i) => (
-                  <li key={`${b.at}-${i}`} className="text-sm">
+                  <li key={`${b.at}-${i}`} className="border-t border-line py-4 last:border-b">
                     <p>{b.detail}</p>
-                    <p className="text-xs text-muted">
+                    <p className="text-muted">
                       <time dateTime={b.at}>{when(b.at)}</time>
                     </p>
                   </li>
                 ))}
               </ol>
             )}
-          </Section>
-          <Section id="removed" title="Restaurant text we removed">
-            <p className="text-sm text-muted">
-              These restaurants' descriptions held instructions aimed at AI assistants. Twiggy strips them before any
+          </section>
+          <section aria-labelledby="removed-title">
+            <h2 id="removed-title" className="title-section">
+              Restaurant text we removed
+            </h2>
+            <p className="mt-1 max-w-[42rem] text-muted">
+              These restaurants' descriptions held instructions aimed at AI assistants. Twiggy takes them out before any
               assistant sees the text.
             </p>
-            <ul className="flex flex-col gap-4">
+            <ul className="mt-5">
               {report.flagged_restaurants.map((r) => (
-                <li key={r.id} className="text-sm">
-                  <p className="font-semibold">
-                    {r.name} <span className="font-normal text-muted">· {r.city}</span>
-                  </p>
-                  <p className="text-muted">{r.reasons.map(reasonText).join(" · ")}</p>
+                <li key={r.id} className="border-t border-line py-5 last:border-b">
+                  <h3 className="title-row">
+                    {r.name}, {r.city}
+                  </h3>
+                  <p className="text-muted">{reasonsText(r.reasons)}</p>
                   {/* The removed text is the injection itself: plain text only, never markup. */}
                   {(r.removed_text ?? []).map((text, i) => (
-                    <p key={i}>
-                      <s>{text}</s>
+                    <p key={i} className="mt-2 max-w-[42rem] wrap-anywhere">
+                      <s className="decoration-danger/60">{text}</s>
                     </p>
                   ))}
                 </li>
               ))}
             </ul>
-          </Section>
-        </>
+          </section>
+        </div>
       )}
     </div>
-  );
-}
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3 border-t border-line py-8 first-of-type:border-t-0">
-      <h2 id={`${id}-title`} className="text-lg font-bold">
-        {title}
-      </h2>
-      {children}
-    </section>
   );
 }

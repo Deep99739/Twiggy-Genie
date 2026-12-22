@@ -1,16 +1,22 @@
 import type { ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import { AppLayout } from "./components/app-layout";
-import { AuthLayout } from "./components/auth-layout";
+import { BareLayout, PlateLayout } from "./components/bare-layout";
 import { LoadingScreen } from "./components/ui/loading";
 import { useAuth } from "./lib/auth";
 import { type Area, redirectFor, returnPath } from "./lib/routing";
 import { AuthorizePage } from "./pages/authorize";
 import { ChatPage } from "./pages/chat";
+import { ConnectPage } from "./pages/connect";
 import { GuestGroupPage } from "./pages/group";
+import { HomePage } from "./pages/home";
 import { LoginPage } from "./pages/login";
+import { NotFoundPage } from "./pages/not-found";
 import { OnboardingPage } from "./pages/onboarding";
+import { OrderPage } from "./pages/order";
 import { OrdersPage } from "./pages/orders";
+import { RestaurantPage } from "./pages/restaurant";
+import { RestaurantsPage } from "./pages/restaurants";
 import { SafetyPage } from "./pages/safety";
 import { SettingsPage } from "./pages/settings";
 import { SignupPage } from "./pages/signup";
@@ -31,13 +37,15 @@ function Guard({ area, children }: { area: Area; children: ReactNode }) {
 export function App() {
   return (
     <Routes>
+      {/* The home page is for everyone, signed in or not: no Guard. */}
+      <Route path="/" element={<HomePage />} />
       <Route
         path="/login"
         element={
           <Guard area="public">
-            <AuthLayout>
+            <PlateLayout dish="Hyderabadi Chicken Biryani" tone="tomato">
               <LoginPage />
-            </AuthLayout>
+            </PlateLayout>
           </Guard>
         }
       />
@@ -45,9 +53,9 @@ export function App() {
         path="/signup"
         element={
           <Guard area="public">
-            <AuthLayout>
+            <PlateLayout dish="Mysore Masala Dosa" tone="gold">
               <SignupPage />
-            </AuthLayout>
+            </PlateLayout>
           </Guard>
         }
       />
@@ -55,9 +63,9 @@ export function App() {
         path="/onboarding"
         element={
           <Guard area="onboarding">
-            <AuthLayout wide>
+            <BareLayout>
               <OnboardingPage />
-            </AuthLayout>
+            </BareLayout>
           </Guard>
         }
       />
@@ -65,9 +73,9 @@ export function App() {
         path="/authorize"
         element={
           <Guard area="consent">
-            <AuthLayout>
+            <BareLayout>
               <AuthorizePage />
-            </AuthLayout>
+            </BareLayout>
           </Guard>
         }
       />
@@ -79,13 +87,31 @@ export function App() {
         }
       >
         <Route path="/chat" element={<ChatPage />} />
+        <Route path="/restaurants" element={<RestaurantsPage />} />
+        <Route path="/restaurants/:id" element={<RestaurantPage />} />
         <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/safety" element={<SafetyPage />} />
+        <Route path="/orders/:id" element={<OrderPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/connect" element={<ConnectPage />} />
+        <Route path="/safety" element={<SafetyPage />} />
       </Route>
       {/* A group order's guests have no Twiggy account: no Guard, signed in or not. */}
-      <Route path="/g/:code" element={<GuestGroupPage />} />
-      <Route path="*" element={<Navigate to="/chat" replace />} />
+      <Route
+        path="/g/:code"
+        element={
+          <BareLayout>
+            <GuestGroupPage />
+          </BareLayout>
+        }
+      />
+      <Route
+        path="*"
+        element={
+          <BareLayout>
+            <NotFoundPage />
+          </BareLayout>
+        }
+      />
     </Routes>
   );
 }

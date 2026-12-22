@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { AuthHeading } from "../components/auth-layout";
+import { PageHeading } from "../components/app-layout";
 import { Button } from "../components/ui/button";
 import { TextField } from "../components/ui/field";
 import { FormError } from "../components/ui/notice";
@@ -34,7 +34,7 @@ export function LoginPage() {
 
   return (
     <>
-      <AuthHeading title="Log in" lede="Pick up where you left off: your cart, your orders and Genie." />
+      <PageHeading title="Log in" lede="Your cart and orders are as you left them." />
       <form onSubmit={onSubmit} className="flex flex-col gap-5" noValidate>
         <TextField
           label="Email"
@@ -57,9 +57,9 @@ export function LoginPage() {
           Log in
         </Button>
       </form>
-      <p className="mt-8 text-sm text-muted">
+      <p className="mt-8 text-muted">
         New to Twiggy?{" "}
-        <Link to="/signup" className="font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
+        <Link to="/signup" className="link text-ink">
           Create an account
         </Link>
       </p>

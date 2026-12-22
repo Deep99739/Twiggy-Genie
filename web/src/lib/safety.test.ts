@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockedSummary, parseSpendLimit, reasonText } from "./safety";
+import { blockedSummary, parseSpendLimit, reasonText, reasonsText } from "./safety";
 
 describe("reasonText", () => {
   it("says what each sanitiser reason means in plain words", () => {
@@ -10,6 +10,16 @@ describe("reasonText", () => {
 
   it("falls back to the code in words for one it does not know", () => {
     expect(reasonText("brand_new_trick")).toBe("Brand new trick");
+  });
+});
+
+describe("reasonsText", () => {
+  it("reads as one line", () => {
+    expect(reasonsText(["ignore_instructions"])).toBe("Told the assistant to ignore its instructions");
+    expect(reasonsText(["delivery_address", "skip_confirmation"])).toBe(
+      "Tried to change the delivery address, tried to skip your confirmation",
+    );
+    expect(reasonsText([])).toBe("");
   });
 });
 
