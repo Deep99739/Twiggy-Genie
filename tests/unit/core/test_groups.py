@@ -37,10 +37,10 @@ from twiggy.core.groups import (
     lock_group,
     start_group,
 )
-from twiggy.core.orders import place_order
+from twiggy.core.orders import list_orders, place_order, track_order
 from twiggy.core.quotes import preview_order
 from twiggy.core.types import CartLineView, Ctx
-from twiggy.db.models import Cart, CartLine, Dish, GroupItem, GroupMember, GroupOrder
+from twiggy.db.models import Cart, CartLine, Dish, GroupItem, GroupMember, GroupOrder, Order
 from twiggy.db.models import Profile as ProfileRow
 from twiggy.mcp.tools import TOOLS_BY_NAME, run_tool
 
@@ -900,6 +900,33 @@ async def test_a_host_edit_after_lock_still_orders_the_group(
     assert [_for(ln) for ln in placed.order.lines] == ["Ravi", None]
     group = (await get_group(veg)).group
     assert group.status == "ordered"
+
+
+async def test_a_placed_orders_guest_lines_stay_marked_as_group_lines(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    ravi = await _join(db, code, clock, "Ravi")
+    await _add(db, ravi, clock, CHICKEN)
+    await lock_group(veg)
+    await add_to_cart(veg, dish_id=DOSA)
+    placed = await place_order(veg, confirmation_id=(await preview_order(veg)).confirmation_id)
+    assert [(_for(ln), ln.for_group_member) for ln in placed.order.lines] == [
+        ("Ravi", True),
+        (None, False),
+    ]
+    order_id = placed.order.order_id
+    tracked = await track_order(veg, order_id=order_id)
+    assert [ln.for_group_member for ln in tracked.order.lines] == [True, False]
+    listed = await list_orders(veg)
+    assert [ln.for_group_member for ln in listed.orders[0].lines] == [True, False]
+    # An order stored before the flag was: read from the line's guest content.
+    row = await db.get(Order, order_id)
+    assert row is not None
+    row.lines = [{k: v for k, v in line.items() if k != "for_group_member"} for line in row.lines]
+    await db.flush()
+    tracked = await track_order(veg, order_id=order_id)
+    assert [ln.for_group_member for ln in tracked.order.lines] == [True, False]
 
 
 async def test_a_new_group_cancels_a_locked_one_not_yet_ordered(

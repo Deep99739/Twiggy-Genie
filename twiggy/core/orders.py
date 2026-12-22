@@ -90,6 +90,13 @@ def _now(ctx: Ctx) -> datetime:
 # --- views ------------------------------------------------------------------------------------
 
 
+def order_line_view(line: dict[str, Any]) -> CartLineView:
+    """A stored order line. `for_group_member` is stored since it was added; for an order
+    placed before that, a line with a guest's words on it is a group member's."""
+    marked = line.get("for_group_member") is True or line.get("untrusted_content") is not None
+    return CartLineView.model_validate({**line, "for_group_member": marked})
+
+
 async def _order_view(ctx: Ctx, order: Order, now: datetime) -> OrderView:
     status = status_at(order.schedule, order.cancelled_at, now)
     restaurant = await ctx.session.get(Restaurant, order.restaurant_id)
@@ -100,7 +107,7 @@ async def _order_view(ctx: Ctx, order: Order, now: datetime) -> OrderView:
         restaurant=RestaurantRef(
             id=order.restaurant_id, name=restaurant.name if restaurant else order.restaurant_id
         ),
-        lines=[CartLineView.model_validate(line) for line in order.lines],
+        lines=[order_line_view(line) for line in order.lines],
         bill=Bill(subtotal=order.subtotal, delivery_fee=order.delivery_fee, total=order.total),
         deliver_to=AddressView(
             address_id=address["address_id"],
@@ -125,7 +132,7 @@ async def _order_summary(ctx: Ctx, order: Order, now: datetime) -> OrderSummary:
         restaurant=RestaurantRef(
             id=order.restaurant_id, name=restaurant.name if restaurant else order.restaurant_id
         ),
-        lines=[CartLineView.model_validate(line) for line in order.lines],
+        lines=[order_line_view(line) for line in order.lines],
         total=order.total,
         placed_at=order.placed_at.astimezone(UTC).isoformat(),
     )
@@ -357,6 +364,7 @@ async def place_order(
             "untrusted_content": (
                 content.model_dump() if (content := guest_line_content(line)) else None
             ),
+            "for_group_member": line.added_for is not None,
         }
         for line, dish in loaded.lines
     ]
