@@ -639,7 +639,10 @@ async def test_update_by_dish_id_is_refused_when_several_lines_hold_it(
     await lock_group(veg)
     err = await _expect("invalid_input", update_cart_item(veg, dish_id=DOSA, quantity=3))
     assert "line_id" in err.message
-    assert [c["added_for"] for c in (err.details or {})["lines"]] == ["Ravi", "Asha"]
+    lines = (err.details or {})["lines"]
+    assert [c["untrusted_content"]["added_for"] for c in lines] == ["Ravi", "Asha"]
+    assert all(c["for_group_member"] for c in lines)
+    assert not [t for t in _text_outside(err.details, guest_only=True) if t in ("Ravi", "Asha")]
 
 
 async def test_a_guest_line_raised_into_its_own_conflict_is_refused(
@@ -680,7 +683,8 @@ async def test_preview_and_place_check_each_line_with_its_own_profile(
         "allergen_conflict", place_order(veg, confirmation_id=preview.confirmation_id)
     )
     assert "Ravi" not in err.message and "Rava Upma" in err.message
-    assert (err.details or {})["conflicts"][0]["added_for"] == "Ravi"
+    assert (err.details or {})["conflicts"][0]["untrusted_content"]["added_for"] == "Ravi"
+    assert "Ravi" not in _text_outside(err.details, guest_only=True)
     await _expect("allergen_conflict", preview_order(veg))
     messages = (await view_cart(veg)).messages
     assert any(m.code == "profile_conflict" for m in messages)
@@ -711,7 +715,8 @@ async def test_a_host_line_without_a_profile_uses_the_host_profile(
     row.diet = "jain"  # Mysore Masala Dosa is not Jain-friendly
     await db.flush()
     err = await _expect("diet_conflict", preview_order(veg))
-    assert [c["added_for"] for c in (err.details or {})["conflicts"]] == [None]
+    conflicts = (err.details or {})["conflicts"]
+    assert [(c["untrusted_content"], c["for_group_member"]) for c in conflicts] == [(None, False)]
 
 
 async def test_reorder_of_a_group_order_uses_the_host_profile(
@@ -733,6 +738,18 @@ async def test_reorder_of_a_group_order_uses_the_host_profile(
     assert any("Chettinad Chicken" in m.content for m in out.messages)
     rows = (await db.scalars(select(CartLine).where(CartLine.dish_id == DOSA))).all()
     assert [r.policy_profile for r in rows if r.quantity == 3] == [None]
+
+
+def _text_outside(value: Any, key: str = "", *, guest_only: bool = False) -> list[str]:
+    """Every string in `value` except under `untrusted_content` (and, unless `guest_only`,
+    under `details`)."""
+    if key == "untrusted_content" or (key == "details" and not guest_only):
+        return []
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in _text_outside(v, k, guest_only=guest_only)]
+    if isinstance(value, list):
+        return [t for v in value for t in _text_outside(v, guest_only=guest_only)]
+    return [value] if isinstance(value, str) else []
 
 
 def _text_outside_untrusted(value: Any, key: str = "") -> list[str]:
@@ -1005,7 +1022,7 @@ async def test_a_guest_name_never_reaches_message_text(
     results.append(await run("preview_order", {}))
     refused = await run("place_order", {"confirmation_id": preview["confirmation_id"]})
     assert refused["error"]["code"] == "diet_conflict"
-    assert refused["error"]["details"]["conflicts"][0]["added_for"] == name
+    assert refused["error"]["details"]["conflicts"][0]["untrusted_content"]["added_for"] == name
     results.append(refused)
     assert (await run("update_cart_item", {"line_id": chicken, "quantity": 0}))["ok"]
 
@@ -1018,6 +1035,9 @@ async def test_a_guest_name_never_reaches_message_text(
         text = " ".join(_text_outside_untrusted(result))
         assert name not in text and "Zubin" not in text, text
         assert "mustard" not in text, text
+        # Error details too: guest text sits only under untrusted_content there as well.
+        labelled = " ".join(_text_outside(result, guest_only=True))
+        assert name not in labelled and "mustard" not in labelled, labelled
     # The name is still there for whoever renders it, as data.
     assert name in json.dumps(results[1]["cart"]["lines"][0]["untrusted_content"])
     assert "mustard" in json.dumps(results[1]["cart"]["lines"][0]["untrusted_content"])

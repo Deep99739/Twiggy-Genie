@@ -22,6 +22,7 @@ from twiggy.core.cart import (
     LoadedCart,
     bill_for,
     eta_for,
+    guest_label,
     guest_untracked_messages,
     line_label,
     line_reasons,
@@ -213,7 +214,7 @@ def profile_conflict_error(loaded: LoadedCart, profile: Profile) -> DomainError 
                     "line_id": line.id,
                     "dish_id": dish.id,
                     "name": dish.name,
-                    "added_for": line.added_for,
+                    **guest_label(line),
                     "blocked_reasons": [r.model_dump() for r in reasons],
                 }
                 for line, dish, reasons in conflicts

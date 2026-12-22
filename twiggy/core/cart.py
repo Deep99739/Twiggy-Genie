@@ -171,6 +171,16 @@ def guest_line_content(line: CartLine) -> GuestLineContent | None:
     )
 
 
+def guest_label(line: CartLine) -> dict[str, Any]:
+    """Who a line is for, as error details carry it: guest text only under
+    `untrusted_content`, like a cart line's own view."""
+    content = guest_line_content(line)
+    return {
+        "for_group_member": line.added_for is not None,
+        "untrusted_content": content.model_dump() if content is not None else None,
+    }
+
+
 def bill_for(lines: list[tuple[CartLine, Dish]]) -> Bill:
     subtotal = _subtotal(lines)
     return Bill(subtotal=subtotal, delivery_fee=DELIVERY_FEE_INR, total=subtotal + DELIVERY_FEE_INR)
@@ -611,7 +621,7 @@ async def update_cart_item(
             details={
                 "dish_id": dish_id,
                 "lines": [
-                    {"line_id": line.id, "added_for": line.added_for, "quantity": line.quantity}
+                    {"line_id": line.id, "quantity": line.quantity, **guest_label(line)}
                     for line, _ in matches
                 ],
             },
