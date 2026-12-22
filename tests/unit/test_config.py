@@ -240,13 +240,22 @@ NEON = "ep-cool-1.ap-southeast-1.aws.neon.tech/neondb"
         # As Neon shows it: libpq's scheme and settings, which asyncpg does not take.
         (
             f"postgresql://app:p%40ss@{NEON}?sslmode=require&channel_binding=require",
-            f"postgresql+asyncpg://app:p%40ss@{NEON}?ssl=require",
+            f"postgresql+asyncpg://app:p%40ss@{NEON}?ssl=verify-full",
         ),
-        (f"postgres://app:pw@{NEON}", f"postgresql+asyncpg://app:pw@{NEON}"),
+        (f"postgres://app:pw@{NEON}", f"postgresql+asyncpg://app:pw@{NEON}?ssl=verify-full"),
         # Neon's pooler shares prepared statements between clients; the app has its own pool.
         (
             "postgresql://app:pw@ep-cool-1-pooler.ap-southeast-1.aws.neon.tech/neondb",
-            f"postgresql+asyncpg://app:pw@{NEON}",
+            f"postgresql+asyncpg://app:pw@{NEON}?ssl=verify-full",
+        ),
+        # Channel binding rules out somebody in between; so does checking the certificate.
+        (
+            "postgresql://app:pw@db.example.com/x?sslmode=require&channel_binding=require",
+            "postgresql+asyncpg://app:pw@db.example.com/x?ssl=verify-full",
+        ),
+        (
+            "postgresql://app:pw@db.example.com/x?sslmode=require",
+            "postgresql+asyncpg://app:pw@db.example.com/x?ssl=require",
         ),
         ("postgresql+asyncpg://localhost/twiggy_dev", "postgresql+asyncpg://localhost/twiggy_dev"),
         (
@@ -261,7 +270,12 @@ def test_a_database_url_works_as_its_host_gives_it(given: str, used: str):
 
 
 def test_a_bad_database_url_is_refused_without_showing_it():
-    for bad in ("not a url s3cret", "mysql://app:s3cret@db.example.com/x"):
+    for bad in (
+        "not a url s3cret",
+        "mysql://app:s3cret@db.example.com/x",
+        "postgresql://app:s3cret",
+        "postgresql://app:p@x:s3cret@db.example.com/x",
+    ):
         with pytest.raises(ValidationError) as refused:
             Settings(_env_file=None, DATABASE_URL=bad)  # pyright: ignore[reportCallIssue]
         assert "DATABASE_URL" in str(refused.value) and "s3cret" not in str(refused.value)

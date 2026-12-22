@@ -37,24 +37,28 @@ def asyncpg_url(raw: str) -> str:
     """A Postgres URL as its host gives it, made into one our driver takes.
 
     Hosts such as Neon show libpq's form: `postgresql://…?sslmode=require&channel_binding=…`.
-    asyncpg calls the first setting `ssl` and has no second. A Neon pooler address becomes the
+    asyncpg calls the first setting `ssl` and has no second, so the server's certificate is
+    checked instead (see `make_engine`), as it always is for Neon. A Neon pooler address becomes the
     direct one: the app keeps its own pool, and a pooler that hands one connection to many
     clients breaks asyncpg's prepared statements.
     """
     try:
         url = make_url(raw)
-    except ArgumentError:
+    except (ArgumentError, ValueError):  # a ValueError quotes the part it could not read
         raise ValueError("not a database URL") from None
     if url.drivername not in ("postgres", "postgresql", "postgresql+asyncpg"):
         raise ValueError("must be a Postgres URL")
     query = dict(url.query)
-    query.pop("channel_binding", None)
+    verify = query.pop("channel_binding", None) == "require"
     if (sslmode := query.pop("sslmode", None)) is not None:
         query.setdefault("ssl", sslmode)
     host = url.host
     if host and host.endswith(".neon.tech"):
         endpoint, dot, rest = host.partition(".")
         host = endpoint.removesuffix("-pooler") + dot + rest
+        verify = True
+    if verify:
+        query["ssl"] = "verify-full"
     url = url.set(drivername="postgresql+asyncpg", host=host, query=query)
     return url.render_as_string(hide_password=False)
 

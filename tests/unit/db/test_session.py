@@ -1,11 +1,15 @@
 """Engine settings: database errors must not carry user text into logs or messages."""
 
+import ssl
+from typing import Any
+
 import pytest
-from sqlalchemy import text
+from sqlalchemy import URL, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from twiggy.config import get_settings
+from twiggy.db import session
 from twiggy.db.session import get_engine, make_engine
 
 
@@ -30,3 +34,18 @@ def test_every_engine_hides_parameters():
     engine = make_engine(get_settings().TEST_DATABASE_URL)
     assert engine.sync_engine.hide_parameters is True
     assert get_engine().sync_engine.hide_parameters is True
+
+
+def test_a_checked_connection_uses_this_machines_trusted_certificates(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    made: dict[str, Any] = {}
+
+    def record(url: URL, **kwargs: Any) -> None:
+        made.update(kwargs, url=url)
+
+    monkeypatch.setattr(session, "create_async_engine", record)
+    make_engine("postgresql+asyncpg://app:pw@db.example.com/x?ssl=verify-full")
+    context = made["connect_args"]["ssl"]
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert "ssl" not in made["url"].query
