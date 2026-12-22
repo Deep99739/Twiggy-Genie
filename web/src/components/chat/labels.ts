@@ -2,6 +2,7 @@
 
 import type { Envelope } from "../../lib/genie-types";
 import { formatRupees } from "../../lib/profile";
+import { isTrimmed } from "../../lib/results";
 import { STEPS } from "../../lib/status-lines";
 
 export type TraceState = "running" | "done" | "error";
@@ -15,6 +16,18 @@ const RUNNING: Record<string, string> = {
   place_order: "Placing your order…",
   reorder: "Rebuilding a past order…",
   track_order: "Checking your order…",
+};
+
+// What a tool did, for a result cut to {ok, code} (an old turn): nothing to count or name.
+const DONE: Record<string, string> = {
+  search_restaurants: "Searched restaurants",
+  get_menu: "Read the menu",
+  add_to_cart: "Added to your cart",
+  update_cart_item: "Cart updated",
+  preview_order: "Order ready to confirm",
+  place_order: "Order placed",
+  reorder: "Cart rebuilt",
+  track_order: "Checked your order",
 };
 
 const STATUS_WORDS = new Map<string, string>([...STEPS.map((s) => [s.status, s.label] as const), ["CANCELLED", "Cancelled"]]);
@@ -40,6 +53,7 @@ function firstClause(text: string): string {
 }
 
 function blockedLabel(result: Envelope | undefined): string | null {
+  if (isTrimmed(result)) return POLICY_REFUSALS.has(String(result?.code)) ? "Blocked" : null;
   const error = result?.error;
   if (!error || !POLICY_REFUSALS.has(error.code)) return null;
   const reasons = list(record(error.details).blocked_reasons);
@@ -93,5 +107,6 @@ function doneLabel(name: string, input: Record<string, unknown>, result: Envelop
 export function toolLabel(name: string, input: object, state: TraceState, result?: Envelope): string {
   if (state === "running") return RUNNING[name] ?? "Working…";
   if (state === "error") return blockedLabel(result) ?? "Couldn't finish that step";
+  if (isTrimmed(result)) return DONE[name] ?? "Done";
   return doneLabel(name, record(input), result);
 }

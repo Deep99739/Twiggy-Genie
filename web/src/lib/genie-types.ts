@@ -26,6 +26,8 @@ export interface Bill {
 export interface Dish {
   id: string;
   restaurant_id: string;
+  /** On a dish listed apart from its restaurant (similar_in_city, suggestions). */
+  restaurant_name?: string;
   name: string;
   veg_type: string;
   spice_level: number;

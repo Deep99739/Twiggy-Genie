@@ -92,3 +92,23 @@ describe("toolLabel", () => {
     );
   });
 });
+
+describe("toolLabel on a trimmed result", () => {
+  // GET /api/chat cuts tool results older than five turns to {ok, code}.
+  it("says what was done, never a count it cannot know", () => {
+    expect(toolLabel("search_restaurants", {}, "done", { ok: true, code: null })).toBe("Searched restaurants");
+    expect(toolLabel("get_menu", {}, "done", { ok: true, code: null })).toBe("Read the menu");
+    expect(toolLabel("add_to_cart", { dish_id: "D0001" }, "done", { ok: true, code: null })).toBe(
+      "Added to your cart",
+    );
+    expect(toolLabel("preview_order", {}, "done", { ok: true, code: null })).toBe("Order ready to confirm");
+    expect(toolLabel("view_cart", {}, "done", { ok: true, code: null })).toBe("Done");
+  });
+
+  it("still says a policy refusal was a block", () => {
+    expect(toolLabel("add_to_cart", {}, "error", { ok: false, code: "allergen_conflict" })).toBe("Blocked");
+    expect(toolLabel("add_to_cart", {}, "error", { ok: false, code: "not_found" })).toBe(
+      "Couldn't finish that step",
+    );
+  });
+});
