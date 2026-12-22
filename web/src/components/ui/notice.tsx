@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 export function FormError({ children }: { children: ReactNode }) {
   if (!children) return null;
   return (
-    <p role="alert" className="rounded-control border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-sm font-medium text-danger">
+    <p role="alert" className="rounded-control bg-danger-soft px-4 py-3 font-medium text-danger">
       {children}
     </p>
   );
@@ -14,7 +14,7 @@ export function FormError({ children }: { children: ReactNode }) {
  * change is announced; empty until there is something to say. */
 export function StatusText({ children }: { children?: ReactNode }) {
   return (
-    <p role="status" className="min-h-5 text-sm font-medium text-primary">
+    <p role="status" className="min-h-6 font-medium text-ok">
       {children}
     </p>
   );
@@ -22,7 +22,17 @@ export function StatusText({ children }: { children?: ReactNode }) {
 
 /** Information from the server (envelope messages), shown in its own words. */
 export function InfoNote({ children }: { children: ReactNode }) {
+  return <p className="rounded-control bg-warn-soft px-4 py-3">{children}</p>;
+}
+
+/** A page's data could not be loaded: why, and a way to ask again. */
+export function LoadError({ children, onRetry }: { children: ReactNode; onRetry: () => void }) {
   return (
-    <p className="rounded-control border border-accent/50 bg-accent-soft px-3.5 py-2.5 text-sm text-ink">{children}</p>
+    <div className="flex flex-col items-start gap-3">
+      <FormError>{children}</FormError>
+      <button type="button" onClick={onRetry} className="link min-h-11">
+        Try again
+      </button>
+    </div>
   );
 }

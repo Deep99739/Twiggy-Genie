@@ -1,31 +1,45 @@
+@import "@fontsource-variable/hanken-grotesk/index.css";
 @import "tailwindcss";
 
-/* Placeholder theme: neutral colours and the system font. Components use these semantic
-   names only, so a redesign changes this block, not the components. */
+/* Twiggy's look: a white page, brown text, and the food photos for colour. Tomato is kept
+   for the one main action on a screen. White on tomato is 4.06:1, enough only for large
+   text, so a tomato button's label is always 19px bold or bigger (see ui/button.tsx). */
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  --color-primary: #171717;
-  --color-primary-strong: #000000;
-  --color-primary-soft: #f0f0f0;
-  --color-canvas: #fafafa;
-  --color-surface: #ffffff;
-  --color-ink: #171717;
-  --color-muted: #525252;
-  --color-line: #d4d4d4;
-  --color-accent: #2563eb;
-  --color-accent-soft: #eff6ff;
-  --color-danger: #b91c1c;
-  --color-danger-soft: #fef2f2;
-  --color-mark-veg: #15803d;
-  --color-mark-nonveg: #92400e;
-  --color-mark-egg: #b45309;
+  --color-tomato: #e43d12;
+  --color-tomato-deep: #cf350d;
+  --color-gold: #efb11d;
+  --color-rose: #d6536d;
+  --color-pink: #ffa2b6;
+  --color-cream: #ebe9e1;
+  --color-cream-deep: #e0ddd2;
 
-  --radius-control: 0.5rem;
-  --radius-panel: 0.75rem;
+  --color-canvas: #ffffff;
+  --color-soft: #f6f4ef;
+  --color-ink: #3a1410;
+  --color-muted: #6d4f49;
+  --color-line: #ebe5e0;
+  --color-line-strong: #d5cac4;
+  --color-ok: #157a45;
+  --color-danger: #b3300d;
+  --color-danger-soft: #fdf0eb;
+  --color-warn-soft: #fdf3da;
+  --color-mark-veg: #157a45;
+  --color-mark-nonveg: #b3300d;
+  --color-mark-egg: #9a6200;
 
-  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  /* Where the menu moves from the bottom of a phone to the top bar. */
+  --breakpoint-nav: 54rem;
+
+  --radius-control: 0.75rem;
+  --radius-card: 1.5rem;
+
+  --shadow-lift: 0 14px 34px -22px #3a141066;
+
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 @layer base {
@@ -33,56 +47,128 @@
     color-scheme: light;
     -webkit-text-size-adjust: 100%;
   }
+  html,
+  body {
+    overflow-x: clip;
+  }
   body {
     @apply bg-canvas text-ink font-sans antialiased;
+    caret-color: var(--color-tomato);
   }
   h1,
   h2,
   h3 {
     text-wrap: balance;
+    overflow-wrap: break-word;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
   }
   :focus-visible {
-    outline: 3px solid var(--color-accent);
+    outline: 2px solid var(--color-ink);
     outline-offset: 2px;
   }
   ::selection {
-    background: var(--color-accent-soft);
+    background: var(--color-ink);
+    color: var(--color-canvas);
   }
 }
 
-/* Headings. */
-@utility display {
-  font-weight: 700;
-  letter-spacing: -0.02em;
+/* The page column every inside page sits in. */
+@utility wrap {
+  width: 100%;
+  max-width: 70rem;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+  @media (width >= 54rem) {
+    padding-inline: 2rem;
+  }
+}
+
+/* Three heading sizes: a page, a section, a row. */
+@utility title-page {
+  font-size: 2rem;
+  line-height: 1.1;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  @media (width >= 54rem) {
+    font-size: 2.5rem;
+  }
+}
+@utility title-section {
+  font-size: 1.25rem;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+@utility title-row {
+  font-size: 1.0625rem;
+  line-height: 1.4;
+  font-weight: 650;
 }
 
 @utility tabular {
   font-variant-numeric: tabular-nums;
 }
 
+@utility link {
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--color-line-strong);
+  text-underline-offset: 4px;
+  transition: text-decoration-color 150ms ease;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+@utility card {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
+  padding: 1.5rem 1.25rem;
+  @media (width >= 54rem) {
+    padding: 1.75rem;
+  }
+}
+
+/* A plate set down on the top edge of its card. The card needs 6.75rem of room above it. */
+@utility plate-served {
+  width: 13rem;
+  height: 13rem;
+  margin: -6.75rem auto 1rem;
+  filter: drop-shadow(0 14px 16px #2a0d0a33);
+  transition:
+    transform 500ms var(--ease-out-strong),
+    opacity 300ms ease;
+  @starting-style {
+    opacity: 0;
+    transform: translateX(-2rem) rotate(-30deg);
+  }
+}
+
+@utility animate-reveal {
+  transition:
+    opacity 240ms ease,
+    transform 240ms var(--ease-out-strong);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* Reduced motion: things fade, nothing moves. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-property: opacity, color, background-color, border-color !important;
+    transition-duration: 150ms !important;
   }
-}
-
-@keyframes reveal {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-    clip-path: inset(0 0 100% 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-    clip-path: inset(0 0 0 0);
-  }
-}
-
-@utility animate-reveal {
-  animation: reveal 420ms var(--ease-out-quart) both;
 }

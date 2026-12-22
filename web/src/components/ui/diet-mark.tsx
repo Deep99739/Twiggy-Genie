@@ -1,21 +1,28 @@
-import type { Diet } from "../../lib/types";
-
-// The square food-type marks printed on Indian food packs: a dot for vegetarian food,
-// a triangle for non-vegetarian. Egg gets the dot in amber. Decorative: the diet's
-// name is always written next to it.
-const COLOURS: Record<Diet, string> = {
-  veg: "var(--color-mark-veg)",
-  jain: "var(--color-mark-veg)",
-  eggetarian: "var(--color-mark-egg)",
-  nonveg: "var(--color-mark-nonveg)",
+// The square food-type marks printed on Indian food packs: a dot for vegetarian food, a
+// triangle for non-vegetarian. Egg gets the dot in amber.
+const MARKS: Record<string, { colour: string; label: string }> = {
+  veg: { colour: "var(--color-mark-veg)", label: "Vegetarian" },
+  jain: { colour: "var(--color-mark-veg)", label: "Jain" },
+  egg: { colour: "var(--color-mark-egg)", label: "Contains egg" },
+  eggetarian: { colour: "var(--color-mark-egg)", label: "Eggetarian" },
+  nonveg: { colour: "var(--color-mark-nonveg)", label: "Not vegetarian" },
 };
 
-export function DietMark({ diet, size = 18 }: { diet: Diet; size?: number }) {
-  const colour = COLOURS[diet];
+/** The mark for a dish's or a diet's type. `labelled` reads it aloud, for places where the
+ * type is not also written next to it. */
+export function DietMark({ type, size = 16, labelled = false }: { type: string; size?: number; labelled?: boolean }) {
+  const mark = MARKS[type];
+  if (!mark) return null;
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 18 18" className="shrink-0">
-      <rect x="1" y="1" width="16" height="16" rx="2" fill="#fff" stroke={colour} strokeWidth="1.6" />
-      {diet === "nonveg" ? <path d="M9 4.6 13.4 12.6H4.6Z" fill={colour} /> : <circle cx="9" cy="9" r="4" fill={colour} />}
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 18"
+      className="shrink-0"
+      {...(labelled ? { role: "img", "aria-label": mark.label } : { "aria-hidden": true })}
+    >
+      <rect x="1" y="1" width="16" height="16" rx="3" fill="#fff" stroke={mark.colour} strokeWidth="1.8" />
+      {type === "nonveg" ? <path d="M9 4.6 13.4 12.6H4.6Z" fill={mark.colour} /> : <circle cx="9" cy="9" r="4" fill={mark.colour} />}
     </svg>
   );
 }

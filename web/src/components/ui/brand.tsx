@@ -1,24 +1,10 @@
-/** The Twiggy mark and wordmark. */
-export function BrandMark({ size = 32 }: { size?: number }) {
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
-      <rect width="32" height="32" rx="8" fill="var(--color-primary)" />
-      <path
-        d="M9 24c4-1 7-4 8.5-9M17.5 15c1-3 3.5-5.5 6.5-6.5-1 3-3.5 5.5-6.5 6.5Zm-2.2 3.2c-2.3-.4-4.3-2-5.3-4.2 2.3.4 4.3 2 5.3 4.2Z"
-        fill="none"
-        stroke="var(--color-accent)"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
+import { Link } from "react-router";
 
-export function Wordmark({ tone = "ink" }: { tone?: "ink" | "surface" }) {
+/** The Twiggy wordmark, linking to the home page. */
+export function Wordmark({ className = "" }: { className?: string }) {
   return (
-    <span className={`display text-xl ${tone === "surface" ? "text-surface" : "text-ink"}`} style={{ letterSpacing: "-0.03em" }}>
+    <Link to="/" className={`inline-flex min-h-11 items-center text-2xl font-bold tracking-[-0.035em] ${className}`}>
       Twiggy
-    </span>
+    </Link>
   );
 }
