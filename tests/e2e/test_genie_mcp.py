@@ -209,6 +209,7 @@ async def _usual_in_prompt(user_id: str, sessionmaker: Any) -> Any:
     events = [
         event
         async for event in run_turn(
+            chat_id="chat_test",
             user_id=user_id,
             message="my usual",
             now=wall_clock,
@@ -267,6 +268,7 @@ async def test_a_stalled_model_ends_at_the_deadline_with_a_generic_error_and_is_
     events = [
         event
         async for event in run_turn(
+            chat_id="chat_test",
             user_id=eval_user.user_id,
             message="a masala dosa please",
             now=wall_clock,

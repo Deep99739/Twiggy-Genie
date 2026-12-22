@@ -178,6 +178,7 @@ async def test_a_turn_reads_its_history_through_the_cap(
                 ChatTurn(
                     id=f"turn_{n}",
                     user_id=user.user_id,
+                    chat_id="chat_long",
                     user_text=f"message {n}",
                     parts=[{"type": "text", "text": f"answer {n}"}],
                     model_messages=ModelMessagesTypeAdapter.dump_python(tool_turn(n), mode="json"),
@@ -187,6 +188,7 @@ async def test_a_turn_reads_its_history_through_the_cap(
         await s.commit()
     turn = _Turn(
         user_id=user.user_id,
+        chat_id="chat_long",
         message="next",
         now=lambda: datetime.now(UTC),
         model=None,

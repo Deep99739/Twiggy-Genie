@@ -92,6 +92,7 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     app.include_router(auth_routes.router)
     app.include_router(v1_routes.router)
     app.include_router(chat_routes.router)
+    app.include_router(chat_routes.chats_router)
     app.include_router(events_routes.router)
     app.include_router(groups_routes.router)
     # OAuth for connectors, with its /.well-known discovery documents.

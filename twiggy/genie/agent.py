@@ -338,6 +338,7 @@ class _Turn:
         self,
         *,
         user_id: str,
+        chat_id: str,
         message: str,
         now: Callable[[], datetime],
         model: Model | None,
@@ -345,6 +346,7 @@ class _Turn:
         sessionmaker: async_sessionmaker[AsyncSession],
     ) -> None:
         self.user_id = user_id
+        self.chat_id = chat_id
         self.message = message
         self.now = now
         self.model = model
@@ -423,7 +425,7 @@ class _Turn:
             rows = (
                 await session.execute(
                     select(ChatTurn.parts, ChatTurn.model_messages)
-                    .where(ChatTurn.user_id == self.user_id)
+                    .where(ChatTurn.user_id == self.user_id, ChatTurn.chat_id == self.chat_id)
                     .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
                     .limit(HISTORY_TURNS)
                 )
@@ -681,6 +683,7 @@ class _Turn:
                 ChatTurn(
                     id=new_id("turn"),
                     user_id=self.user_id,
+                    chat_id=self.chat_id,
                     user_text=self.message,
                     parts=ev.fold_parts(self.events),
                     model_messages=ModelMessagesTypeAdapter.dump_python(
@@ -737,6 +740,7 @@ async def _drive(
 async def run_turn(
     *,
     user_id: str,
+    chat_id: str,
     message: str,
     now: Callable[[], datetime],
     model: Model | None = None,
@@ -744,8 +748,8 @@ async def run_turn(
     sessionmaker: async_sessionmaker[AsyncSession] | None = None,
     voice: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Play one turn for `user_id` and yield its events, `done` last (`speech` just before
-    it when `voice`).
+    """Play one turn of `chat_id` for `user_id` and yield its events, `done` last (`speech`
+    just before it when `voice`).
 
     The turn runs in its own task, so a client that disconnects mid-stream does not cut
     it short: an order being placed is placed, and the turn is stored either way.
@@ -754,6 +758,7 @@ async def run_turn(
     """
     turn = _Turn(
         user_id=user_id,
+        chat_id=chat_id,
         message=message,
         now=now,
         model=model,

@@ -90,11 +90,12 @@ def chat(base_url: str) -> Chat:
         *,
         expect_error: bool = False,
         voice: bool = False,
+        **fields: Any,
     ) -> Turn:
         headers = {"authorization": f"Bearer {token}"}
         if mock is not None:
             headers["x-genie-mock"] = mock_header(mock)
-        body: dict[str, Any] = {"message": text}
+        body: dict[str, Any] = {"message": text, **fields}
         if voice:
             body["voice"] = True
         async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
@@ -386,7 +387,81 @@ async def test_history_is_stored_and_cleared(chat: Chat, token: str, rest: Any):
     assert {"type": "text", "text": "Hi there!"} in turns[1]["parts"]
     assert all(p["type"] != "done" for t in turns for p in t["parts"])
     assert (await rest(token, "DELETE", "/api/chat")).status_code == 200
-    assert (await rest(token, "GET", "/api/chat")).json() == {"turns": []}
+    assert (await rest(token, "GET", "/api/chat")).json() == {"chat_id": None, "turns": []}
+
+
+# --- separate chats ---------------------------------------------------------------------------
+
+
+def _says(text: str) -> dict[str, Any]:
+    return {"intent": SMALLTALK, "steps": [{"text": text}]}
+
+
+async def test_each_chat_keeps_its_own_turns(chat: Chat, token: str, rest: Any):
+    first = await chat(token, "  a light   dinner ", _says("One."))
+    second = await chat(token, "dosas near me", _says("Two."), chat_id=None)
+    a, b = first.headers["x-chat-id"], second.headers["x-chat-id"]
+    assert a != b
+    # Left out, the message goes to the latest chat; named, to that one.
+    assert (await chat(token, "more", _says("Three."))).headers["x-chat-id"] == b
+    assert (await chat(token, "back", _says("Four."), chat_id=a)).headers["x-chat-id"] == a
+
+    async def said(query: str = "") -> list[str]:
+        r = await rest(token, "GET", f"/api/chat{query}")
+        return [t["user_text"].strip() for t in r.json()["turns"]]
+
+    assert await said(f"?chat_id={b}") == ["dosas near me", "more"]
+    assert await said() == ["a light   dinner", "back"]  # the latest is now the first one
+    listed = (await rest(token, "GET", "/api/chats")).json()["chats"]
+    assert [(c["chat_id"], c["title"]) for c in listed] == [
+        (a, "a light dinner"),
+        (b, "dosas near me"),
+    ]
+
+    assert (await rest(token, "DELETE", f"/api/chats/{a}")).status_code == 200
+    assert (await rest(token, "GET", f"/api/chat?chat_id={a}")).status_code == 404
+    assert (await rest(token, "DELETE", f"/api/chats/{a}")).status_code == 404
+    assert await said() == ["dosas near me", "more"]
+
+
+async def test_the_model_reads_only_its_own_chat(
+    chat: Chat, eval_user: EvalUser, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    """A yes in one chat never answers a preview shown in another."""
+    shown = await previewed(chat, eval_user.token)
+    other = await chat(eval_user.token, "yes", _says("Yes to what?"), chat_id=None)
+    assert other.of("order") == [] and other.text == "Yes to what?"
+    placed = await chat(eval_user.token, "yes", chat_id=shown.headers["x-chat-id"])
+    assert len(placed.of("order")) == 1
+
+
+async def test_somebody_elses_chat_is_not_there(
+    base_url: str, chat: Chat, token: str, rest: Any, make_eval_user: MakeEvalUser
+):
+    other = await make_eval_user(diet="veg", allergens=[], city="Bengaluru")
+    theirs = (await chat(other.token, "hello", _says("Hi!"))).headers["x-chat-id"]
+    assert (await rest(token, "GET", f"/api/chat?chat_id={theirs}")).status_code == 404
+    assert (await rest(token, "DELETE", f"/api/chats/{theirs}")).status_code == 404
+    r = await rest(token, "POST", "/api/chat", json={"message": "hi", "chat_id": theirs})
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    for bad in ("", 5, ["x"], "x" * 101):
+        r = await rest(token, "POST", "/api/chat", json={"message": "hi", "chat_id": bad})
+        assert r.status_code == 422, r.text
+    assert (await rest(token, "GET", "/api/chats")).json() == {"chats": []}
+    assert len((await rest(other.token, "GET", "/api/chats")).json()["chats"]) == 1
+    async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
+        assert (await http.get("/api/chats")).status_code == 401
+        assert (await http.delete(f"/api/chats/{theirs}")).status_code == 401
+
+
+async def test_a_confirmed_order_goes_to_the_chat_that_showed_it(chat: Chat, token: str, rest: Any):
+    shown = (await previewed(chat, token)).headers["x-chat-id"]
+    order_id = (await chat(token, "yes")).of("order")[0]["order"]["order_id"]
+    await chat(token, "thanks", _says("Enjoy!"), chat_id=None)
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id, "chat_id": shown})
+    assert r.status_code == 200 and r.json()["appended"] is False
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id, "chat_id": "nope"})
+    assert r.status_code == 404
 
 
 async def test_requires_auth(base_url: str):
@@ -711,13 +786,17 @@ def _order_parts(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 async def test_a_confirmed_order_is_added_to_the_latest_turn(chat: Chat, token: str, rest: Any):
     order_id = await _confirm_over_rest(chat, token, rest)
-    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    shown = (await rest(token, "GET", "/api/chat")).json()["chat_id"]
+    # A newer chat does not take the order: the page says which chat it belongs to.
+    await chat(token, "hello", _says("Hi!"), chat_id=None)
+    body = {"order_id": order_id, "chat_id": shown}
+    r = await rest(token, "POST", "/api/chat/parts", json=body)
     assert r.status_code == 200, r.text
     assert r.json()["appended"] is True
     part = r.json()["part"]
     assert part["type"] == "order" and part["order"]["order_id"] == order_id
 
-    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    turns = (await rest(token, "GET", f"/api/chat?chat_id={shown}")).json()["turns"]
     assert len(turns) == 1
     assert turns[0]["parts"][-1] == part
     server = (await rest(token, "GET", f"/api/v1/orders/{order_id}")).json()["order"]

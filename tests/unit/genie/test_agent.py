@@ -124,6 +124,7 @@ async def test_every_tool_the_model_sees_is_marked_sequential():
 
 def test_usage_names_the_model_that_served_the_last_call():
     turn = _Turn(
+        chat_id="chat_1",
         user_id="usr_1",
         message="hi",
         now=lambda: datetime.now(UTC),

@@ -183,6 +183,7 @@ async def test_history_lists_and_clears_only_the_callers_turns(
                 ChatTurn(
                     id=f"turn_{i}",
                     user_id=user_id,
+                    chat_id=f"chat_{user_id}",
                     user_text=f"message {i}",
                     parts=[{"type": "text", "text": f"reply {i}"}],
                     model_messages=[],
@@ -197,7 +198,7 @@ async def test_history_lists_and_clears_only_the_callers_turns(
     assert set(listed[0]) == {"user_text", "parts", "created_at"}
 
     assert (await client.delete(URL, headers=mine)).status_code == 200
-    assert (await client.get(URL, headers=mine)).json() == {"turns": []}
+    assert (await client.get(URL, headers=mine)).json() == {"chat_id": None, "turns": []}
     theirs_listed = (await client.get(URL, headers=theirs)).json()["turns"]
     assert [t["user_text"] for t in theirs_listed] == ["message 2"]
     async with sessionmaker() as s:
@@ -263,6 +264,7 @@ async def test_history_returns_the_last_50_turns_with_older_tool_results_trimmed
                 ChatTurn(
                     id=f"turn_{i:02d}",
                     user_id=user_id,
+                    chat_id=f"chat_{user_id}",
                     user_text=f"message {i}",
                     parts=_full_turn(i),
                     model_messages=[],

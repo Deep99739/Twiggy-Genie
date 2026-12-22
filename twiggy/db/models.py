@@ -487,10 +487,16 @@ class ChatTurn(Base):
     """
 
     __tablename__ = "chat_turns"
-    __table_args__ = (Index("ix_chat_turns_user_id_created_at", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_chat_turns_user_id_created_at", "user_id", "created_at"),
+        Index("ix_chat_turns_user_id_chat_id_created_at", "user_id", "chat_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id", ondelete="CASCADE"))
+    # The chat this turn belongs to. A chat is nothing more than its turns: it starts with
+    # the first one stored, is titled by that turn's words, and is gone with the last.
+    chat_id: Mapped[str] = mapped_column(Text)
     user_text: Mapped[str] = mapped_column(Text)
     parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     model_messages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
