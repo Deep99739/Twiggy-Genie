@@ -43,6 +43,8 @@ function WhatThisChanges({ diet, allergens }: { diet: Diet | null; allergens: Re
       <ul className="grid grid-cols-2 gap-x-4 gap-y-7">
         {SAMPLE_DISHES.map((dish) => {
           const problem = fitProblem(dish, diet, allergens);
+          // Before there is a diet, nothing can be said to fit; the space is kept.
+          const verdict = problem ?? (diet === null ? "\u00a0" : "Fits you");
           return (
             <li key={dish.dish_id} className="flex flex-col items-center text-center">
               <Plate
@@ -50,7 +52,7 @@ function WhatThisChanges({ diet, allergens }: { diet: Diet | null; allergens: Re
                 className={`mb-3 size-28 transition-[opacity,scale,filter] duration-250 ease-out-strong ${problem ? "scale-[.82] opacity-32 grayscale" : ""}`}
               />
               <span className="font-semibold">{splitDishName(dish.name).base}</span>
-              <span className={problem ? "text-danger" : "text-ok"}>{problem ?? "Fits you"}</span>
+              <span className={problem ? "text-danger" : "text-ok"}>{verdict}</span>
             </li>
           );
         })}

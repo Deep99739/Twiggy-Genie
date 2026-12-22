@@ -1,12 +1,13 @@
 import { Check, Pause, Play } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { SkipLink } from "../components/app-layout";
 import { RuleList } from "../components/rule-list";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
-import { dishPhoto } from "../lib/dishes";
+import { dishPhoto, dishPhotoSet } from "../lib/dishes";
 import { formatRupees } from "../lib/profile";
-import { SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, showcaseProblem } from "../lib/showcase";
+import { SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, allergenFact, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
 import { usePlateTravel } from "../lib/use-plate-travel";
 import "./home.css";
@@ -23,6 +24,7 @@ export function HomePage() {
   const navigate = useNavigate();
   const { now, was, show, paused, togglePaused } = usePlates();
   const [text, setText] = useState("");
+  const box = useRef<HTMLInputElement>(null);
   const plate = useRef<HTMLDivElement>(null);
   const landing = useRef<HTMLDivElement>(null);
   usePlateTravel(plate, landing);
@@ -36,11 +38,13 @@ export function HomePage() {
 
   function onFind(e: FormEvent) {
     e.preventDefault();
-    ask(text.trim() || dish?.ask || "");
+    if (text.trim()) ask(text.trim());
+    else box.current?.focus();
   }
 
   return (
     <div className="home">
+      <SkipLink />
       <header className="home-top">
         <div className="home-wide">
           <Link to="/" className="home-logo">
@@ -62,7 +66,7 @@ export function HomePage() {
         </div>
       </header>
 
-      <main>
+      <main id="main" tabIndex={-1} className="outline-none">
         <section className="home-open">
           <div className="home-wide">
             <div className="home-words">
@@ -70,6 +74,7 @@ export function HomePage() {
               <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
               <form className="home-find" onSubmit={onFind}>
                 <input
+                  ref={box}
                   aria-label="What do you feel like eating?"
                   placeholder="Spicy, veg, under ₹300"
                   maxLength={MAX_ASK_CHARS}
@@ -101,6 +106,7 @@ export function HomePage() {
                     src={dishPhoto(d.name, "large")}
                     alt={i === now ? d.name : ""}
                     aria-hidden={i !== now}
+                    fetchPriority={i === 0 ? "high" : "low"}
                     width={600}
                     height={600}
                   />
@@ -123,14 +129,14 @@ export function HomePage() {
             </div>
             <div className="home-ticket">
               <div className="home-land" ref={landing}>
-                <img src={dishPhoto(dish.name, "large")} alt="" width={240} height={240} />
+                <img src={dishPhoto(dish.name, "large")} srcSet={dishPhotoSet(dish.name)} sizes="15rem" alt="" width={240} height={240} />
               </div>
               <h3>
                 <span>{dish.name}</span>
                 <span className="tabular">{formatRupees(dish.price)}</span>
               </h3>
               <p>
-                {dish.restaurant}, {dish.city}
+                {dish.restaurant}, {dish.city}. {allergenFact(dish.allergens)}.
               </p>
               <RuleList className="my-5" rules={dish.checks.map((text) => ({ ok: true, text }))} />
               <button type="button" className="home-cta" onClick={() => ask(dish.ask)}>
@@ -234,7 +240,15 @@ function RulesSection() {
             const problem = showcaseProblem(d, rules);
             return (
               <li key={d.name} data-blocked={problem !== null || undefined}>
-                <img src={dishPhoto(d.name, "large")} alt="" width={180} height={180} loading="lazy" />
+                <img
+                  src={dishPhoto(d.name, "large")}
+                  srcSet={dishPhotoSet(d.name)}
+                  sizes="11.25rem"
+                  alt=""
+                  width={180}
+                  height={180}
+                  loading="lazy"
+                />
                 <b>{d.name.replace("Hyderabadi ", "")}</b>
                 <span>{problem ?? "Can be ordered"}</span>
               </li>

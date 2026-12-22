@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type APIRequestContext, type Page, expect, test } from "@playwright/test";
-import { PASSWORD, signUp } from "./support";
+import { PASSWORD, signUp, tooWide } from "./support";
 
 // The OAuth consent page (/authorize?request=<handle>). A client registers over the API,
 // then the page's own browser context opens /oauth/authorize, so the consent cookie is
@@ -75,6 +75,8 @@ test("approving sends the app a code and its state", async ({ page }) => {
   await expect(
     page.getByText(`After you approve, you'll be sent to a program on this computer, port ${PORT}`),
   ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 800 });
+  expect(await tooWide(page)).toEqual([]);
   await expect(page.getByRole("list", { name: "It will be able to" }).getByRole("listitem")).toHaveText([
     "search restaurants",
     "manage your cart",

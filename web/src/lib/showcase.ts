@@ -18,7 +18,7 @@ export interface ShowcaseDish {
   allergens: readonly Allergen[];
   /** What somebody might type to find it. */
   ask: string;
-  /** What was checked, in the order card. */
+  /** What the request asked for and the dish meets, in the order card. */
   checks: readonly string[];
   /** The circle behind the plate. */
   disc: "tomato" | "gold" | "rose" | "pink";
@@ -35,7 +35,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     veg: false,
     allergens: [],
     ask: "Chicken biryani for dinner, under ₹250",
-    checks: ["Under ₹250", "None of your allergens"],
+    checks: ["Under ₹250"],
     disc: "tomato",
   },
   {
@@ -48,7 +48,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     veg: true,
     allergens: [],
     ask: "Something spicy and vegetarian under ₹300",
-    checks: ["Vegetarian", "Under ₹300", "None of your allergens"],
+    checks: ["Vegetarian", "Under ₹300"],
     disc: "gold",
   },
   {
@@ -61,7 +61,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     veg: true,
     allergens: [],
     ask: "A light breakfast that isn't spicy",
-    checks: ["Vegetarian", "Not spicy", "None of your allergens"],
+    checks: ["Vegetarian", "Not spicy"],
     disc: "rose",
   },
   {
@@ -73,8 +73,8 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 12,
     veg: true,
     allergens: [],
-    ask: "A crisp snack, ready in 15 minutes",
-    checks: ["Vegetarian", "Ready in 12 minutes", "None of your allergens"],
+    ask: "A crisp vegetarian snack",
+    checks: ["Vegetarian", "Cooks in 12 minutes"],
     disc: "tomato",
   },
   {
@@ -87,7 +87,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     veg: true,
     allergens: ["dairy", "gluten"],
     ask: "Something sweet under ₹150",
-    checks: ["Vegetarian", "Under ₹150", "None of your allergens"],
+    checks: ["Vegetarian", "Under ₹150"],
     disc: "pink",
   },
   {
@@ -100,10 +100,17 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     veg: true,
     allergens: ["dairy", "gluten"],
     ask: "A filling vegetarian breakfast",
-    checks: ["Vegetarian", "None of your allergens"],
+    checks: ["Vegetarian"],
     disc: "gold",
   },
 ];
+
+/** What the order card says about a dish's allergens: who is asking is not known yet, so
+ * it never says a dish is safe for them. */
+export function allergenFact(allergens: readonly Allergen[]): string {
+  const names = allergens.map((a) => a.replaceAll("_", " "));
+  return names.length > 0 ? `Contains ${names.join(" and ")}` : "No listed allergens";
+}
 
 export type ShowcaseRule = "veg" | "dairy" | "gluten";
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hasPhoto, splitDishName } from "./dishes";
-import { SAMPLE_DISHES, SHOWCASE, showcaseProblem } from "./showcase";
+import { SAMPLE_DISHES, SHOWCASE, allergenFact, showcaseProblem } from "./showcase";
 
 const data = (file: string) =>
   JSON.parse(readFileSync(new URL(`../../../twiggy_genie_v1_Dataset/${file}`, import.meta.url), "utf8"));
@@ -15,6 +15,7 @@ interface Row {
   allergens: string[];
   price: number;
   prep_minutes: number;
+  spice_level: number;
 }
 const dishes: Row[] = data("dishes.json");
 const restaurants: { id: string; name: string; city: string }[] = data("restaurants.json");
@@ -51,6 +52,29 @@ describe("the dishes the home page shows", () => {
       expect(hasPhoto(s.name)).toBe(true);
     }
     expect(new Set(SHOWCASE.map((s) => s.city)).size).toBe(6);
+  });
+});
+
+describe("what the order card says was checked", () => {
+  it("is true of the dish", () => {
+    for (const s of SHOWCASE) {
+      const r = row(s.dish_id);
+      for (const check of s.checks) {
+        const under = /^Under ₹(\d+)$/.exec(check);
+        const cooks = /^Cooks in (\d+) minutes$/.exec(check);
+        if (under) expect(r.price).toBeLessThan(Number(under[1]));
+        else if (cooks) expect(r.prep_minutes).toBe(Number(cooks[1]));
+        else if (check === "Vegetarian") expect(r.veg_type).toBe("veg");
+        else if (check === "Not spicy") expect(r.spice_level).toBe(0);
+        else throw new Error(`nothing checks "${check}"`);
+      }
+    }
+  });
+
+  it("names the allergens a dish has", () => {
+    expect(allergenFact(["dairy", "gluten"])).toBe("Contains dairy and gluten");
+    expect(allergenFact(["dairy"])).toBe("Contains dairy");
+    expect(allergenFact([])).toBe("No listed allergens");
   });
 });
 

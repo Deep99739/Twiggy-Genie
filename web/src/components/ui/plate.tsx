@@ -1,4 +1,4 @@
-import { dishPhoto } from "../../lib/dishes";
+import { dishPhoto, dishPhotoSet } from "../../lib/dishes";
 
 interface PlateProps {
   name: string | null;
@@ -14,7 +14,7 @@ export function Plate({ name, size = "small", sizes, className = "" }: PlateProp
   return (
     <img
       src={dishPhoto(name, size)}
-      srcSet={sizes && `${dishPhoto(name, "small")} 240w, ${dishPhoto(name, "large")} 900w`}
+      srcSet={sizes && dishPhotoSet(name)}
       sizes={sizes}
       alt=""
       width={size === "small" ? 240 : 900}

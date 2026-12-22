@@ -95,3 +95,18 @@ export async function orderDosa(page: Page): Promise<void> {
   const placed = await page.request.post("/api/v1/orders", { data: { confirmation_id } });
   expect(placed.status(), await placed.text()).toBe(200);
 }
+
+/** Elements that stick out past the right edge of the screen. */
+export async function tooWide(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const wide = [...document.querySelectorAll("body *")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.right <= innerWidth + 1) return false;
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (p !== document.body && p !== document.documentElement && getComputedStyle(p).overflowX !== "visible") return false;
+      }
+      return true;
+    });
+    return wide.map((el) => `${el.tagName}.${el.className}`).slice(0, 3);
+  });
+}

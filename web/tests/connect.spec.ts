@@ -19,6 +19,10 @@ test("setup shows which dishes fit as the choices change", async ({ page }) => {
 
   const fit = page.getByRole("complementary", { name: "What this changes" });
   const row = (name: string) => fit.getByRole("listitem").filter({ hasText: name });
+  // Nothing is said to fit before there is a diet to fit.
+  await expect(row("Butter Chicken")).toBeVisible();
+  await expect(fit.getByText("Fits you")).toHaveCount(0);
+  await page.getByRole("radio", { name: "Non-vegetarian" }).check();
   await expect(row("Butter Chicken")).toContainText("Fits you");
   await page.getByRole("radio", { name: "Jain" }).check();
   await expect(row("Butter Chicken")).toContainText("Not vegetarian");

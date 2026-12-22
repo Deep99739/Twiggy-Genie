@@ -1,5 +1,17 @@
-import { expect, test } from "@playwright/test";
-import { ORDER, PASSWORD, script, signUp, submitSignUp, uniqueEmail } from "./support";
+import { type Locator, type Page, expect, test } from "@playwright/test";
+import {
+  ORDER,
+  PASSWORD,
+  composer,
+  createAccount,
+  orderDosa,
+  previewSteps,
+  script,
+  signUp,
+  submitSignUp,
+  tooWide,
+  uniqueEmail,
+} from "./support";
 
 // The public home page: its own controls, and the request typed there reaching the chat
 // after signing in.
@@ -16,6 +28,7 @@ test("a visitor can pick a plate and try the rules", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Show Gulab Jamun" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("₹100 in Pune")).toBeVisible();
   await expect(page.getByRole("heading", { level: 3, name: /Gulab Jamun/ })).toContainText("₹100");
+  await expect(page.getByText("Contains dairy and gluten")).toBeVisible();
 
   const rules = page.getByRole("group", { name: "Rules" });
   await expect(rules.getByRole("button", { name: "Vegetarian" })).toHaveAttribute("aria-pressed", "true");
@@ -66,6 +79,13 @@ test("a request typed on the home page is sent once, after signing up", async ({
   await expect(page.getByTestId("user-message")).toHaveCount(1);
 });
 
+test("an empty request asks for words instead of sending the plate on show", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Find food" }).click();
+  await expect(page.getByRole("textbox", { name: "What do you feel like eating?" })).toBeFocused();
+  await expect(page).toHaveURL(/\/$/);
+});
+
 test("signed in, the home page opens Twiggy", async ({ page }) => {
   await signUp(page, "home-in");
   await page.goto("/");
@@ -80,25 +100,46 @@ test("an address that is not a page says so", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Order food by asking" })).toBeVisible();
 });
 
-test("no page is wider than the screen", async ({ page }) => {
+test("no page is wider than the screen", async ({ page, browser }) => {
+  // A visitor who has not set up yet sees /onboarding; everybody else is sent on.
+  const visitor = await browser.newContext();
+  const fresh = await visitor.newPage();
+  await createAccount(fresh, "width-new");
+
   await signUp(page, "width");
-  for (const width of [320, 390, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 800 });
-    for (const path of ["/", "/chat", "/restaurants", "/restaurants/R001", "/orders", "/settings", "/connect", "/safety"]) {
-      await page.goto(path);
-      await expect(page.getByRole("heading", { level: 1 })).toBeAttached();
-      const over = await page.evaluate(() => {
-        const wide = [...document.querySelectorAll("body *")].filter((el) => {
-          const r = el.getBoundingClientRect();
-          if (r.width === 0 || r.right <= innerWidth + 1) return false;
-          for (let p = el.parentElement; p; p = p.parentElement) {
-            if (p !== document.body && p !== document.documentElement && getComputedStyle(p).overflowX !== "visible") return false;
-          }
-          return true;
-        });
-        return wide.map((el) => `${el.tagName}.${el.className}`).slice(0, 3);
-      });
-      expect(over, `${path} at ${width}px`).toEqual([]);
+  await orderDosa(page);
+  const { orders } = await (await page.request.get("/api/v1/orders")).json();
+  const group = await page.request.post("/api/groups", { data: { restaurant_id: "R001" } });
+  expect(group.status(), await group.text()).toBe(200);
+  const { code } = (await group.json()).group;
+  await page.goto("/chat");
+  await expect(page.getByRole("heading", { name: "What do you feel like eating?" })).toBeVisible();
+  await script(page, { intent: ORDER, steps: previewSteps() });
+  await composer(page).fill("a dosa please");
+  await composer(page).press("Enter");
+  await expect(page.getByRole("button", { name: "Confirm order" })).toBeVisible();
+
+  // Each page, with something that is only there once it has loaded.
+  const pages: [Page, string, Locator][] = [
+    [page, "/", page.getByRole("heading", { name: "Every order is checked against your rules" })],
+    [page, "/chat", page.getByRole("button", { name: "Confirm order" })],
+    [page, "/restaurants", page.getByRole("list", { name: "Restaurants" })],
+    [page, "/restaurants/R001", page.getByTestId("dish-D0001")],
+    [page, "/orders", page.getByRole("link", { name: /Mysore Masala Dosa/ })],
+    [page, `/orders/${orders[0].order_id}`, page.getByRole("complementary", { name: "Order summary" })],
+    [page, "/settings", page.getByRole("heading", { name: "What you eat" })],
+    [page, "/connect", page.getByLabel("Twiggy's address")],
+    [page, "/safety", page.getByRole("heading", { name: "What Twiggy stopped for you" })],
+    [page, `/g/${code}`, page.getByRole("button", { name: "Join" })],
+    [fresh, "/onboarding", fresh.getByRole("complementary", { name: "What this changes" })],
+  ];
+  for (const [tab, path, loaded] of pages) {
+    await tab.goto(path);
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await tab.setViewportSize({ width, height: 800 });
+      await expect(loaded.first()).toBeVisible();
+      expect(await tooWide(tab), `${path} at ${width}px`).toEqual([]);
     }
   }
+  await visitor.close();
 });

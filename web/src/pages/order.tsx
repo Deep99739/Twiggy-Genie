@@ -65,7 +65,7 @@ function Tracked({ order, cancel }: { order: Order; cancel: CancelFlow }) {
       </div>
       <aside aria-label="Order summary" className="card flex flex-col gap-5 nav:mt-19">
         <div>
-          <Plate name={pictured(order.lines.map((l) => l.name))} size="large" className="plate-served" />
+          <Plate name={pictured(order.lines.map((l) => l.name))} size="large" sizes="13rem" className="plate-served" />
           <h2 className="title-section">Order summary</h2>
           <p className="text-muted">
             {order.restaurant.name} to {to.label}, {to.line}
