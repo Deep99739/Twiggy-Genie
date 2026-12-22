@@ -45,12 +45,13 @@ export function afterStream(failures: number, stream: { events: number; ms: numb
   return { failures: failures + 1, wait: backoff(failures + 1) };
 }
 
-/** The newer of two carts: the stream and a REST answer can arrive in either order. A user
- * with no cart yet (no id) takes the one their first add created. */
-export function newerCart(current: CartView | null, offered: CartView): CartView | null {
-  if (current === null) return current;
-  if (current.cart_id === null) return offered;
-  if (current.cart_id !== offered.cart_id) return current;
+/** The newer of two carts: the stream and a REST answer can arrive in either order. The
+ * answer is taken as it is while the stream has sent nothing (it may not be able to
+ * connect), or when the user had no cart yet (no id) and their first add created one. While
+ * the stream is down, another cart's answer means the one shown was ordered or replaced. */
+export function newerCart(current: CartView | null, offered: CartView, connected: boolean): CartView {
+  if (current === null || current.cart_id === null) return offered;
+  if (current.cart_id !== offered.cart_id) return connected ? current : offered;
   return offered.version > current.version ? offered : current;
 }
 
@@ -138,10 +139,10 @@ export function useLiveStream(): Live {
 
   const offerCart = useCallback(
     (offered: CartView) => {
-      const next = newerCart(cartRef.current, offered);
+      const next = newerCart(cartRef.current, offered, connected);
       if (next !== cartRef.current) showCart(next);
     },
-    [showCart],
+    [showCart, connected],
   );
 
   return { cart, orders, connected, offerCart };

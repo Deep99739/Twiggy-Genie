@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { reviewFailure } from "./cart-review";
+import { isAbout, reviewFailure } from "./cart-review";
+
+describe("isAbout", () => {
+  it("drops a review, or why one failed, once the cart has changed", () => {
+    const reviewed = { cartId: "c1", version: 3 };
+    expect(isAbout(reviewed, { cart_id: "c1", version: 3 })).toBe(true);
+    expect(isAbout(reviewed, { cart_id: "c1", version: 4 })).toBe(false);
+    expect(isAbout(reviewed, { cart_id: "c2", version: 3 })).toBe(false);
+    expect(isAbout(reviewed, null)).toBe(false);
+    expect(isAbout(null, { cart_id: "c1", version: 3 })).toBe(false);
+  });
+});
 
 describe("reviewFailure", () => {
   it("speaks to the person, not to an assistant", () => {

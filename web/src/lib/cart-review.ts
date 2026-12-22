@@ -19,16 +19,23 @@ export function reviewFailure(error: unknown): string {
   return readable ? error.message : FAILED;
 }
 
-interface Review {
+/** The cart a review, or the reason there is none, belongs to. */
+interface Reviewed {
   cartId: string | null;
   version: number;
-  preview: PreviewData;
+}
+
+type Review = Reviewed & ({ preview: PreviewData } | { error: string });
+
+export function isAbout(reviewed: Reviewed | null, cart: Pick<CartView, "cart_id" | "version"> | null): boolean {
+  return reviewed !== null && cart !== null && reviewed.cartId === cart.cart_id && reviewed.version === cart.version;
 }
 
 export interface CartReview {
   /** The priced cart, while it is still the cart on screen. */
   preview: PreviewData | null;
   busy: boolean;
+  /** Why this cart could not be reviewed; gone once the cart changes. */
   error: string | null;
   start(): Promise<void>;
   close(): void;
@@ -37,23 +44,29 @@ export interface CartReview {
 export function useCartReview(cart: CartView | null): CartReview {
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const start = useCallback(async () => {
     if (!cart) return;
+    const reviewed = { cartId: cart.cart_id, version: cart.version };
     setBusy(true);
-    setError(null);
+    // A shown preview stays until its replacement arrives; an old error goes now.
+    setReview((shown) => (shown && "error" in shown ? null : shown));
     try {
       const preview = await api<PreviewData>("/api/v1/orders/preview", { method: "POST", body: {} });
-      setReview({ cartId: cart.cart_id, version: cart.version, preview });
+      setReview({ ...reviewed, preview });
     } catch (e) {
-      setReview(null);
-      setError(reviewFailure(e));
+      setReview({ ...reviewed, error: reviewFailure(e) });
     } finally {
       setBusy(false);
     }
   }, [cart]);
 
-  const current = review !== null && review.cartId === cart?.cart_id && review.version === cart.version;
-  return { preview: current ? review.preview : null, busy, error, start, close: () => setReview(null) };
+  const current = isAbout(review, cart) ? review : null;
+  return {
+    preview: current && "preview" in current ? current.preview : null,
+    busy,
+    error: current && "error" in current ? current.error : null,
+    start,
+    close: () => setReview(null),
+  };
 }

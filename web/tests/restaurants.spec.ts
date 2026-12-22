@@ -37,7 +37,7 @@ test("a search with no match says what to try", async ({ page }) => {
   await signUp(page, "rest-none");
   await page.goto("/restaurants");
   await page.getByRole("searchbox", { name: "Search restaurants" }).fill("zzqx");
-  await expect(page.getByText(/No restaurant here matches “zzqx”/)).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("No restaurant here matches “zzqx”");
 });
 
 test("dishes that do not fit show why and cannot be added", async ({ page }) => {
@@ -46,6 +46,11 @@ test("dishes that do not fit show why and cannot be added", async ({ page }) => 
   await page.goto("/restaurants/R001");
   await expect(dish(page, "D0001")).toBeVisible();
   await expect(dish(page, id)).toHaveCount(0);
+  // A dish that fits still lists its allergens.
+  const { dishes } = await (await page.request.get("/api/v1/restaurants/R001/menu")).json();
+  const listed = (dishes as { id: string; compatible: boolean; allergens: string[] }[]).find((d) => d.compatible && d.allergens.length > 0);
+  if (!listed) throw new Error("R001 has no fitting dish with an allergen");
+  await expect(dish(page, listed.id)).toContainText(`Contains ${listed.allergens.join(", ").replaceAll("_", " ")}`);
 
   await page.getByRole("switch", { name: "Only show what I can eat" }).click();
   await expect(dish(page, id)).toContainText(/peanut/i);
@@ -97,6 +102,7 @@ test("a cart from another restaurant is only replaced after a yes", async ({ pag
   await expect(ask).toContainText("Chaat Hub 1");
   await ask.getByRole("button", { name: "Keep my cart" }).click();
   await expect(ask).toHaveCount(0);
+  await expect(row.getByRole("button", { name: /^Add/ })).toBeFocused();
   expect((await (await page.request.get("/api/v1/cart")).json()).cart.restaurant.name).toBe("Chaat Hub 1");
   expect(await lines()).toEqual(["Mysore Masala Dosa"]);
 
@@ -153,4 +159,38 @@ test("adding with the keyboard keeps its place on the dish", async ({ page }) =>
   await page.keyboard.press("Enter");
   await expect(row.getByLabel("Quantity of Mysore Masala Dosa")).toHaveText("2");
   await expect(more).toBeFocused();
+  const fewer = row.getByRole("button", { name: "Decrease Mysore Masala Dosa" });
+  await fewer.press("Enter");
+  await expect(row.getByLabel("Quantity of Mysore Masala Dosa")).toHaveText("1");
+  await expect(fewer).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(row.getByRole("button", { name: "Add Mysore Masala Dosa" })).toBeFocused();
+});
+
+test("a far restaurant and an allergy nobody can check are pointed out, on the menu and before ordering", async ({ page }) => {
+  await signUp(page, "rest-warn");
+  expect((await page.request.patch("/api/v1/profile", { data: { allergens: ["sesame"] } })).status()).toBe(200);
+  const far = "R047"; // Coastal Point 47, in Pune
+  const menu = await (await page.request.get(`/api/v1/restaurants/${far}/menu`)).json();
+  const warnings = (menu.messages as { severity: string; content: string }[]).filter((m) => m.severity === "requires_buyer_review");
+  expect(warnings.map((m) => m.content).join(" ")).toMatch(/Pune, \d+ km away.*sesame/);
+
+  await page.goto(`/restaurants/${far}`);
+  await expect(page.getByText(`in ${menu.restaurant.city}, rated`)).toBeVisible();
+  for (const w of warnings) await expect(page.getByText(w.content)).toBeVisible();
+
+  const id = (menu.dishes as { id: string; compatible: boolean }[]).find((d) => d.compatible)?.id;
+  expect((await page.request.post("/api/v1/cart/items", { data: { dish_id: id } })).status()).toBe(200);
+  await page.goto("/chat");
+  await page.getByRole("complementary", { name: "Your cart" }).getByRole("button", { name: "Review order" }).click();
+  const card = page.getByRole("region", { name: "Confirm your order" });
+  for (const w of warnings) await expect(card).toContainText(w.content);
+});
+
+test("with no live updates, adding a dish still shows the cart", async ({ page }) => {
+  await signUp(page, "rest-nolive");
+  await page.route("**/api/events", (route) => route.fulfill({ status: 429, headers: { "retry-after": "60" }, body: "" }));
+  await page.goto("/restaurants/R001");
+  await dish(page, "D0001").getByRole("button", { name: "Add Mysore Masala Dosa" }).click();
+  await expect(page.getByRole("region", { name: "Your cart" })).toContainText("1 dish");
 });

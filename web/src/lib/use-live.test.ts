@@ -33,12 +33,23 @@ describe("newerCart", () => {
 
   it("takes only a newer version of the same cart", () => {
     const shown = cart("c1", 4);
-    expect(newerCart(shown, cart("c1", 5))?.version).toBe(5);
-    expect(newerCart(shown, cart("c1", 3))).toBe(shown);
-    expect(newerCart(shown, cart("c2", 9))).toBe(shown);
+    expect(newerCart(shown, cart("c1", 5), true)?.version).toBe(5);
+    expect(newerCart(shown, cart("c1", 3), true)).toBe(shown);
+    expect(newerCart(shown, cart("c2", 9), true)).toBe(shown);
+  });
+
+  it("takes another cart's answer only while the stream is down, as after an order", () => {
+    const ordered = cart("c1", 4);
+    expect(newerCart(ordered, cart("c2", 1), false)?.cart_id).toBe("c2");
+    expect(newerCart(ordered, cart("c2", 1), true)).toBe(ordered);
+    expect(newerCart(ordered, cart("c1", 3), false)).toBe(ordered);
+  });
+
+  it("shows a returned cart when the stream has not sent one", () => {
+    expect(newerCart(null, cart("c1", 1), true)?.cart_id).toBe("c1");
   });
 
   it("takes the first cart a new user's add creates", () => {
-    expect(newerCart(cart(null, 0), cart("c1", 1))?.cart_id).toBe("c1");
+    expect(newerCart(cart(null, 0), cart("c1", 1), true)?.cart_id).toBe("c1");
   });
 });
