@@ -1,7 +1,7 @@
 @import "@fontsource-variable/hanken-grotesk/index.css";
 @import "tailwindcss";
 
-/* Twiggy's look: a white page, brown text, and the food photos for colour. Tomato is kept
+/* Twiggy's look: white panels on a warm grey page, brown text, and the food photos for colour. Tomato is kept
    for the one main action on a screen. White on tomato is 4.06:1, enough only for large
    text, so a tomato button's label is always 19px bold or bigger (see ui/button.tsx). */
 @theme {
@@ -17,14 +17,17 @@
   --color-cream-deep: #e0ddd2;
 
   --color-canvas: #ffffff;
+  /* What the white panels sit on. */
+  --color-page: #f5f3ee;
   --color-soft: #f6f4ef;
   --color-ink: #3a1410;
   --color-muted: #6d4f49;
-  --color-line: #ebe5e0;
+  --color-line: #e8e2dc;
   --color-line-strong: #d5cac4;
   /* A text box's edge: 3.4:1 on white, so the box can be made out. */
   --color-field: #9a877f;
   --color-ok: #157a45;
+  --color-ok-soft: #e7f3ec;
   --color-danger: #b3300d;
   --color-danger-soft: #fdf0eb;
   --color-warn-soft: #fdf3da;
@@ -36,9 +39,10 @@
   --breakpoint-nav: 54rem;
 
   --radius-control: 0.75rem;
-  --radius-card: 1.5rem;
+  --radius-card: 1.25rem;
 
-  --shadow-lift: 0 14px 34px -22px #3a141066;
+  --shadow-panel: 0 1px 2px #3a14100a, 0 10px 24px -20px #3a141040;
+  --shadow-lift: 0 2px 6px #3a141014, 0 18px 36px -20px #3a141059;
 
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
@@ -80,10 +84,10 @@
   }
 }
 
-/* The page column every inside page sits in. */
+/* The one column every inside page and the top bar share, so their edges line up. */
 @utility wrap {
   width: 100%;
-  max-width: 70rem;
+  max-width: 78rem;
   margin-inline: auto;
   padding-inline: 1.25rem;
   @media (width >= 54rem) {
@@ -93,12 +97,12 @@
 
 /* Three heading sizes: a page, a section, a row. */
 @utility title-page {
-  font-size: 2rem;
-  line-height: 1.1;
+  font-size: 1.75rem;
+  line-height: 1.15;
   font-weight: 650;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   @media (width >= 54rem) {
-    font-size: 2.5rem;
+    font-size: 2rem;
   }
 }
 @utility title-section {
@@ -108,7 +112,7 @@
   letter-spacing: -0.01em;
 }
 @utility title-row {
-  font-size: 1.0625rem;
+  font-size: 1rem;
   line-height: 1.4;
   font-weight: 650;
 }
@@ -128,29 +132,26 @@
   }
 }
 
-@utility card {
+/* A white panel. `card` adds the padding most of them have. */
+@utility panel {
   border: 1px solid var(--color-line);
   border-radius: var(--radius-card);
   background: var(--color-canvas);
-  padding: 1.5rem 1.25rem;
+  box-shadow: var(--shadow-panel);
+}
+
+@utility card {
+  @apply panel;
+  padding: 1.25rem;
   @media (width >= 54rem) {
-    padding: 1.75rem;
+    padding: 1.5rem;
   }
 }
 
-/* A plate set down on the top edge of its card. The card needs 6.75rem of room above it. */
-@utility plate-served {
-  width: 13rem;
-  height: 13rem;
-  margin: -6.75rem auto 1rem;
-  filter: drop-shadow(0 14px 16px #2a0d0a33);
-  transition:
-    transform 500ms var(--ease-out-strong),
-    opacity 300ms ease;
-  @starting-style {
-    opacity: 0;
-    transform: translateX(-2rem) rotate(-30deg);
-  }
+/* The shape of something still loading. */
+@utility skeleton {
+  border-radius: 0.5rem;
+  background: var(--color-cream);
 }
 
 @utility animate-reveal {
@@ -172,5 +173,21 @@
     animation-iteration-count: 1 !important;
     transition-property: opacity, color, background-color, border-color !important;
     transition-duration: 150ms !important;
+  }
+}
+
+/* The account menu grows a little out of its button. */
+@layer components {
+  .account-menu {
+    transform-origin: top right;
+    transition:
+      opacity 160ms ease,
+      transform 160ms var(--ease-out-strong);
+  }
+  .account-menu:popover-open {
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.97);
+    }
   }
 }

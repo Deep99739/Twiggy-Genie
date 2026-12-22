@@ -11,9 +11,9 @@ interface AllergyChipsProps {
 export function AllergyChips({ chosen, onChange, hint }: AllergyChipsProps) {
   return (
     <fieldset>
-      <legend className="title-section">Allergies</legend>
+      <legend className="title-row">Allergies</legend>
       <p className="mt-1 text-muted">{hint}</p>
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-3 flex flex-wrap gap-2">
         {ALLERGENS.map((a) => (
           <label
             key={a.value}

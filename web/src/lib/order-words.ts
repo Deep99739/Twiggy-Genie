@@ -15,6 +15,11 @@ export function statusText(status: OrderStatus): string {
   return STATUS_TEXT[status];
 }
 
+/** Still being made or brought. */
+export function isUnderway(status: OrderStatus): boolean {
+  return status !== "DELIVERED" && status !== "CANCELLED";
+}
+
 type Line = Pick<CartLine, "name" | "quantity">;
 
 /** "Idli Sambar" or "2 × Idli Sambar". */

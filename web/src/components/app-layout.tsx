@@ -1,8 +1,12 @@
-import { type LucideIcon, MessageSquare, ReceiptText, SlidersHorizontal, Store } from "lucide-react";
+import { type LucideIcon, MapPin, MessageSquare, ReceiptText, SlidersHorizontal, Store } from "lucide-react";
 import type { ReactNode } from "react";
-import { Link, Outlet, useLocation } from "react-router";
+import { Link, Outlet, useLocation, useOutletContext } from "react-router";
+import { useAuth } from "../lib/auth";
 import { LiveProvider } from "../lib/live";
 import { useTitle } from "../lib/title";
+import type { Address, Profile } from "../lib/types";
+import { useProfile } from "../lib/use-profile";
+import { AccountMenu } from "./account-menu";
 import { Wordmark } from "./ui/brand";
 
 interface NavItem {
@@ -24,40 +28,75 @@ function isHere({ to, also = [] }: NavItem, pathname: string): boolean {
   return [to, ...also].some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
+/** What the frame offers its pages: Settings tells it what was saved, so the address in the
+ * top bar is never the old one. */
+export interface FrameContext {
+  profileSaved: (profile: Profile) => void;
+}
+
+export function useFrame(): FrameContext {
+  return useOutletContext<FrameContext>();
+}
+
 /** Signed-in pages: a top bar on wide screens; on phones the links sit along the bottom. */
 export function AppLayout() {
   const { pathname } = useLocation();
+  const { user } = useAuth();
+  const { profile, setProfile } = useProfile();
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col bg-page">
       <SkipLink />
-      <header className="wrap flex h-18 shrink-0 items-center justify-between">
-        <Wordmark />
-        <nav
-          aria-label="Main"
-          className="max-nav:fixed max-nav:inset-x-0 max-nav:bottom-0 max-nav:z-20 max-nav:border-t max-nav:border-line max-nav:bg-canvas max-nav:px-2 max-nav:pt-1.5 max-nav:pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
-        >
-          <ul className="flex gap-1">
-            {NAV.map((item) => (
-              <li key={item.to} className="max-nav:flex-1">
-                <Link
-                  to={item.to}
-                  aria-current={isHere(item, pathname) ? "page" : undefined}
-                  className="flex min-h-11 items-center gap-2 rounded-full px-4 font-medium text-muted transition-colors duration-150 hover:text-ink aria-[current=page]:bg-cream aria-[current=page]:text-ink max-nav:min-h-12 max-nav:flex-col max-nav:justify-center max-nav:gap-0.5 max-nav:rounded-2xl max-nav:px-1 max-nav:text-xs"
-                >
-                  <item.icon aria-hidden="true" size={20} strokeWidth={1.75} />
-                  {item.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </nav>
+      <header className="sticky top-0 z-20 shrink-0 border-b border-line bg-canvas">
+        <div className="wrap flex h-16 items-center gap-3 nav:gap-6">
+          <Wordmark />
+          {profile?.default_address && <DeliverTo address={profile.default_address} />}
+          <nav
+            aria-label="Main"
+            className="ml-auto max-nav:fixed max-nav:inset-x-0 max-nav:bottom-0 max-nav:z-20 max-nav:border-t max-nav:border-line max-nav:bg-canvas max-nav:px-2 max-nav:pt-1.5 max-nav:pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
+          >
+            <ul className="flex gap-1">
+              {NAV.map((item) => (
+                <li key={item.to} className="max-nav:flex-1">
+                  <Link
+                    to={item.to}
+                    aria-current={isHere(item, pathname) ? "page" : undefined}
+                    className="flex min-h-11 items-center gap-2 rounded-full px-4 font-medium text-muted transition-colors duration-150 hover:text-ink aria-[current=page]:bg-cream aria-[current=page]:font-semibold aria-[current=page]:text-ink max-nav:min-h-12 max-nav:flex-col max-nav:justify-center max-nav:gap-0.5 max-nav:rounded-2xl max-nav:px-1 max-nav:text-xs"
+                  >
+                    <item.icon aria-hidden="true" size={18} strokeWidth={1.75} />
+                    {item.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          {user && (
+            <div className="max-nav:ml-auto">
+              <AccountMenu user={user} />
+            </div>
+          )}
+        </div>
       </header>
       <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none max-nav:pb-[calc(4rem+env(safe-area-inset-bottom))]">
         <LiveProvider>
-          <Outlet />
+          <Outlet context={{ profileSaved: setProfile } satisfies FrameContext} />
         </LiveProvider>
       </main>
     </div>
+  );
+}
+
+/** Where orders go, in the top bar as every delivery app has it. Leads to where it is set. */
+function DeliverTo({ address }: { address: Address }) {
+  return (
+    <Link
+      to="/settings#where"
+      className="flex min-h-11 min-w-0 items-center gap-2 rounded-full px-2 transition-colors duration-150 hover:bg-soft nav:border-l nav:border-line nav:rounded-none nav:pl-6 nav:hover:bg-transparent"
+    >
+      <MapPin aria-hidden="true" size={18} strokeWidth={1.75} className="shrink-0 text-tomato" />
+      <span className="sr-only">Delivering to </span>
+      <span className="truncate font-semibold">{address.label}</span>
+      <span className="hidden max-w-56 truncate text-muted lg:block">{address.line}</span>
+    </Link>
   );
 }
 
@@ -76,10 +115,10 @@ export function SkipLink() {
 export function PageHeading({ title, lede, children }: { title: string; lede?: ReactNode; children?: ReactNode }) {
   useTitle(title);
   return (
-    <div className="mb-8 flex items-end justify-between gap-6">
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
       <div className="min-w-0">
         <h1 className="title-page">{title}</h1>
-        {lede && <p className="mt-2 max-w-[40rem] text-muted">{lede}</p>}
+        {lede && <p className="mt-1.5 max-w-[40rem] text-muted">{lede}</p>}
       </div>
       {children}
     </div>
