@@ -48,6 +48,7 @@ from twiggy.genie.models import (
     AUTH_COOLDOWN_SECONDS,
     DEFAULT_COOLDOWN_SECONDS,
     FIRST_EVENT_TIMEOUT_SECONDS,
+    SHORT_WAIT_SECONDS,
     KeyPool,
     MockStep,
     MockToolCall,
@@ -80,6 +81,9 @@ class FakeClock:
     def advance(self, seconds: float) -> None:
         self.t += seconds
 
+    async def sleep(self, seconds: float) -> None:
+        self.advance(seconds)
+
 
 @pytest.fixture
 def fake_clock() -> FakeClock:
@@ -88,7 +92,7 @@ def fake_clock() -> FakeClock:
 
 @pytest.fixture
 def pool(fake_clock: FakeClock) -> KeyPool:
-    return KeyPool(FAKE_KEYS, provider="groq", clock=fake_clock)
+    return KeyPool(FAKE_KEYS, provider="groq", clock=fake_clock, sleep=fake_clock.sleep)
 
 
 @pytest.fixture
@@ -365,14 +369,34 @@ async def test_when_every_key_is_cooling_the_error_is_clear_and_keyless(
 
     # While they all cool, nothing is sent at all.
     upstream.keys.clear()
-    fake_clock.advance(19)
+    fake_clock.advance(14)
     r = await post(transport_for(pool, upstream))
     assert r.status_code == 429 and upstream.keys == []
-    assert r.headers["retry-after"] == "1"
-    fake_clock.advance(1)
+    assert r.headers["retry-after"] == "6"
+    fake_clock.advance(6)
     upstream.answer = ok
     assert (await post(transport_for(pool, upstream))).status_code == 200
     assert upstream.keys == [FAKE_KEYS[1]]
+
+
+async def test_a_key_that_is_free_in_a_moment_is_waited_for(pool: KeyPool, fake_clock: FakeClock):
+    """The last model of a chain has nobody to pass the turn to: failing it over one second
+    is what turned a provider's outage into "Something went wrong"."""
+    upstream = Upstream(lambda key, n: limited("1.5") if n <= len(FAKE_KEYS) else ok())
+    started = fake_clock()
+    r = await post(transport_for(pool, upstream))
+    assert r.status_code == 200
+    assert upstream.keys == [*FAKE_KEYS, FAKE_KEYS[0]]
+    assert 1.5 <= fake_clock() - started < 2
+
+
+async def test_short_waits_add_up_to_a_limit(pool: KeyPool, fake_clock: FakeClock):
+    upstream = Upstream(lambda key, n: limited("1.5"))
+    started = fake_clock()
+    r = await post(transport_for(pool, upstream))
+    assert r.status_code == 429
+    assert fake_clock() - started <= SHORT_WAIT_SECONDS
+    assert len(upstream.keys) <= 3 * len(FAKE_KEYS)
 
 
 async def test_other_errors_do_not_cool_keys(pool: KeyPool):

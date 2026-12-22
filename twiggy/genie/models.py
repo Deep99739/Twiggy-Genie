@@ -33,11 +33,12 @@ names of the models that actually answered.
 unless ALLOW_MOCK_MODELS is set, which production refuses at startup.
 """
 
+import asyncio
 import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -93,6 +94,8 @@ KEY_SETTINGS: dict[Provider, str] = {"groq": "GROQ_API_KEYS", "google": "GEMINI_
 DEFAULT_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 3600.0  # a bogus Retry-After must not retire a key for good
 AUTH_COOLDOWN_SECONDS = 3600.0  # a key the provider rejected (expired, revoked) sits out
+# With every key cooling, a request waits for one that is back within this long, in all.
+SHORT_WAIT_SECONDS = 4.0
 PLACEHOLDER_KEY = "pooled"  # what the SDKs hold; the transport swaps in the real key
 GROQ_BASE_URL = "https://api.groq.com"
 HTTP_TIMEOUT_SECONDS = 600
@@ -118,7 +121,7 @@ class KeyPool:
     everywhere but the moment a request is stamped, and the repr shows only the count.
     """
 
-    __slots__ = ("_clock", "_cursor", "_keys", "_retired", "_scoped", "provider")
+    __slots__ = ("_clock", "_cursor", "_keys", "_retired", "_scoped", "provider", "sleep")
 
     def __init__(
         self,
@@ -126,6 +129,7 @@ class KeyPool:
         *,
         provider: str,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         cleaned = [key.strip() for key in keys if key.strip()]
         if not cleaned:
@@ -136,6 +140,7 @@ class KeyPool:
         self._scoped: dict[tuple[int, str | None], float] = {}  # (slot, model) -> free again
         self._cursor = 0
         self._clock = clock
+        self.sleep = sleep
 
     @classmethod
     def from_csv(
@@ -308,11 +313,24 @@ async def _send_pooled(
     for `httpx` and `httpx2` objects, which share this API. Each attempt is a copy of the
     request, so the caller's request (and the SDK error built from it) keeps the
     placeholder key.
+
+    With every key cooling, it waits for one that is free in a moment (SHORT_WAIT_SECONDS)
+    before it gives up: rate limits by the minute often ask for a second or two.
     """
     await request.aread()
     tried: set[int] = set()
+    patience = SHORT_WAIT_SECONDS
     for_model = f" for {scope}" if scope else ""
-    while (slot := pool.next_slot(skip=tried, scope=scope)) is not None:
+    while True:
+        slot = pool.next_slot(skip=tried, scope=scope)
+        if slot is None:
+            pause = pool.seconds_until_free(scope=scope) + 0.05
+            if pause > patience:
+                break
+            patience -= pause
+            await pool.sleep(pause)
+            tried.clear()
+            continue
         tried.add(slot)
         headers = request.headers.copy()
         headers[header] = prefix + pool._key(slot)  # pyright: ignore[reportPrivateUsage]
