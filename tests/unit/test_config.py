@@ -13,12 +13,17 @@ from twiggy.config import MIN_INTERNAL_SECRET_CHARS, Settings, get_settings, mod
 from twiggy.genie.models import parse_spec
 
 SECRET = "s" * MIN_INTERNAL_SECRET_CHARS
+GEMINI_KEY = "AIza_fake_production_key"
+GROQ_KEY = "gsk_fake_production_key"
 PRODUCTION: dict[str, Any] = {
     "ENV": "production",
     "INTERNAL_TOKEN_SECRET": SECRET,
     "COOKIE_SECURE": True,
     "TRUSTED_PROXY_HOPS": 1,
     "ALLOW_MOCK_MODELS": False,
+    "APP_URL": "https://twiggy.example.com",
+    "GEMINI_API_KEYS": GEMINI_KEY,
+    "GROQ_API_KEYS": GROQ_KEY,
 }
 
 
@@ -47,6 +52,14 @@ def test_production_with_every_setting_starts():
         ({"COOKIE_SECURE": False}, "COOKIE_SECURE"),
         ({"TRUSTED_PROXY_HOPS": 0}, "TRUSTED_PROXY_HOPS"),
         ({"ALLOW_MOCK_MODELS": True}, "ALLOW_MOCK_MODELS"),
+        ({"APP_URL": "http://twiggy.example.com"}, "APP_URL"),
+        ({"APP_URL": "https://localhost:8000"}, "APP_URL"),
+        ({"APP_URL": "https://127.0.0.1"}, "APP_URL"),
+        ({"APP_URL": "twiggy.example.com"}, "APP_URL"),
+        ({"GEMINI_API_KEYS": None}, "GEMINI_API_KEYS"),
+        ({"GEMINI_API_KEYS": " , "}, "GEMINI_API_KEYS"),
+        ({"EVAL_JUDGE_MODEL": "anthropic:claude"}, "EVAL_JUDGE_MODEL"),
+        ({"EVAL_JUDGE_MODEL": "google:"}, "EVAL_JUDGE_MODEL"),
     ],
 )
 def test_production_refuses_each_unsafe_setting(override: dict[str, Any], setting: str):
@@ -59,6 +72,32 @@ def test_production_refuses_each_unsafe_setting(override: dict[str, Any], settin
         if isinstance(value, str) and value:
             assert value not in text
     assert SECRET not in text
+    assert GEMINI_KEY not in text and GROQ_KEY not in text
+
+
+@pytest.mark.parametrize(
+    ("models", "missing"),
+    [
+        # Each primary model needs its provider's keys; fallbacks may go without.
+        ({"GENIE_MODEL": "groq:openai/gpt-oss-120b"}, "GROQ_API_KEYS"),
+        ({"GENIE_INTENT_MODEL": "groq:openai/gpt-oss-20b"}, "GROQ_API_KEYS"),
+        ({"GENIE_MODEL": "google:gemini-3-flash-preview"}, "GEMINI_API_KEYS"),
+    ],
+)
+def test_production_needs_keys_for_each_primary_models_provider(
+    models: dict[str, str], missing: str
+):
+    with pytest.raises(ValidationError) as e:
+        _settings(**{**PRODUCTION, **models, missing: ""})
+    text = str(e.value)
+    assert missing in text and "production" in text
+    for value in models.values():
+        assert value not in text
+
+
+def test_production_runs_on_gemini_alone_when_groq_is_only_a_fallback():
+    settings = _settings(**{**PRODUCTION, "GROQ_API_KEYS": None})
+    assert settings.GROQ_API_KEYS is None
 
 
 def test_every_problem_is_named_at_once():
@@ -147,6 +186,32 @@ def test_unknown_env_is_refused():
         _settings(ENV="staging")
 
 
+def test_the_internal_mcp_url_defaults_to_this_servers_own_port():
+    assert _settings().INTERNAL_MCP_URL == "http://127.0.0.1:8000"
+    assert _settings(PORT=10000).INTERNAL_MCP_URL == "http://127.0.0.1:10000"
+    assert _settings(PORT=10000, INTERNAL_MCP_URL="").INTERNAL_MCP_URL == "http://127.0.0.1:10000"
+    explicit = _settings(PORT=10000, INTERNAL_MCP_URL="http://10.0.0.5:9000")
+    assert explicit.INTERNAL_MCP_URL == "http://10.0.0.5:9000"
+    # Production's public APP_URL is never the loopback target.
+    production = _settings(**PRODUCTION, PORT=10000)
+    assert production.INTERNAL_MCP_URL == "http://127.0.0.1:10000"
+    assert production.APP_URL == "https://twiggy.example.com"
+
+
+def test_genie_loops_back_to_the_internal_url_not_the_public_one(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from twiggy.genie.mcp_client import mcp_url
+
+    monkeypatch.setenv("APP_URL", "https://twiggy.example.com")
+    monkeypatch.setenv("INTERNAL_MCP_URL", "http://127.0.0.1:9123/")
+    get_settings.cache_clear()
+    try:
+        assert mcp_url() == "http://127.0.0.1:9123/mcp"
+    finally:
+        get_settings.cache_clear()
+
+
 @pytest.fixture
 def production_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("ENV", "production")
@@ -185,3 +250,10 @@ def test_env_example_has_no_anthropic_settings_and_parses_as_groq_or_google():
         assert values[name] == Settings.model_fields[name].default, name
     # The placeholder secret must not pass production's length check if copied as is.
     assert len(values["INTERNAL_TOKEN_SECRET"]) < MIN_INTERNAL_SECRET_CHARS
+
+
+def test_env_example_leaves_key_pools_blank():
+    values = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", ENV_EXAMPLE.read_text(), re.MULTILINE))
+    assert values["GROQ_API_KEYS"] == "" and values["GEMINI_API_KEYS"] == ""
+    # The proxy setting the container's entrypoint reads is documented, and never "*".
+    assert values["FORWARDED_ALLOW_IPS"] == "127.0.0.1"

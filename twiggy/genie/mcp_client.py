@@ -1,6 +1,7 @@
 """Genie's connection to Twiggy: the app's own /mcp, over Streamable HTTP, as one user.
 
-`connect_twiggy` loops back to `{APP_URL}/mcp` like any other MCP client. Every HTTP
+`connect_twiggy` loops back to `{INTERNAL_MCP_URL}/mcp` (this server on 127.0.0.1, not
+the public APP_URL) like any other MCP client. Every HTTP
 request carries a fresh `twi_` internal token for the user (signed with
 INTERNAL_TOKEN_SECRET, valid for minutes), so a long turn never outlives its token and the
 server's BearerGuard checks the user on each call.
@@ -63,6 +64,12 @@ class TwiggyConnection:
         return dict(result.structured_content)
 
 
+def mcp_url() -> str:
+    """This server's own /mcp, over the loopback INTERNAL_MCP_URL."""
+    base = get_settings().INTERNAL_MCP_URL or ""
+    return base.rstrip("/") + MCP_PATH
+
+
 @asynccontextmanager
 async def connect_twiggy(
     user_id: str, now: Callable[[], datetime]
@@ -73,8 +80,7 @@ async def connect_twiggy(
     user (one that does not exist, say).
     """
     mint_internal_token(user_id, now())  # fail before connecting if there is no secret
-    url = get_settings().APP_URL.rstrip("/") + MCP_PATH
-    mcp: MCPToolset[Any] = MCPToolset(url, id="twiggy", auth=InternalTokenAuth(user_id, now))
+    mcp: MCPToolset[Any] = MCPToolset(mcp_url(), id="twiggy", auth=InternalTokenAuth(user_id, now))
     async with mcp:
         names = [tool.name for tool in await mcp.list_tools()]
         yield TwiggyConnection(

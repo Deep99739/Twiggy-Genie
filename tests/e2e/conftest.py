@@ -3,9 +3,10 @@
 `live_server` starts the production app (`uvicorn --factory twiggy.api.app:create_app`)
 in its own process, on a free port, with its own environment: DATABASE_URL is the seeded
 test database, orders move at one simulated minute per second, INTERNAL_TOKEN_SECRET
-is a fixed test value, APP_URL is the server's own base URL (Genie loops back to
-`{APP_URL}/mcp`), and Genie takes scripted mock models (ALLOW_MOCK_MODELS=1) with no
-provider keys at all, so a turn that forgets its script fails instead of calling Groq.
+is a fixed test value, APP_URL and INTERNAL_MCP_URL are the server's own base URL (Genie
+loops back to `{INTERNAL_MCP_URL}/mcp`), and Genie takes scripted mock models
+(ALLOW_MOCK_MODELS=1) with no provider keys at all, so a turn that forgets its script
+fails instead of calling Groq.
 Nothing about it depends on this process's settings, so test order, monkeypatching and
 parallel runs cannot change how it behaves.
 
@@ -163,7 +164,7 @@ def run_server(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator
         proc = subprocess.Popen(
             command,
             cwd=ROOT,
-            env={**_server_env(), "APP_URL": url, **env},
+            env={**_server_env(), "APP_URL": url, "INTERNAL_MCP_URL": url, **env},
             stdout=out,
             stderr=subprocess.STDOUT,
         )
@@ -252,10 +253,12 @@ async def eval_user(make_eval_user: MakeEvalUser) -> EvalUser:
 def genie_loopback(live_server: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """Point this process's Genie client at the live server, as the server points its own.
 
-    APP_URL is the live server and INTERNAL_TOKEN_SECRET its test secret, so the `twi_`
-    tokens `connect_twiggy` mints here are ones that server accepts. Local server only.
+    APP_URL and INTERNAL_MCP_URL are the live server and INTERNAL_TOKEN_SECRET its test
+    secret, so the `twi_` tokens `connect_twiggy` mints here are ones that server accepts.
+    Local server only.
     """
     monkeypatch.setenv("APP_URL", live_server)
+    monkeypatch.setenv("INTERNAL_MCP_URL", live_server)
     monkeypatch.setenv("INTERNAL_TOKEN_SECRET", TEST_INTERNAL_SECRET)
     get_settings.cache_clear()
     yield live_server
