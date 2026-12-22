@@ -6,6 +6,10 @@ import { LoadError } from "../components/ui/notice";
 import { Switch } from "../components/ui/switch";
 import { useRestaurants } from "../lib/restaurants";
 
+function placeCount(count: number): string {
+  return `${count} ${count === 1 ? "restaurant" : "restaurants"}`;
+}
+
 /** Browse without Genie: the restaurants in the user's city. */
 export function RestaurantsPage() {
   const [query, setQuery] = useState("");
@@ -25,21 +29,25 @@ export function RestaurantsPage() {
             value={query}
             maxLength={100}
             onChange={(e) => setQuery(e.target.value)}
-            className="min-h-12 w-full rounded-control border border-line-strong bg-canvas pr-4 pl-12 transition-colors duration-150 placeholder:text-muted hover:border-muted"
+            className="min-h-12 w-full rounded-control border border-field bg-canvas pr-4 pl-12 transition-colors duration-150 placeholder:text-muted hover:border-muted"
           />
         </div>
         <Switch checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)}>
           Open now
         </Switch>
       </div>
+      <h2 className="sr-only">Results</h2>
       {error && <LoadError onRetry={retry}>{error}</LoadError>}
       {!error && restaurants === null && <p className="text-muted">Loading restaurants…</p>}
-      {!error && restaurants?.length === 0 && (
-        <p className="text-muted">
-          {answered ? `No restaurant here matches “${answered}”. Try a shorter word` : "No restaurant here is open right now. To see them all, turn off Open now"}
-          {answered && openOnly && ", or turn off Open now"}.
-        </p>
-      )}
+      <p role="status" className={restaurants?.length === 0 ? "text-muted" : "sr-only"}>
+        {!error && restaurants && restaurants.length > 0 && placeCount(restaurants.length)}
+        {!error && restaurants?.length === 0 && (
+          <>
+            {answered ? `No restaurant here matches “${answered}”. Try a shorter word` : "No restaurant here is open right now. To see them all, turn off Open now"}
+            {answered && openOnly && ", or turn off Open now"}.
+          </>
+        )}
+      </p>
       {!error && restaurants && <RestaurantList restaurants={restaurants} showDishes={answered !== ""} />}
     </div>
   );

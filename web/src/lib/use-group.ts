@@ -169,7 +169,6 @@ export function useHostGroup(initial: GroupView): { group: GroupView; current: b
 
 export type CopyState = "idle" | "copied" | "failed";
 
-/** Copy text to the clipboard, saying whether it worked. */
 const COPIED_MS = 2000;
 
 /** Copy text, saying for a moment that it worked, or that it did not. */

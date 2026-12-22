@@ -23,7 +23,7 @@ export function Composer({ composer, blocked, streaming, inputRef }: ComposerPro
       <label htmlFor="genie-message" className="sr-only">
         Message Genie
       </label>
-      <div className="flex items-end gap-1 rounded-[1.75rem] border border-line-strong bg-canvas p-1.5 pl-5 transition-colors duration-150 focus-within:border-ink hover:border-muted focus-within:hover:border-ink">
+      <div className="flex items-end gap-1 rounded-[1.75rem] border border-field bg-canvas p-1.5 pl-5 transition-colors duration-150 focus-within:border-ink hover:border-muted focus-within:hover:border-ink">
         <textarea
           id="genie-message"
           ref={inputRef}

@@ -1,7 +1,7 @@
 import { type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, useId } from "react";
 
 const CONTROL =
-  "block w-full min-h-12 rounded-control border border-line-strong bg-canvas px-4 py-2.5 text-base text-ink placeholder:text-muted transition-colors hover:border-muted aria-[invalid=true]:border-danger";
+  "block w-full min-h-12 rounded-control border border-field bg-canvas px-4 py-2.5 text-base text-ink placeholder:text-muted transition-colors hover:border-muted aria-[invalid=true]:border-danger";
 
 interface FieldFrameProps {
   id: string;

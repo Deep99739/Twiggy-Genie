@@ -22,6 +22,8 @@
   --color-muted: #6d4f49;
   --color-line: #ebe5e0;
   --color-line-strong: #d5cac4;
+  /* A text box's edge: 3.4:1 on white, so the box can be made out. */
+  --color-field: #9a877f;
   --color-ok: #157a45;
   --color-danger: #b3300d;
   --color-danger-soft: #fdf0eb;
