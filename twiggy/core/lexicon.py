@@ -16,6 +16,8 @@ what it read before. On the way it:
   "jhinga se allergy") into the parser's leading one, moved to the end of the query so it
   cannot swallow the words that followed it: "anda ke bina biryani" -> "biryani without
   egg". "lekin", "par" and "magar" (but) end a clause; a negation never reaches past one;
+- reads "allergy to peanut", which already leads, as "allergic to peanut" (both words are
+  the negation, so "to" is never doubled);
 - reads the list after a leading Hinglish negation ("bina anda jhinga") the same way, so
   adjacent allergens are all negated: "without egg , prawn".
 
@@ -150,6 +152,11 @@ def _read(tokens: list[str]) -> list[_Token]:
             continue
         if t == "se" and after in ("allergy", "allergies", "allergic"):
             out.append(_Trailing("allergic", "to"))
+            i += 2
+            continue
+        if t in ("allergy", "allergies") and after == "to":
+            # "allergy to peanut" leads, like "allergic to": both words are the negation.
+            out += ["allergic", "to"]
             i += 2
             continue
         if t in _TRAILING_NO or (t == "na" and _na_negates(out, after)):

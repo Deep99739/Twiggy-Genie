@@ -112,6 +112,9 @@ def test_english_corpus_parses_the_same_after_normalising(query: str):
         ("jhinga se allergy hai", "allergic to prawn"),
         ("mujhe tree nut se allergic hoon", "allergic to tree nut"),
         ("peanut allergy", "allergic to peanut"),
+        ("allergy to peanut", "allergic to peanut"),
+        ("allergy to egg and nuts", "allergic to egg and nuts"),
+        ("allergies to milk", "allergic to milk"),
         ("chicken anda nahi", "chicken no egg"),
         ("anda bina", "without egg"),
         # Fails closed: joined or adjacent allergens all go into the negated list...

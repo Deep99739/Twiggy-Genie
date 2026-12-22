@@ -192,6 +192,10 @@ HINGLISH_CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = 
     ("bina anda n nuts", {"egg", *NUTS}, False, False, [], []),
     ("anda ya dahi ke bina", {"egg", "dairy"}, False, False, [], []),
     ("jhinga se allergy hai", {"shellfish"}, False, False, [], []),
+    # "allergy to X" reads as "allergic to X", never "allergic to to X"
+    ("allergy to peanut", {"peanut"}, False, False, [], []),
+    ("allergy to egg and nuts", {"egg", *NUTS}, False, False, [], []),
+    ("biryani, allergy to egg", {"egg"}, False, False, ["biryani"], []),
     ("mujhe moongphali se allergy hai, kuch meetha do", {"peanut"}, False, False, ["dessert"], []),
     ("bina chicken biryani", set(), False, False, ["biryani"], ["without chicken"]),
     ("chicken nahi", set(), False, False, [], ["no chicken"]),
