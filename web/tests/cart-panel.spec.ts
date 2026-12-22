@@ -1,4 +1,5 @@
 import { type APIRequestContext, type Page, expect, test } from "@playwright/test";
+import { composer, signUp } from "./support";
 
 // The live cart panel on /chat against the real server. The panel follows GET
 // /api/events; every change here is made somewhere else (Genie, MCP, REST) or through
@@ -175,4 +176,42 @@ test("editing one line keeps another line's edit pending until it settles", asyn
   releaseA();
   await expect(box.getByLabel(`Quantity of ${a.name}`)).toHaveText("2");
   await expect(increaseA).toBeEnabled();
+});
+
+test("with the keyboard, reaching one dish never lands on Remove", async ({ page }) => {
+  await signUp(page, "cart-keys");
+  expect((await page.request.post("/api/v1/cart/items", { data: { dish_id: "D0001", quantity: 2 } })).status()).toBe(200);
+  await page.goto("/chat");
+  const cart = page.getByRole("complementary", { name: "Your cart" });
+  const quantity = cart.getByLabel("Quantity of Mysore Masala Dosa");
+  await cart.getByRole("button", { name: "Decrease Mysore Masala Dosa" }).press("Enter");
+  await expect(quantity).toHaveText("1");
+  await expect(quantity).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(quantity).toHaveText("1");
+  // The place in the row is kept: the next Tab reaches the plus button.
+  await page.keyboard.press("Tab");
+  await expect(cart.getByRole("button", { name: "Increase Mysore Masala Dosa" })).toBeFocused();
+});
+
+test("an answer about the cart does not pull focus back from the message box", async ({ page }) => {
+  await signUp(page, "cart-focus");
+  expect((await page.request.post("/api/v1/cart/items", { data: { dish_id: "D0001" } })).status()).toBe(200);
+  await page.goto("/chat");
+  const cart = page.getByRole("complementary", { name: "Your cart" });
+  let answer = () => {};
+  const held = new Promise<void>((done) => {
+    answer = done;
+  });
+  await page.route("**/api/v1/cart/**", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await cart.getByRole("button", { name: "Increase Mysore Masala Dosa" }).press("Enter");
+  await composer(page).focus();
+  await composer(page).evaluate((box: HTMLElement) => box.blur());
+  answer();
+  await expect(cart.getByLabel("Quantity of Mysore Masala Dosa")).toHaveText("2");
+  await expect(cart.getByRole("button", { name: "Increase Mysore Masala Dosa" })).toBeEnabled();
+  await expect(cart.getByRole("button", { name: "Increase Mysore Masala Dosa" })).not.toBeFocused();
 });

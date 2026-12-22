@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Button } from "./ui/button";
 
 interface ReplaceCartDialogProps {
@@ -16,6 +16,11 @@ export function ReplaceCartDialog({ restaurant, busy, onReplace, onKeep }: Repla
   useEffect(() => {
     const el = dialog.current;
     if (el && !el.open) el.showModal();
+  }, []);
+  // Closed while it is still on the page, which is when the browser can return focus.
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    return () => el?.close();
   }, []);
 
   return (

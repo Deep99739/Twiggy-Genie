@@ -19,7 +19,7 @@ export function Stepper({ name, quantity, min = 0, max, busy = false, onChange, 
       <IconButton aria-label={`${verbs.less} ${name}`} disabled={busy || quantity <= min} onClick={() => onChange(quantity - 1)}>
         −
       </IconButton>
-      <output aria-label={`Quantity of ${name}`} className="tabular min-w-7 text-center font-semibold">
+      <output aria-label={`Quantity of ${name}`} tabIndex={-1} className="rounded-md tabular min-w-7 text-center font-semibold">
         {quantity}
       </output>
       <IconButton aria-label={`${verbs.more} ${name}`} disabled={busy || quantity >= max} onClick={() => onChange(quantity + 1)}>

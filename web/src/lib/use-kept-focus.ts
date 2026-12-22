@@ -1,32 +1,39 @@
 import { type RefObject, useEffect, useRef } from "react";
 
 /** Keeps the keyboard's place in `area` when the button in use is swapped for another, or
- * was disabled for a moment: focus goes to the area's last button instead of the page. */
+ * was disabled for a moment, instead of losing it to the page. Focus goes back to that
+ * button; to the area's last one when it is gone; and when it has reached its limit, to
+ * the quantity, where pressing Enter again does nothing. */
 export function useKeptFocus(area: RefObject<HTMLElement | null>): void {
-  const held = useRef(false);
+  const held = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const el = area.current;
     if (!el) return;
-    const onIn = () => {
-      held.current = true;
+    const onIn = (e: FocusEvent) => {
+      const to = e.target as HTMLElement;
+      held.current = el.contains(to) ? to : null;
     };
     const onOut = (e: FocusEvent) => {
       // A button that was removed or disabled did not hand focus on; anything else did.
       const from = e.target as HTMLButtonElement;
-      held.current = !from.isConnected || from.disabled;
+      if (from.isConnected && !from.disabled) held.current = null;
     };
-    el.addEventListener("focusin", onIn);
+    document.addEventListener("focusin", onIn);
     el.addEventListener("focusout", onOut);
     return () => {
-      el.removeEventListener("focusin", onIn);
+      document.removeEventListener("focusin", onIn);
       el.removeEventListener("focusout", onOut);
     };
   }, [area]);
 
   useEffect(() => {
     if (!held.current || document.activeElement !== document.body) return;
-    const buttons = area.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
-    buttons?.[buttons.length - 1]?.focus({ preventScroll: true });
+    const usable = [...(area.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
+    if (usable.length === 0) return; // waiting for the server's answer
+    const back = held.current.isConnected
+      ? (usable.find((b) => b === held.current) ?? area.current?.querySelector<HTMLElement>("output"))
+      : usable.at(-1);
+    back?.focus({ preventScroll: true });
   });
 }

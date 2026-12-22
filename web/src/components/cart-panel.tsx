@@ -8,6 +8,7 @@ import { lineFor } from "../lib/group";
 import { statusText } from "../lib/order-words";
 import { formatRupees } from "../lib/profile";
 import type { CartLine } from "../lib/types";
+import { useKeptFocus } from "../lib/use-kept-focus";
 import type { CartView } from "../lib/use-live";
 import { BillTotal } from "./bill";
 import { ConfirmCard } from "./chat/confirm-card";
@@ -53,10 +54,12 @@ export function CartPanel({ cart, orders, connected, review, asking, waiting, on
             key={pictured(cart.lines.map((l) => l.name))}
             name={pictured(cart.lines.map((l) => l.name))}
             size="large"
+            sizes="13rem"
             className="plate-served"
           />
           {preview ? (
             <>
+              <h2 className="sr-only">Review your order</h2>
               <ConfirmCard
                 key={preview.confirmation_id}
                 preview={preview}
@@ -126,6 +129,8 @@ function CartContents({
 
 function CartRow({ line, busy, onChange }: { line: CartLine; busy: boolean; onChange: (quantity: number) => void }) {
   const who = lineFor(line);
+  const actions = useRef<HTMLDivElement>(null);
+  useKeptFocus(actions);
   const label = who === null ? line.name : `${line.name} for ${who}`;
   return (
     <li className="grid gap-2 border-t border-line py-4 first:border-t-0">
@@ -138,7 +143,7 @@ function CartRow({ line, busy, onChange }: { line: CartLine; busy: boolean; onCh
         </span>
         <span className="tabular">{formatRupees(line.line_total)}</span>
       </div>
-      <div className="flex items-center justify-between pl-6.5">
+      <div ref={actions} className="flex items-center justify-between pl-6.5">
         <Stepper name={label} quantity={line.quantity} min={1} max={MAX_QTY_PER_LINE} busy={busy} onChange={onChange} />
         <Button variant="quiet" aria-label={`Remove ${label}`} disabled={busy} onClick={() => onChange(0)}>
           Remove
