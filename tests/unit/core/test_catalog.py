@@ -236,7 +236,11 @@ async def test_falls_back_to_other_cities_when_the_city_has_none(make_user: Make
     assert all(r.city != "Pune" for r in out.restaurants)
     assert all("Paneer Biryani" in d.name for r in out.restaurants for d in r.matching_dishes)
     assert any(
-        m.code == "no_match_in_city" and m.severity == "requires_buyer_review" for m in out.messages
+        # Both a model and Genie once read "hours to arrive" as "cannot be ordered".
+        m.code == "no_match_in_city"
+        and m.severity == "requires_buyer_review"
+        and "They can be ordered from" in m.content
+        for m in out.messages
     )
     assert out.similar_in_city and all(
         d.compatible and "Paneer" in d.name for d in out.similar_in_city

@@ -11,7 +11,7 @@ BASE: dict[str, Any] = dict(
     kind="order", has_target=True, has_constraints=False, refers_to_previous=False
 )
 EMPTY: dict[str, Any] = dict(
-    cart_item_count=0, offered_dishes_last_turn=False, asked_last_turn=False, has_past_orders=False
+    cart_item_count=0, offered_dishes=False, asked_last_turn=False, has_past_orders=False
 )
 
 
@@ -40,7 +40,7 @@ EMPTY: dict[str, Any] = dict(
         (
             "make it two, just offered",
             {**BASE, "kind": "edit_cart", "refers_to_previous": True, "quantity": 2},
-            {**EMPTY, "offered_dishes_last_turn": True},
+            {**EMPTY, "offered_dishes": True},
             "act",
         ),
         ("chicken biryani for two", {**BASE, "quantity": 2}, EMPTY, "act"),
@@ -86,13 +86,13 @@ EMPTY: dict[str, Any] = dict(
         (
             "go ahead and order it, dishes just offered",
             {**BASE, "has_target": False, "refers_to_previous": True},
-            {**EMPTY, "offered_dishes_last_turn": True},
+            {**EMPTY, "offered_dishes": True},
             "act",
         ),
         (
             "something nice, dishes just offered",
             {**BASE, "has_target": False},
-            {**EMPTY, "offered_dishes_last_turn": True},
+            {**EMPTY, "offered_dishes": True},
             "ask:what",
         ),
         (
@@ -171,6 +171,13 @@ def _referent(quantity: int | None, *, has_past_orders: bool = False) -> Decisio
 def test_referent_question_quantity_words(quantity: int | None, word: str):
     assert _referent(quantity).question == (
         f"What would you like {word} of? Tell me the dish or the restaurant."
+    )
+
+
+def test_going_ahead_with_nothing_is_not_asked_about_more_of_it():
+    go = Intent(**{**BASE, "has_target": False, "refers_to_previous": True})
+    assert decide(go, TurnState(**EMPTY)).question == (
+        "What would you like to order? Tell me the dish or the restaurant."
     )
 
 

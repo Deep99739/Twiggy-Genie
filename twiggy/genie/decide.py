@@ -6,10 +6,10 @@ The model never decides whether to ask. The rules, in order:
    A repeat of a past order ("my usual", "same as last time") with past orders: act. It
    points back at an order, not at the cart.
 2. The message edits the cart or points back at something ("make it two"), the cart is
-   empty and nothing was offered last turn: ask what it refers to.
+   empty and nothing was offered lately: ask what it refers to.
 3. An order with no target and no constraints ("something nice"): ask what they want, once
-   until an order is placed. Not after dishes were offered last turn, if the message points
-   back at them ("go ahead and order it"): the model knows what was discussed.
+   until an order is placed. Not after dishes were offered, if the message points back at
+   them ("go ahead and order it"): the model knows what was discussed.
 4. Otherwise act.
 
 Genie never asks about quantity (default 1), spice, restaurant choice or address: it acts
@@ -42,7 +42,7 @@ REPEAT_CHIP = "Repeat my last order"
 @dataclass
 class TurnState:
     cart_item_count: int
-    offered_dishes_last_turn: bool
+    offered_dishes: bool  # in the turns the model still sees whole, since the last order
     asked_last_turn: bool
     has_past_orders: bool
     asked_what_before: bool = False  # in this chat, since the last order
@@ -70,18 +70,18 @@ def decide(intent: Intent, state: TurnState) -> Decision:
     if (
         (intent.kind == "edit_cart" or intent.refers_to_previous)
         and state.cart_item_count == 0
-        and not state.offered_dishes_last_turn
+        and not state.offered_dishes
     ):
+        # "Go ahead and order it" is not about more of something.
+        plain = intent.kind == "order" and intent.quantity is None
+        asked_for = "to order" if plain else f"{_how_many(intent.quantity)} of"
         return Decision(
             action="ask",
             slot="referent",
-            question=(
-                f"What would you like {_how_many(intent.quantity)} of? "
-                "Tell me the dish or the restaurant."
-            ),
+            question=(f"What would you like {asked_for}? Tell me the dish or the restaurant."),
             chips=[REPEAT_CHIP] if state.has_past_orders else [],
         )
-    follows_up = intent.refers_to_previous and state.offered_dishes_last_turn
+    follows_up = intent.refers_to_previous and state.offered_dishes
     if (
         intent.kind == "order"
         and not intent.has_target

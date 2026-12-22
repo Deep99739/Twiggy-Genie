@@ -267,6 +267,16 @@ async def test_the_opening_question_is_asked_once_until_an_order(chat: Chat, tok
     assert len((await chat(token, "something nice", {"intent": vague})).of("clarify")) == 1
 
 
+async def test_it_still_means_the_dishes_found_two_messages_ago(chat: Chat, token: str):
+    """The model still sees that search whole, so "order it" is for it to work out."""
+    find = {"tool_calls": [{"name": "search_restaurants", "args": {"query": "dosa"}}]}
+    it = {**ORDER, "has_target": False, "refers_to_previous": True}
+    await chat(token, "a dosa", {"intent": ORDER, "steps": [find, {"text": "Here is one."}]})
+    await chat(token, "is it spicy", {"intent": SMALLTALK, "steps": [{"text": "It is mild."}]})
+    third = await chat(token, "order it", {"intent": it, "steps": [{"text": "On it."}]})
+    assert third.of("clarify") == [] and third.text == "On it."
+
+
 async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Orders):
     t = await chat(
         token,

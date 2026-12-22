@@ -90,7 +90,7 @@ from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
-from twiggy.genie.history import NO_REPLY, build_history
+from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
 from twiggy.genie.limits import limit_hint, stated_limit
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
@@ -272,6 +272,20 @@ def _asked_what(turns: Iterable[list[dict[str, Any]]]) -> bool:
     return False
 
 
+def _offered_dishes(turns: Iterable[list[dict[str, Any]]]) -> bool:
+    """Whether a tool listed dishes in `turns` (newest first) since the last order. Given the
+    turns the model still sees whole, so "it" has something to point at."""
+    for parts in turns:
+        if any(p.get("type") == "order" for p in parts):
+            return False
+        if any(
+            p.get("type") == "tool_end" and p.get("ok") is True and p.get("name") in OFFERING_TOOLS
+            for p in parts
+        ):
+            return True
+    return False
+
+
 @dataclass
 class _Previous:
     """What the turn needs from the one before it, read from its stored parts."""
@@ -279,6 +293,7 @@ class _Previous:
     parts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     limit: int | None = None  # the price limit still standing in this chat (`stated_limit`)
     asked_what: bool = False  # WHAT_QUESTION was asked in this chat since the last order
+    offered_dishes: bool = False  # see `_offered_dishes`
 
     @property
     def asked(self) -> bool:
@@ -290,13 +305,6 @@ class _Previous:
         last_sentence = re.split(r"(?<=[.!?])\s", text)[-1]
         return self.preview is None and (
             text.endswith("?") or _OFFER.search(last_sentence) is not None
-        )
-
-    @property
-    def offered_dishes(self) -> bool:
-        return any(
-            p.get("type") == "tool_end" and p.get("ok") is True and p.get("name") in OFFERING_TOOLS
-            for p in self.parts
         )
 
     @property
@@ -481,7 +489,10 @@ class _Turn:
             return _Previous()
         limit = stated_limit((row.user_text, row.parts) for row in rows)
         return _Previous(
-            parts=list(rows[0].parts), limit=limit, asked_what=_asked_what(r.parts for r in rows)
+            parts=list(rows[0].parts),
+            limit=limit,
+            asked_what=_asked_what(r.parts for r in rows),
+            offered_dishes=_offered_dishes(r.parts for r in rows[:FULL_HISTORY_TURNS]),
         )
 
     # -- the turn
@@ -538,7 +549,7 @@ class _Turn:
                 intent,
                 TurnState(
                     cart_item_count=int(snap.cart.get("item_count") or 0),
-                    offered_dishes_last_turn=prev.offered_dishes,
+                    offered_dishes=prev.offered_dishes,
                     asked_last_turn=prev.asked,
                     has_past_orders=bool(snap.orders),
                     asked_what_before=prev.asked_what,

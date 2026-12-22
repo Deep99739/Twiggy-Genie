@@ -640,7 +640,8 @@ async def search_restaurants(
                 severity="requires_buyer_review",
                 content=f"Nothing in {caller.city} matched. "
                 + (
-                    "These restaurants are in other cities and would take hours to arrive."
+                    "These restaurants are in other cities. They can be ordered from, but the "
+                    "food would take hours to arrive."
                     if hits
                     else "Matches exist only in other cities."
                 )
