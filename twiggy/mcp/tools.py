@@ -58,6 +58,7 @@ from twiggy.core.types import (
     CartView,
     Ctx,
     DishView,
+    LocatedDishView,
     Message,
     OrderSummary,
     OrderView,
@@ -265,7 +266,7 @@ class SearchRestaurantsOutput(Envelope):
     total_matches: int | None = None
     scope: Literal["city", "other_cities"] | None = None
     applied: AppliedProfile | None = None
-    similar_in_city: list[DishView] | None = None
+    similar_in_city: list[LocatedDishView] | None = None
     did_you_mean: list[CartRestaurantRef] | None = None
 
 

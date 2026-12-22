@@ -87,6 +87,13 @@ class DishView(BaseModel):
     blocked_reasons: list[BlockedReason]
 
 
+class LocatedDishView(DishView):
+    """A dish listed apart from its restaurant (similar_in_city, get_suggestions), so it
+    carries the restaurant's catalogue name: no one has to guess it from the id."""
+
+    restaurant_name: str
+
+
 class RestaurantRef(BaseModel):
     id: str
     name: str

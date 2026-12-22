@@ -244,3 +244,14 @@ async def test_the_tool_runs_through_the_registry(
     assert set(out) == {"ok", "context", "suggestions", "messages"}
     assert out["context"]["weather"] is None
     assert all(d["jain_friendly"] for s in out["suggestions"] for d in s["dishes"])
+
+
+async def test_each_suggested_dish_names_its_restaurant_from_the_catalogue(
+    make_user: MakeUser, db: AsyncSession
+):
+    ctx = await make_user(diet="veg", city="Bengaluru")
+    out = await suggest(at(ctx, at_ist(13)), fetch=HOT)
+    dishes = [d for s in out.suggestions for d in s.dishes]
+    assert dishes
+    names = {r.id: r.name for r in await db.scalars(select(Restaurant))}
+    assert all(d.restaurant_name == names[d.restaurant_id] for d in dishes)

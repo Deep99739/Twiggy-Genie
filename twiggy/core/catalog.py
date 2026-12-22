@@ -35,7 +35,15 @@ from twiggy.core.geo import haversine_km, travel_minutes
 from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import check_dish
 from twiggy.core.query_diet import FILLER_WORDS, parse_query_diet
-from twiggy.core.types import CartRestaurantRef, Ctx, DishView, LatLng, Message, Profile
+from twiggy.core.types import (
+    CartRestaurantRef,
+    Ctx,
+    DishView,
+    LatLng,
+    LocatedDishView,
+    Message,
+    Profile,
+)
 from twiggy.core.users import get_profile, resolve_address
 from twiggy.db.models import Address, Dish, Restaurant
 
@@ -142,7 +150,7 @@ class SearchResult(BaseModel):
     total_matches: int
     scope: Literal["city", "other_cities"]
     applied: AppliedProfile
-    similar_in_city: list[DishView]
+    similar_in_city: list[LocatedDishView]
     # Same shape as the cart's restaurant reference: id, name, is_open.
     did_you_mean: list[CartRestaurantRef] | None
     messages: list[Message]
@@ -278,7 +286,12 @@ def to_dish_view(dish: Dish | DishRow, profile: Profile, travel_min: int) -> Dis
     )
 
 
-def _by_rating(views: Iterable[DishView]) -> list[DishView]:
+def located(view: DishView, restaurant_name: str) -> LocatedDishView:
+    """`view` with its restaurant's catalogue name."""
+    return LocatedDishView(**dict(view), restaurant_name=restaurant_name)
+
+
+def _by_rating[V: DishView](views: Iterable[V]) -> list[V]:
     return sorted(views, key=lambda d: (-d.rating, d.id))
 
 
@@ -612,7 +625,7 @@ async def search_restaurants(
         )
     hits.sort(key=lambda h: (not h.is_open, -h.rating, h.eta_minutes, h.id))
 
-    similar: list[DishView] = []
+    similar: list[LocatedDishView] = []
     if scope == "other_cities":
         messages.append(
             Message(
@@ -660,11 +673,12 @@ def _similar_in_city(
     profile: Profile,
     filters: _DishFilters,
     include_closed: bool,
-) -> list[DishView]:
-    """Up to three dishes in the caller's city that match any query word and fit them."""
+) -> list[LocatedDishView]:
+    """Up to three dishes in the caller's city that match any query word and fit them,
+    each with its restaurant's name."""
     if not words:
         return []
-    views: list[DishView] = []
+    views: list[LocatedDishView] = []
     for r in city_restaurants:
         if not (include_closed or r.is_open):
             continue
@@ -673,7 +687,7 @@ def _similar_in_city(
             if any(word_matches(w, dish.name) for w in words):
                 view = to_dish_view(dish, profile, travel)
                 if view.compatible and filters.passes(view):
-                    views.append(view)
+                    views.append(located(view, r.name))
     return _by_rating(views)[:MAX_SIMILAR]
 
 

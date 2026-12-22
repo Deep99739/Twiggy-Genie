@@ -14,6 +14,7 @@ from twiggy.core.catalog import clear_catalog_cache, get_menu, search_restaurant
 from twiggy.core.errors import DomainError
 from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.types import Ctx
+from twiggy.db.models import Restaurant
 from twiggy.db.seed import seed_catalog
 
 
@@ -241,6 +242,11 @@ async def test_falls_back_to_other_cities_when_the_city_has_none(make_user: Make
         d.compatible and "Paneer" in d.name for d in out.similar_in_city
     )
     assert len(out.similar_in_city) <= 3
+    # Each one names its restaurant, from the catalogue, so no one has to guess it.
+    for dish in out.similar_in_city:
+        restaurant = await pune.session.get(Restaurant, dish.restaurant_id)
+        assert restaurant is not None and dish.restaurant_name == restaurant.name
+        assert restaurant.city == "Pune"
     assert "R070" not in _ids(out) and "R118" not in _ids(out)  # named "Biryani", sell salads
     assert {r.city for r in out.restaurants} <= {"Hyderabad", "Chennai", "Mumbai"}
     assert all(r.travel_minutes > 60 for r in out.restaurants)

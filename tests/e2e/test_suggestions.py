@@ -6,6 +6,7 @@ day alone (the server's real clock, so any meal slot). That is also the path a s
 down weather service takes.
 """
 
+import json
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -102,3 +103,8 @@ async def test_the_tool_answers_the_same_shape_as_the_route(server: str):
     assert set(body) == set(rest) == {"ok", "context", "suggestions", "messages"}
     assert body["context"] == rest["context"]
     assert all(d["jain_friendly"] for d in _dishes(body))
+    # Each dish names its restaurant, and the advertised schema says it always will.
+    assert all(
+        isinstance(d["restaurant_name"], str) and d["restaurant_name"] for d in _dishes(body)
+    )
+    assert '"restaurant_name"' in json.dumps(tool.output_schema)

@@ -15,9 +15,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from twiggy.core.catalog import RestaurantHit, search_restaurants
+from twiggy.core.catalog import RestaurantHit, located, search_restaurants
 from twiggy.core.geo import normalize_city
-from twiggy.core.types import City, Ctx, DishView, Message
+from twiggy.core.types import City, Ctx, LocatedDishView, Message
 from twiggy.core.users import get_profile, resolve_address
 from twiggy.core.weather import Fetch, Weather, default_fetch, get_weather
 
@@ -143,7 +143,7 @@ class SuggestContext(BaseModel):
 class Suggestion(BaseModel):
     headline: str
     reason: str
-    dishes: list[DishView]
+    dishes: list[LocatedDishView]
 
 
 class SuggestResult(BaseModel):
@@ -168,10 +168,11 @@ async def _user_city(ctx: Ctx) -> City | None:
     return normalize_city((await resolve_address(ctx, None)).city)
 
 
-def _pick(hits: Sequence[RestaurantHit], taken: set[str]) -> list[DishView]:
-    """Up to MAX_DISHES dishes not yet suggested: each restaurant's best first, in turn."""
+def _pick(hits: Sequence[RestaurantHit], taken: set[str]) -> list[LocatedDishView]:
+    """Up to MAX_DISHES dishes not yet suggested: each restaurant's best first, in turn,
+    each with its restaurant's name."""
     ranked = sorted(hits, key=lambda h: (-h.rating, h.eta_minutes, h.id))
-    picked: list[DishView] = []
+    picked: list[LocatedDishView] = []
     depth = 0
     while len(picked) < MAX_DISHES and any(len(h.matching_dishes) > depth for h in ranked):
         for hit in ranked:
@@ -180,7 +181,7 @@ def _pick(hits: Sequence[RestaurantHit], taken: set[str]) -> list[DishView]:
             if len(hit.matching_dishes) > depth:
                 dish = hit.matching_dishes[depth]
                 if dish.id not in taken:
-                    picked.append(dish)
+                    picked.append(located(dish, hit.name))
                     taken.add(dish.id)
         depth += 1
     return picked
