@@ -99,7 +99,10 @@ HTTP_TIMEOUT_SECONDS = 600
 CONNECT_TIMEOUT_SECONDS = 5
 # A streamed request that has produced nothing after this long is given up on (and goes to
 # the fallback, if there is one). Long answers are not cut: it stops at the first event.
-FIRST_EVENT_TIMEOUT_SECONDS = 45.0
+FIRST_EVENT_TIMEOUT_SECONDS = 20.0
+# A model that ran out of that time is left out of its chain for this long: a turn makes
+# several model calls, and waiting the full time again on each one is what a user feels.
+SLOW_MODEL_REST_SECONDS = 120.0
 
 
 # ---------------------------------------------------------------- the key pool
@@ -662,7 +665,26 @@ def _note_served(name: str | None) -> None:
 
 
 class ServedFallbackModel(FallbackModel):
-    """A `FallbackModel` that notes which of its models answered (see `served_models`)."""
+    """A `FallbackModel` that notes which of its models answered (see `served_models`), and
+    skips a model for SLOW_MODEL_REST_SECONDS after it gave no first event in time. The last
+    model is never skipped, so there is always one to ask."""
+
+    def __init__(self, *models: Model) -> None:
+        self._rests_until: dict[str, float] = {}
+        super().__init__(*models, fallback_on=self._falls_back)
+
+    def _falls_back(self, error: Exception) -> bool:
+        if isinstance(error, ModelRequestTimeout):
+            self._rests_until[error.model_name] = time.monotonic() + SLOW_MODEL_REST_SECONDS
+        return should_fall_back(error)
+
+    def _without_resting(self) -> FallbackModel | None:
+        """The chain without the models that are resting; None when none is."""
+        now = time.monotonic()
+        ready = [m for m in self.models[:-1] if self._rests_until.get(m.model_name, 0.0) <= now]
+        if len(ready) == len(self.models) - 1:
+            return None
+        return FallbackModel(*ready, self.models[-1], fallback_on=self._falls_back)
 
     async def request(
         self,
@@ -670,7 +692,9 @@ class ServedFallbackModel(FallbackModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        response = await super().request(messages, model_settings, model_request_parameters)
+        shorter = self._without_resting()
+        ask = shorter.request if shorter is not None else super().request
+        response = await ask(messages, model_settings, model_request_parameters)
         _note_served(response.model_name)
         return response
 
@@ -682,9 +706,9 @@ class ServedFallbackModel(FallbackModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        async with super().request_stream(
-            messages, model_settings, model_request_parameters, run_context
-        ) as stream:
+        shorter = self._without_resting()
+        ask = shorter.request_stream if shorter is not None else super().request_stream
+        async with ask(messages, model_settings, model_request_parameters, run_context) as stream:
             _note_served(stream.model_name)
             yield stream
 
@@ -698,7 +722,7 @@ def with_fallback(primary: Model, *fallbacks: Model | None) -> Model:
             chain.append(fallback)
     if len(chain) == 1:
         return primary
-    return ServedFallbackModel(*chain, fallback_on=should_fall_back)
+    return ServedFallbackModel(*chain)
 
 
 # ---------------------------------------------------------------- mock models

@@ -43,6 +43,7 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.groq import GroqModel
 
 from twiggy.config import Settings, get_settings
+from twiggy.genie import models as genie_models
 from twiggy.genie.models import (
     AUTH_COOLDOWN_SECONDS,
     DEFAULT_COOLDOWN_SECONDS,
@@ -943,6 +944,40 @@ async def test_a_primary_with_no_first_event_in_time_falls_back():
                 pass
     assert calls[:2] == ["primary", "fallback"]
     assert served[-1] == "fallback"
+
+
+async def test_a_model_that_was_too_slow_is_skipped_for_a_while(monkeypatch: pytest.MonkeyPatch):
+    calls: list[str] = []
+
+    async def stuck(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        calls.append("primary")
+        await asyncio.sleep(30)
+        yield "too late"  # pragma: no cover
+
+    async def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("streamed only")  # pragma: no cover
+
+    primary = FunctionModel(
+        never, stream_function=stuck, model_name="primary", settings={"first_event_timeout": 0.05}
+    )
+    agent, _ = _ping_agent(with_fallback(primary, _serving(calls)))
+
+    async def ask() -> list[str]:
+        calls.clear()
+        with served_models() as served:
+            async with agent.run_stream_events("ping it") as run:
+                async for _ in run:
+                    pass
+        assert served and set(served) == {"fallback"}
+        return calls
+
+    monkeypatch.setattr(genie_models, "SLOW_MODEL_REST_SECONDS", 0.5)
+    # Two model calls in the first turn: only the first one waits for the slow model.
+    assert (await ask()).count("primary") == 1
+    assert "primary" not in await ask()
+    # It is tried again once its rest is over.
+    await asyncio.sleep(0.5)
+    assert "primary" in await ask()
 
 
 def test_built_models_wait_a_bounded_time_for_their_first_event(pool: KeyPool):
