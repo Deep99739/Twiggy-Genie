@@ -3,9 +3,13 @@
 The intent feeds `decide`, which settles ask-or-act in plain code. If the model's output
 does not validate (or the provider filtered or cut it off), `parse_intent` returns
 `FALLBACK_INTENT`, which makes the turn act rather than ask, and logs that it did (never the
-message). A fallback says nothing about allergies: its empty `declared_allergens` must not
-be read as "none". Provider and transport errors (a 429 when every pooled key is cooling down, a
-timeout) are not swallowed: the chat route reports them.
+message). So a stated allergy is not lost with the model's output, a fallback reads the
+message itself (`stated_allergens`): when it says "allergic" or "allergy", the allergen
+tags the keyword reader finds become its `declared_allergens`, which the turn adds to the
+profile (add-only, failing closed). Its empty `declared_allergens` otherwise says nothing
+about allergies and must not be read as "none". Provider and transport errors (a 429 when
+every pooled key is cooling down, a timeout) are not swallowed: the chat route reports
+them.
 """
 
 import logging
@@ -16,6 +20,8 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
+
+from twiggy.core.policy import normalize_allergens
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +82,19 @@ words like "it" or "two"; label the user's message, not the context.\
 _agent = Agent(output_type=Intent, instructions=INTENT_INSTRUCTIONS, retries={"output": 0})
 
 
+def stated_allergens(text: str) -> list[str]:
+    """The allergen tags a message states, read by keyword, for a fallback intent.
+
+    Only a message that says "allergic" or "allergy" counts ("peanut chikki" names an
+    allergen but states none). Only tracked tags are returned, never the sentence: it may
+    over-read ("allergic to peanuts, love paneer" adds dairy too), which fails closed.
+    """
+    if "allerg" not in text.lower():
+        return []
+    tags, _ = normalize_allergens([text])
+    return list(tags)
+
+
 def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str) -> str:
     previous = last_assistant_text.strip() or "(none)"
     return (
@@ -107,5 +126,7 @@ async def parse_intent(
         # Invalid output, a content filter or a token limit. The class name says which; the
         # message is the user's text, so it is never logged.
         logger.info("intent parse fell back to act (%s)", type(e).__name__)
-        return FALLBACK_INTENT.model_copy(deep=True)
+        return FALLBACK_INTENT.model_copy(
+            update={"declared_allergens": stated_allergens(text)}, deep=True
+        )
     return result.output

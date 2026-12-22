@@ -203,3 +203,50 @@ async def test_a_vague_request_is_an_order_with_no_target():
     for vague in ('"something nice"', '"anything good"', '"kuch accha"'):
         assert vague in seen, vague
     assert "are kind order with has_target false and has_constraints false" in seen
+
+
+# --- the allergy backstop on a fallback ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        ("I'm allergic to peanuts, get me something", ["peanut"]),
+        ("mujhe anda se allergy hai, kuch accha bhejo", ["egg"]),
+        ("allergic to egg and nuts", ["egg", "peanut", "tree_nut"]),
+        ("ALLERGIC TO SHELLFISH", ["shellfish"]),
+    ],
+)
+async def test_a_fallback_still_reads_stated_allergies_from_the_message(
+    allow_mocks: None, text: str, tags: list[str]
+):
+    model = mock_model([MockStep(text="not structured output")])
+    intent = await _parse(model, text)
+    assert intent.kind == FALLBACK.kind and intent.has_target is FALLBACK.has_target
+    assert intent.declared_allergens == tags
+    assert FALLBACK_INTENT.declared_allergens == []  # the shared fallback is never changed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "peanut chikki and egg curry please",  # names allergens, states no allergy
+        "allergic to kiwi",  # an allergy nothing tracks: no tag, and never the sentence
+    ],
+)
+async def test_the_backstop_reads_only_stated_allergies_and_only_tags(allow_mocks: None, text: str):
+    intent = await _parse(mock_model([MockStep(text="not structured output")]), text)
+    assert intent.declared_allergens == []
+
+
+async def test_a_good_parse_is_not_second_guessed_by_the_backstop(allow_mocks: None):
+    args = {
+        "kind": "order",
+        "has_target": True,
+        "has_constraints": False,
+        "refers_to_previous": False,
+        "declared_allergens": ["sesame"],
+    }
+    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    intent = await _parse(model, "I'm allergic to sesame, a dosa please")
+    assert intent.declared_allergens == ["sesame"]
