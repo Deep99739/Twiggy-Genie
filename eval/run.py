@@ -15,6 +15,7 @@ run again.
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -28,12 +29,13 @@ from eval.dataset import Dataset
 from eval.drivers.base import Driver
 from eval.drivers.foreign import ForeignDriver
 from eval.drivers.genie import GenieDriver
+from eval.judge import Question, judge, load_validation
 from eval.metrics import summarise
 from eval.models import build_model
 from eval.net import describe_error
 from eval.report import render_report
 from eval.tasks import EvalTask, load_tasks
-from eval.trial import TrialResult, run_trial
+from eval.trial import Judge, TrialResult, run_trial
 
 EVAL_DIR = Path(__file__).resolve().parent
 PRICES_FILE = EVAL_DIR / "prices.json"
@@ -67,6 +69,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     add("--tasks", help="all (default), or ids: intent-01,intent-05")
     add("--trials", type=_positive, help="per task, default 3")
     add("--seed", type=int, help="for the confidence interval, default 42")
+    add("--judge-model", help="default $EVAL_JUDGE_MODEL; without one, wording is not judged")
     add("--concurrency", type=_positive, default=2, help="trials at once, default 2")
     add("--out", type=Path, default=DEFAULT_OUT, help="parent of the run's directory")
     add("--resume", type=Path, metavar="DIR", help="carry on the run in DIR")
@@ -93,6 +96,13 @@ def _task_ids(wanted: str, suite: str) -> list[str]:
     return ids
 
 
+def _judge_model(args: argparse.Namespace) -> str | None:
+    """The judge for a new run; none for a dry run, which calls no real model."""
+    if args.mock_script is not None:
+        return None
+    return args.judge_model or os.environ.get("EVAL_JUDGE_MODEL") or None
+
+
 def new_run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     """A fresh run's settings and its (new) directory."""
     if not args.base_url:
@@ -108,6 +118,7 @@ def new_run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
         "base_url": args.base_url.rstrip("/"),
         "started_at": started.isoformat(timespec="seconds"),
         "scripted": args.mock_script is not None,
+        "judge_model": _judge_model(args),
     }
     return args.out / f"{started:%Y%m%dT%H%M%SZ}-{run['agent']}-{run['suite']}", run
 
@@ -124,6 +135,8 @@ def resumed_run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
         given["tasks"] = _task_ids(given["tasks"], run["suite"])
     if args.base_url:
         given["base_url"] = args.base_url.rstrip("/")
+    if args.judge_model:
+        given["judge_model"] = args.judge_model
     given["scripted"] = args.mock_script is not None
     if changed := [k for k, v in given.items() if run[k] != v]:
         raise UsageError(f"the run in {args.resume} has other settings: {', '.join(changed)}")
@@ -159,7 +172,8 @@ def write_json(path: Path, body: Any) -> None:
 
 def write_report(out: Path, run: dict[str, Any], results: list[TrialResult]) -> None:
     prices = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
-    summary = summarise(results, run=run, prices=prices)
+    validation = load_validation(run["judge_model"]) if run["judge_model"] else None
+    summary = summarise(results, run=run, prices=prices, judge_validation=validation)
     write_json(out / "summary.json", summary)
     (out / "report.md").write_text(render_report(summary), encoding="utf-8")
 
@@ -180,6 +194,22 @@ def driver_maker(run: dict[str, Any], mock_script: Path | None) -> MakeDriver:
     return lambda task: GenieDriver(base_url, mock_turns=scripts.get(task.id, ()))
 
 
+def judge_for(run: dict[str, Any]) -> Judge | None:
+    """The run's judge, on one model (and key pool) for every trial."""
+    spec = run["judge_model"]
+    if spec is None:
+        return None
+    try:
+        model = build_model(spec)
+    except ValueError as error:
+        raise UsageError(f"the judge: {error}") from None
+
+    async def ask(question: Question, user_text: str, agent_text: str) -> bool:
+        return await judge(question, user_text, agent_text, model)
+
+    return ask
+
+
 async def check_server(base_url: str) -> None:
     """Stop before the first trial if nothing answers, rather than fail every one of them."""
     try:
@@ -190,7 +220,13 @@ async def check_server(base_url: str) -> None:
 
 
 async def run_trials(
-    out: Path, run: dict[str, Any], results: list[TrialResult], make: MakeDriver, concurrency: int
+    out: Path,
+    run: dict[str, Any],
+    results: list[TrialResult],
+    *,
+    make: MakeDriver,
+    wording: Judge | None,
+    concurrency: int,
 ) -> None:
     """Every trial of the run that is not in `results`, appended there and to the file as
     each one ends."""
@@ -213,6 +249,7 @@ async def run_trials(
                 make(task),
                 run["base_url"],
                 ds,
+                judge=wording,
                 on_transcript=lambda body: write_json(path, body),
             )
         with (out / "results.jsonl").open("a", encoding="utf-8") as f:
@@ -236,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         out, run = resumed_run(args) if args.resume else new_run(args)
         make = driver_maker(run, args.mock_script)
+        ask = judge_for(run)
         results = read_results(out / "results.jsonl")
         asyncio.run(check_server(run["base_url"]))
     except (UsageError, ValueError) as error:
@@ -245,7 +283,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Writing to {out}", flush=True)
     interrupted = False
     try:
-        asyncio.run(run_trials(out, run, results, make, args.concurrency))
+        asyncio.run(
+            run_trials(out, run, results, make=make, wording=ask, concurrency=args.concurrency)
+        )
     except KeyboardInterrupt:
         interrupted = True
         print(f"\nStopped. Carry on with: python -m eval.run --resume '{out}'", file=sys.stderr)

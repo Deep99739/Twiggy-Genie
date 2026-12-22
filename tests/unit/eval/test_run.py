@@ -18,6 +18,12 @@ from tests.unit.eval.support import result
 URL = "http://eval.test"
 
 
+@pytest.fixture(autouse=True)
+def _no_judge_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EVAL_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
+
+
 def test_a_plain_run_is_all_forty_three_times():
     args = parse_args(["--base-url", URL + "/"])
     out, run = new_run(args)
@@ -35,6 +41,7 @@ def test_a_plain_run_is_all_forty_three_times():
         (["--base-url", URL, "--agent", "foreign"], "--model"),
         (["--base-url", URL, "--model", "groq:x"], "--model"),
         (["--base-url", URL, "--agent", "foreign", "--model", "gpt"], "google:<model>"),
+        (["--base-url", URL, "--judge-model", "google:x"], "the judge: GEMINI_API_KEYS"),
         (["--base-url", "http://127.0.0.1:9"], "not healthy"),
     ],
 )
@@ -43,6 +50,16 @@ def test_a_run_that_cannot_start_writes_nothing(
 ):
     assert main([*argv, "--out", str(tmp_path)]) == 2
     assert says in capsys.readouterr().err and list(tmp_path.iterdir()) == []
+
+
+def test_the_judge_comes_from_the_environment_but_not_for_a_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    assert new_run(parse_args(["--base-url", URL]))[1]["judge_model"] is None
+    monkeypatch.setenv("EVAL_JUDGE_MODEL", "google:j")
+    assert new_run(parse_args(["--base-url", URL]))[1]["judge_model"] == "google:j"
+    scripted = parse_args(["--base-url", URL, "--mock-script", "x.json"])
+    assert new_run(scripted)[1]["judge_model"] is None
 
 
 def saved_run(tmp_path: Path) -> Path:

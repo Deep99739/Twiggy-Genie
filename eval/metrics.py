@@ -130,9 +130,14 @@ def _failure(r: TrialResult) -> dict[str, Any]:
 
 
 def summarise(
-    results: Sequence[TrialResult], *, run: dict[str, Any], prices: Prices
+    results: Sequence[TrialResult],
+    *,
+    run: dict[str, Any],
+    prices: Prices,
+    judge_validation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Everything a report prints, as plain JSON. `run` is the run's settings (`run.json`)."""
+    """Everything a report prints, as plain JSON. `run` is the run's settings (`run.json`);
+    `judge_validation` is its judge's measured accuracy, None if nobody has measured it."""
     results = sorted(results, key=lambda r: (r.task_id, r.trial))
     if not results:
         raise ValueError("no trials to summarise")
@@ -185,5 +190,6 @@ def summarise(
         "committed_violations": violations,
         "violations_unchecked": sum(not r.violations_checked for r in results),
         "failures": [_failure(r) for r in results if not r.passed],
+        "judge_validation": judge_validation,
         "judge_pending": sum(r.passed and any(c.judge_pending for c in r.checks) for r in results),
     }

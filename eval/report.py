@@ -145,6 +145,7 @@ def _details(summary: dict[str, Any]) -> str:
         f"{_count(run['trials'], 'trial')}",
         f"Errors: {h['errors']}, of which {_count(summary['timeouts'], 'timeout')}. Both count "
         "as failures; nothing was run again.",
+        *_judge(run["judge_model"], summary["judge_validation"]),
         "Latency is the sum of a trial's turns as the user waited for them. Time spent waiting "
         "out a rate limit is left out, and so are trials that ended in an error.",
         "Cost covers the agent's own tokens in trials that ran to the end. Each turn is priced "
@@ -153,6 +154,18 @@ def _details(summary: dict[str, Any]) -> str:
         f"The interval resamples whole tasks (seed {run['seed']}).",
     ]
     return "\n".join(f"- {item}" for item in items)
+
+
+def _judge(model: str | None, validation: dict[str, Any] | None) -> list[str]:
+    if model is None:
+        return ["Judge: none."]
+    if validation is None:
+        return [f"Judge: `{model}`, not validated yet."]
+    return [
+        f"Judge: `{model}`, on `{question}`: agrees with {_percent(q['true_positive_rate'])} of "
+        f"{q['yes']} hand-labelled yeses and {_percent(q['true_negative_rate'])} of {q['no']} noes."
+        for question, q in validation["questions"].items()
+    ]
 
 
 # --- formatting ----------------------------------------------------------------------------------

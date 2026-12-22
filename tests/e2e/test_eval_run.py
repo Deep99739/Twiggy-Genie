@@ -140,6 +140,7 @@ def test_a_foreign_run_without_keys_stops_at_once(base_url: str, tmp_path: Path)
         *["--base-url", base_url, "--agent", "foreign", "--model", "google:gemini-3.1-flash-lite"],
         *["--out", str(tmp_path / "out")],
         GEMINI_API_KEYS="",
+        EVAL_JUDGE_MODEL="",
     )
     assert r.returncode == 2 and "GEMINI_API_KEYS is not set" in r.stderr
     assert not (tmp_path / "out").exists()

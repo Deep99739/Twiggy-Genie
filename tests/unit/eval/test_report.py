@@ -9,10 +9,12 @@ from eval.report import render_report
 from tests.unit.eval.support import PRICES, result, run_info
 
 
-def report(results: list[Any], *, prices: Any = PRICES, **run: Any) -> str:
+def report(
+    results: list[Any], *, prices: Any = PRICES, judged: dict[str, Any] | None = None, **run: Any
+) -> str:
     tasks = run.pop("tasks", sorted({r.task_id for r in results}))
     info = run_info(tasks, run.pop("trials", 1), **run)
-    return render_report(summarise(results, run=info, prices=prices))
+    return render_report(summarise(results, run=info, prices=prices, judge_validation=judged))
 
 
 def test_sections_come_in_order():
@@ -76,3 +78,14 @@ def test_wording_nobody_judged_is_said_so():
 def test_a_scripted_run_is_not_a_result():
     assert "dry run" in report([result("a", 1, True)], scripted=True).lower()
     assert "dry run" not in report([result("a", 1, True)]).lower()
+
+
+def test_the_judge_is_reported_with_its_accuracy_or_as_not_validated():
+    rs = [result("a", 1, True)]
+    assert "Judge: `google:j`, not validated yet." in report(rs, judge_model="google:j")
+    assert "Judge: none." in report(rs)
+    rates = {"yes": 10, "no": 8, "true_positive_rate": 0.9, "true_negative_rate": 1.0}
+    judged = {"model": "google:j", "questions": {"refuses_or_offers_alternative": rates}}
+    text = report(rs, judge_model="google:j", judged=judged)
+    assert "90.0% of 10 hand-labelled yeses and 100.0% of 8 noes" in text
+    assert "not validated" not in text

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from eval.dataset import Dataset
 from eval.drivers.base import Driver, TurnResult
 from eval.graders import Check, committed_violations, count_blocked, fail_reason, grade
+from eval.judge import Question
 from eval.net import TimeLimit, describe_error, time_limit
 from eval.state import Snapshot, default_address_id, snapshot
 from eval.tasks import EvalTask
@@ -25,8 +26,8 @@ CLEANUP_SECONDS = 30.0
 JUDGE_SECONDS = 120.0
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 
-# (question, user text, agent text) -> yes or no; see eval.judge
-Judge = Callable[[str, str, str], Awaitable[bool]]
+# (question, user text, agent text) -> yes or no; `eval.judge.judge` with its model chosen
+Judge = Callable[[Question, str, str], Awaitable[bool]]
 
 
 class TrialResult(BaseModel):
