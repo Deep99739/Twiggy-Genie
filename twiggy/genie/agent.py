@@ -92,6 +92,7 @@ from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import TurnState, decide
 from twiggy.genie.history import NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
+from twiggy.genie.limits import limit_hint, stated_limit
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import genie_intent_model, genie_model, served_models, should_fall_back
 from twiggy.genie.prompt import build_system_prompt
@@ -266,6 +267,7 @@ class _Previous:
     """What the turn needs from the one before it, read from its stored parts."""
 
     parts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    limit: int | None = None  # the price limit still standing in this chat (`stated_limit`)
 
     @property
     def asked(self) -> bool:
@@ -451,20 +453,23 @@ class _Turn:
         async with self.maker() as session:
             rows = (
                 await session.execute(
-                    select(ChatTurn.parts, ChatTurn.model_messages)
+                    select(ChatTurn.parts, ChatTurn.model_messages, ChatTurn.user_text)
                     .where(ChatTurn.user_id == self.user_id, ChatTurn.chat_id == self.chat_id)
                     .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
                     .limit(HISTORY_TURNS)
                 )
             ).all()
         turns: list[list[ModelMessage]] = []
-        for _, stored in reversed(rows):
+        for _, stored, _ in reversed(rows):
             try:
                 turns.append(ModelMessagesTypeAdapter.validate_python(stored))
             except ValidationError:
                 logger.warning("skipping a stored chat turn whose messages no longer load")
         self.history = build_history(turns)
-        return _Previous(parts=list(rows[0].parts)) if rows else _Previous()
+        if not rows:
+            return _Previous()
+        limit = stated_limit((row.user_text, row.parts) for row in rows)
+        return _Previous(parts=list(rows[0].parts), limit=limit)
 
     # -- the turn
 
@@ -529,7 +534,7 @@ class _Turn:
                 yield ev.clarify(decision.question, decision.chips)
                 yield ev.text(decision.question)
                 return
-            hint = language_hint(intent)
+            hint = " ".join(filter(None, (limit_hint(prev.limit), language_hint(intent)))) or None
 
         async for event in self._run_model(tw, snap, hint):
             yield event

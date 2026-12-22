@@ -98,9 +98,11 @@ class Settings(BaseSettings):
     # fails with a provider error (rate limits on every key, 5xx, 401/403/404, 408, 413,
     # timeouts, connection errors). Blank: no fallback.
     # Groq's free tier allows 8,000 tokens per minute per model, under one Genie request
-    # (about 9.3k), so Genie falls back to another Gemini model first and keeps Groq last.
+    # (about 9.3k), so Genie falls back to other Gemini models first and keeps Groq last.
     GENIE_MODEL: str = "google:gemini-3.5-flash-lite"
-    GENIE_FALLBACK_MODEL: str | None = "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
+    GENIE_FALLBACK_MODEL: str | None = (
+        "google:gemini-3.1-flash-lite,google:gemini-3-flash-preview,groq:openai/gpt-oss-120b"
+    )
     GENIE_INTENT_MODEL: str = "google:gemini-3.5-flash-lite"
     GENIE_INTENT_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-20b"
     ALLOW_MOCK_MODELS: bool = False
