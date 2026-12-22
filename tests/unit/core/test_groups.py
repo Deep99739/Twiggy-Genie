@@ -899,6 +899,55 @@ async def test_a_new_group_cancels_a_locked_one_not_yet_ordered(
     assert set(GROUP_STATUSES) == {"open", "locked", "ordered", "cancelled"}
 
 
+async def test_a_new_group_takes_a_cancelled_groups_guest_lines_out_of_the_cart(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    first = (await start_group(veg, restaurant_id="R001")).group.code
+    ravi = await _join(db, first, clock, "Ravi")
+    await _add(db, ravi, clock, CHICKEN)
+    locked = await lock_group(veg)
+    assert [_for(ln) for ln in locked.cart.lines] == ["Ravi"]
+    preview = await preview_order(veg)
+    version = await db.scalar(select(Cart.version).where(Cart.user_id == veg.user_id))
+
+    started = await start_group(veg, restaurant_id="R001")
+    assert [m.code for m in started.messages][:1] == ["group_cancelled_lines_removed"]
+    assert "Ravi" not in " ".join(m.content for m in started.messages)
+    cart = await view_cart(veg)
+    assert cart.cart.lines == [] and cart.cart.item_count == 0
+    assert await db.scalar(select(Cart.version).where(Cart.user_id == veg.user_id)) == (
+        (version or 0) + 1
+    )
+    # The preview of the cancelled group's lines can no longer be placed.
+    await _expect("quote_stale", place_order(veg, confirmation_id=preview.confirmation_id))
+    assert await count_orders(db) == 0
+
+
+async def test_cancelling_a_locked_group_keeps_the_hosts_own_lines(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    first = (await start_group(veg, restaurant_id="R001")).group.code
+    ravi = await _join(db, first, clock, "Ravi")
+    await _add(db, ravi, clock, CHICKEN)
+    await lock_group(veg)
+    await add_to_cart(veg, dish_id=DOSA)  # the host's own line, next to Ravi's
+    await start_group(veg, restaurant_id="R001")
+    lines = (await view_cart(veg)).cart.lines
+    assert [(ln.dish_id, _for(ln)) for ln in lines] == [(DOSA, None)]
+
+
+async def test_a_new_group_after_an_open_one_closed_leaves_the_cart_alone(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    first = (await start_group(veg, restaurant_id="R001", closes_in_minutes=5)).group.code
+    await add_to_cart(veg, dish_id=DOSA)
+    clock.advance(6 * 60)
+    started = await start_group(veg, restaurant_id="R001")
+    assert started.group.code != first
+    assert "group_cancelled_lines_removed" not in [m.code for m in started.messages]
+    assert [ln.dish_id for ln in (await view_cart(veg)).cart.lines] == [DOSA]
+
+
 # --- limits ---------------------------------------------------------------------------------------
 
 

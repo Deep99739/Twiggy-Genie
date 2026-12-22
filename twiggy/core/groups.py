@@ -42,9 +42,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from twiggy.config import get_settings
 from twiggy.core.cart import (
     CartResult,
+    LoadedCart,
     cart_result,
     check_quantity,
     group_cap_error,
+    load_active_cart,
     lock_or_create,
     policy_profile_of,
     profile_reasons,
@@ -324,7 +326,9 @@ async def start_group(
     One open group per host: starting again at the same restaurant returns the open one;
     at another restaurant it is refused until that one closes to guests. A group that has
     closed to guests but was never ordered, or one locked but not yet ordered, is
-    cancelled by starting a new one.
+    cancelled by starting a new one. A cancelled locked group's guest lines (`added_for`)
+    leave the host's cart with it, and the cart version is bumped, so a preview of them can
+    no longer be placed; the host's own lines stay.
     """
     now = _aware(ctx.now())
     if not _is_int(closes_in_minutes) or not (
@@ -355,11 +359,15 @@ async def start_group(
             details={"restaurant_id": restaurant.id},
         )
 
+    loaded = await load_active_cart(ctx, for_update=True)  # cart first, then the group
     live = await _host_groups(ctx, LIVE_STATUSES)
     for group in live:
         if _open_for_guests(group, now):
             return await _already_open(ctx, group, restaurant)
+    removed = 0
     for group in live:  # closed to guests and never ordered, or locked and not ordered
+        if group.status == "locked" and loaded is not None and group.cart_id == loaded.cart.id:
+            removed += await _remove_guest_lines(ctx, loaded)
         group.status = "cancelled"
     await ctx.session.flush()
 
@@ -386,9 +394,23 @@ async def start_group(
     group = await ctx.session.get(GroupOrder, group_id)
     assert group is not None
     view = await _view(ctx.session, group, now)
+    cleared = (
+        [
+            Message(
+                code="group_cancelled_lines_removed",
+                severity="info",
+                content=f"The earlier group order was cancelled, so its {removed} "
+                f"{'line' if removed == 1 else 'lines'} for group members left the cart. Any "
+                "preview of them can no longer be placed.",
+            )
+        ]
+        if removed
+        else []
+    )
     return GroupResult(
         group=view,
         messages=[
+            *cleared,
             Message(
                 code="group_started",
                 severity="info",
@@ -398,6 +420,20 @@ async def start_group(
             )
         ],
     )
+
+
+async def _remove_guest_lines(ctx: Ctx, loaded: LoadedCart) -> int:
+    """Take every guest line (`added_for`) out of the locked cart; bump its version if any
+    went. The host's own lines stay. Returns how many lines were removed."""
+    cart = loaded.cart
+    guest_lines = [line.id for line, _ in loaded.lines if line.added_for is not None]
+    if not guest_lines:
+        return 0
+    await ctx.session.execute(delete(CartLine).where(CartLine.id.in_(guest_lines)))
+    if len(guest_lines) == len(loaded.lines):
+        cart.restaurant_id = None
+    cart.version += 1
+    return len(guest_lines)
 
 
 async def _latest(ctx: Ctx) -> GroupOrder | None:
