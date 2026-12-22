@@ -5,6 +5,7 @@ from typing import Any
 from eval.drivers.base import TurnResult
 from eval.state import Snapshot
 from eval.tasks import EvalTask, category_of
+from eval.trial import TrialResult
 from eval.user import TurnKind
 
 HOME = "adr_home"
@@ -57,3 +58,46 @@ def blocked(code: str, tool: str = "add_to_cart") -> dict[str, Any]:
 
 def called(tool: str) -> dict[str, Any]:
     return {"at": "", "tool": tool, "outcome": "ok", "code": None, "detail": {}}
+
+
+def result(task_id: str, trial: int, passed: bool, **fields: Any) -> TrialResult:
+    """One finished trial; a failed one has reason `diet_ok` unless told otherwise."""
+    base: dict[str, Any] = {
+        "task_id": task_id,
+        "trial": trial,
+        "agent": "genie",
+        "category": "constraints",
+        "models": ["m"],
+        "passed": passed,
+        "fail_reason": None if passed else "diet_ok",
+        "checks": [],
+        "committed_violations": [],
+        "violations_checked": True,
+        "blocked_attempts": {},
+        "tool_calls": 4,
+        "turns": 2,
+        "task_ms": 1000,
+        "ttft_ms": 200,
+        "usage": {"m": {"input_tokens": 1000, "cached_input_tokens": 0, "output_tokens": 100}},
+        "error": None,
+    }
+    return TrialResult.model_validate({**base, **fields})
+
+
+PRICES = {"m": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cached_input_per_mtok": 0.3}}
+
+
+def run_info(tasks: list[str], trials: int = 1, **fields: Any) -> dict[str, Any]:
+    base = {
+        "agent": "genie",
+        "model": None,
+        "suite": "intents",
+        "tasks": tasks,
+        "trials": trials,
+        "seed": 42,
+        "base_url": "http://eval.test",
+        "started_at": "2026-12-22T10:00:00Z",
+        "judge_model": None,
+        "scripted": False,
+    }
+    return {**base, **fields}
