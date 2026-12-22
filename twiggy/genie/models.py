@@ -100,6 +100,8 @@ AUTH_COOLDOWN_SECONDS = 3600.0  # a key the provider rejected (expired, revoked)
 SHORT_WAIT_SECONDS = 4.0
 SHORT_WAITS = 2
 MIN_SHORT_WAIT_SECONDS = 1.0
+# A 503 ("overloaded") is often gone a moment later, and the next model is a slower one.
+OVERLOADED_PAUSE_SECONDS = 0.5
 PLACEHOLDER_KEY = "pooled"  # what the SDKs hold; the transport swaps in the real key
 GROQ_BASE_URL = "https://api.groq.com"
 HTTP_TIMEOUT_SECONDS = 600
@@ -326,12 +328,14 @@ async def _send_pooled(
     placeholder key.
 
     With every key cooling, it waits for one that is free in a moment (SHORT_WAIT_SECONDS)
-    before it gives up: rate limits by the minute often ask for a second or two.
+    before it gives up: rate limits by the minute often ask for a second or two. A 503 is
+    asked once more, after a shorter pause.
     """
     await request.aread()
     tried: set[int] = set()
     deadline = pool.now() + SHORT_WAIT_SECONDS
     waits = 0
+    overloaded = False
     for_model = f" for {scope}" if scope else ""
     while True:
         slot = pool.next_slot(skip=tried, scope=scope)
@@ -355,6 +359,12 @@ async def _send_pooled(
         )
         response = await wrapped.handle_async_request(attempt)
         status = response.status_code
+        if status == 503 and not overloaded:
+            overloaded = True
+            await response.aclose()
+            await pool.sleep(OVERLOADED_PAUSE_SECONDS)
+            tried.clear()
+            continue
         if status not in (400, 401, 403, 429):
             return response
         body = await response.aread()  # the response keeps it for the SDK to read again

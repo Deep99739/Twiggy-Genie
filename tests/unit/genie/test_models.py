@@ -426,6 +426,22 @@ async def test_a_slow_provider_uses_up_the_short_wait(pool: KeyPool, fake_clock:
     assert len(upstream.keys) <= len(FAKE_KEYS)
 
 
+async def test_an_overloaded_model_is_asked_once_more(pool: KeyPool, fake_clock: FakeClock):
+    busy = httpx.Response(503, json={"error": {"message": "overloaded"}})
+    upstream = Upstream(lambda key, n: busy if n == 1 else ok())
+    started = fake_clock()
+    assert (await post(transport_for(pool, upstream))).status_code == 200
+    assert upstream.keys == list(FAKE_KEYS[:2])
+    assert fake_clock() - started == pytest.approx(0.5)
+
+    still_busy = Upstream(
+        lambda key, n: httpx.Response(503, json={"error": {"message": "overloaded"}})
+    )
+    assert (await post(transport_for(pool, still_busy))).status_code == 503
+    assert len(still_busy.keys) == 2  # and then the next model has its turn
+    assert pool.available_slots() == [0, 1, 2]
+
+
 async def test_other_errors_do_not_cool_keys(pool: KeyPool):
     upstream = Upstream(lambda key, n: httpx.Response(500, json={"error": {"message": "boom"}}))
     r = await post(transport_for(pool, upstream))
