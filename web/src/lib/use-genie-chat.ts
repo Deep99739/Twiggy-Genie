@@ -1,12 +1,13 @@
 // The Genie conversation: history from the server, one streamed turn at a time.
 //
-// The conversation lives on the server. The browser sends only the new message, and
+// Conversations live on the server. The browser sends only the new message, and
 // shows what the stream says; it never sends a card, a preview or an order back, except
 // to ask the server to record an order the Confirm button placed (POST /api/chat/parts,
 // which builds the stored part itself from the order id).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, errorMessage, failureMessage, reportUnauthorized } from "./api";
+import { ApiError, api, failureMessage, reportUnauthorized } from "./api";
+import { NEW_CHAT } from "./chats";
 import type { GenieEvent, Part, Turn } from "./genie-types";
 import { readSse } from "./sse";
 
@@ -82,34 +83,17 @@ export function previewStatuses(turns: Turn[]): Map<Part, PreviewStatus> {
   return statuses;
 }
 
-/** "New chat": clear the conversation on the server, then `afterClear`. Resolves to the
- * error to show, or null. */
-export async function resetConversation(reset: () => Promise<void>, afterClear: () => void): Promise<string | null> {
-  try {
-    await reset();
-  } catch (e) {
-    return errorMessage(e, "Couldn't clear the chat.");
-  }
-  afterClear();
-  return null;
-}
-
-/** The "New chat" button's state and action. */
-export function useChatReset(reset: () => Promise<void>, afterClear: () => void) {
-  const [resetting, setResetting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = useCallback(async () => {
-    setResetting(true);
-    setError(null);
-    setError(await resetConversation(reset, afterClear));
-    setResetting(false);
-  }, [reset, afterClear]);
-  return { resetting, error, reset: run };
+export interface ChatBody {
+  message: string;
+  /** null starts a new chat. */
+  chat_id: string | null;
+  voice?: true;
 }
 
 /** POST /api/chat's body: `voice` only for a spoken message (the server then speaks back). */
-export function chatBody(text: string, voice: boolean): { message: string; voice?: true } {
-  return voice ? { message: text, voice: true } : { message: text };
+export function chatBody(text: string, chatId: string | null, voice: boolean): ChatBody {
+  const body: ChatBody = { message: text.trim(), chat_id: chatId };
+  return voice ? { ...body, voice: true } : body;
 }
 
 function notice(code: string, content: string): Part {
@@ -128,6 +112,8 @@ function refusal(status: number, body: unknown, retryAfter: string | null): stri
 }
 
 export interface GenieChat {
+  /** The chat on screen; null for a new one, until its first message is on its way. */
+  chatId: string | null;
   turns: Turn[];
   /** History is still loading (or failed: see `loadError`). */
   loading: boolean;
@@ -136,36 +122,71 @@ export interface GenieChat {
   /** Send a message. With `voice`, resolves to the server's text to read aloud (null when
    * there is none, or the message was typed). */
   send(text: string, options?: { voice?: boolean }): Promise<string | null>;
-  reset(): Promise<void>;
+  /** Leave the chat on screen for an empty one: the next message starts it. */
+  startNew(): void;
   append(part: Part): void;
   reload(): Promise<void>;
 }
 
-export function useGenieChat(): GenieChat {
+/** One chat: the one `wanted` names, a new one (NEW_CHAT), or the latest when it is left
+ * out. `onStarted` hears the id the server gave a new chat, once its first message is in. */
+export function useGenieChat(wanted: string | undefined, onStarted: (chatId: string) => void): GenieChat {
+  const [chatId, setChatId] = useState<string | null>(null);
+  const current = useRef<string | null>(null);
+  const fresh = useRef(wanted === NEW_CHAT); // an empty chat is what was last asked for
+  const asked = useRef(0); // the latest load; an older one's answer is dropped
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(wanted !== NEW_CHAT);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   const busy = useRef(false);
   const abort = useRef<AbortController | null>(null);
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const { turns: stored } = await api<{ turns: StoredTurn[] }>("/api/chat");
-      setTurns(stored.map((t) => ({ key: newKey(), user_text: t.user_text, parts: t.parts })));
-    } catch (e) {
-      setLoadError(e instanceof ApiError ? e.message : "Couldn't load the conversation.");
-    } finally {
-      setLoading(false);
-    }
+  const open = useCallback((id: string | null) => {
+    current.current = id;
+    setChatId(id);
   }, []);
 
+  const startNew = useCallback(() => {
+    fresh.current = true;
+    asked.current += 1;
+    abort.current?.abort();
+    open(null);
+    setTurns([]);
+    setLoadError(null);
+    setLoading(false);
+  }, [open]);
+
+  const reload = useCallback(async () => {
+    const ask = ++asked.current;
+    fresh.current = false;
+    abort.current?.abort();
+    setLoading(true);
+    setLoadError(null);
+    setTurns([]);
+    try {
+      const path = wanted === undefined || wanted === NEW_CHAT ? "/api/chat" : `/api/chat?chat_id=${encodeURIComponent(wanted)}`;
+      const { chat_id, turns: stored } = await api<{ chat_id: string | null; turns: StoredTurn[] }>(path);
+      if (ask !== asked.current) return;
+      open(chat_id);
+      setTurns(stored.map((t) => ({ key: newKey(), user_text: t.user_text, parts: t.parts })));
+    } catch (e) {
+      if (ask === asked.current) setLoadError(e instanceof ApiError ? e.message : "Couldn't load the conversation.");
+    } finally {
+      if (ask === asked.current) setLoading(false);
+    }
+  }, [wanted, open]);
+
   useEffect(() => {
-    void reload();
-    return () => abort.current?.abort();
-  }, [reload]);
+    // The page may have started it already, and a first message may be on its way.
+    if (wanted === NEW_CHAT) {
+      if (!fresh.current || current.current !== null) startNew();
+    }
+    // A new chat takes its own address once it has an id: it is already on screen.
+    else if (wanted === undefined || wanted !== current.current) void reload();
+  }, [wanted, startNew, reload]);
+
+  useEffect(() => () => abort.current?.abort(), []);
 
   const send = useCallback(async (text: string, options: { voice?: boolean } = {}) => {
     if (busy.current || !text.trim()) return null;
@@ -174,7 +195,7 @@ export function useGenieChat(): GenieChat {
     busy.current = true;
     setStreaming(true);
     const key = newKey();
-    setTurns((all) => [...all, { key, user_text: text, parts: [] }]);
+    setTurns((all) => [...all, { key, user_text: text.trim(), parts: [] }]);
     const update = (change: (parts: Part[]) => Part[]) =>
       setTurns((all) => all.map((t) => (t.key === key ? { ...t, parts: change(t.parts) } : t)));
     const controller = new AbortController();
@@ -186,7 +207,7 @@ export function useGenieChat(): GenieChat {
         response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-          body: JSON.stringify(chatBody(text, voice)),
+          body: JSON.stringify(chatBody(text, current.current, voice)),
           credentials: "same-origin",
           signal: controller.signal,
         });
@@ -200,6 +221,12 @@ export function useGenieChat(): GenieChat {
         const message = refusal(response.status, body, response.headers.get("retry-after"));
         update((parts) => [...parts, notice("refused", message)]);
         return null;
+      }
+      const started = response.headers.get("x-chat-id");
+      if (started && !controller.signal.aborted) {
+        const first = current.current === null;
+        open(started);
+        if (first) onStarted(started);
       }
       let finished = false;
       try {
@@ -226,13 +253,7 @@ export function useGenieChat(): GenieChat {
       abort.current = null;
       setStreaming(false);
     }
-  }, []);
-
-  const reset = useCallback(async () => {
-    if (busy.current) return;
-    await api("/api/chat", { method: "DELETE" });
-    setTurns([]);
-  }, []);
+  }, [open, onStarted]);
 
   const append = useCallback((part: Part) => {
     if (part.type === "order") {
@@ -246,7 +267,8 @@ export function useGenieChat(): GenieChat {
       // Best effort, retried once: the order is placed either way. If both fail, only a
       // reload loses the card; the order itself is on the Orders page. The server adds an
       // order once, so a retry after a write that did land changes nothing.
-      const record = () => api("/api/chat/parts", { method: "POST", body: { order_id: id } });
+      const body = current.current === null ? { order_id: id } : { order_id: id, chat_id: current.current };
+      const record = () => api("/api/chat/parts", { method: "POST", body });
       void record()
         .catch(() => new Promise((done) => setTimeout(done, PARTS_RETRY_MS)).then(record))
         .catch(() => undefined);
@@ -258,5 +280,5 @@ export function useGenieChat(): GenieChat {
     });
   }, []);
 
-  return { turns, loading, loadError, streaming, send, reset, append, reload };
+  return { chatId, turns, loading, loadError, streaming, send, startNew, append, reload };
 }

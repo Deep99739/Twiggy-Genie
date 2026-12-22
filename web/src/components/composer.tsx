@@ -1,5 +1,8 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, ShieldCheck } from "lucide-react";
 import type { FormEvent, Ref } from "react";
+import { Link } from "react-router";
+import { rulesText } from "../lib/profile";
+import type { Profile } from "../lib/types";
 import { MAX_MESSAGE_CHARS } from "../lib/use-genie-chat";
 import type { VoiceComposer } from "../lib/use-voice-composer";
 import { MicButton } from "./chat/mic-button";
@@ -10,52 +13,66 @@ interface ComposerProps {
   blocked: boolean;
   streaming: boolean;
   inputRef: Ref<HTMLTextAreaElement>;
+  /** Whose rules every dish is checked against; null until it has loaded. */
+  profile: Profile | null;
 }
 
-/** The message box: type or talk, then send. It grows with what is typed. */
-export function Composer({ composer, blocked, streaming, inputRef }: ComposerProps) {
+/** The message box: type or talk, then send. It grows with what is typed, and says which
+ * rules Genie is keeping to. */
+export function Composer({ composer, blocked, streaming, inputRef, profile }: ComposerProps) {
   function onSubmit(e: FormEvent) {
     e.preventDefault();
     composer.submitDraft();
   }
   return (
-    <form onSubmit={onSubmit}>
+    <form
+      onSubmit={onSubmit}
+      className="rounded-[1.5rem] border border-field bg-canvas shadow-lift transition-[border-color,box-shadow] duration-150 focus-within:border-ink focus-within:ring-4 focus-within:ring-gold/30"
+    >
       <label htmlFor="genie-message" className="sr-only">
         Message Genie
       </label>
-      <div className="flex items-end gap-1 rounded-[1.75rem] border border-field bg-canvas p-1.5 pl-5 transition-colors duration-150 focus-within:border-ink hover:border-muted focus-within:hover:border-ink">
-        <textarea
-          id="genie-message"
-          ref={inputRef}
-          rows={1}
-          value={composer.draft}
-          maxLength={MAX_MESSAGE_CHARS}
-          disabled={blocked}
-          onChange={(e) => composer.setDraft(e.target.value)}
-          onKeyDown={composer.onKeyDown}
-          placeholder="Ask for food"
-          className="field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 outline-none placeholder:text-muted"
-        />
-        {composer.mic && <MicButton {...composer.mic} />}
-        <button
-          type="submit"
-          aria-label="Send"
-          aria-busy={streaming || undefined}
-          disabled={blocked || !composer.draft.trim()}
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-tomato text-canvas transition-[transform,background-color] duration-150 ease-out-strong hover:bg-tomato-deep active:scale-[.97] disabled:bg-cream disabled:text-muted"
-        >
-          {streaming ? (
-            <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-r-transparent" />
-          ) : (
+      <textarea
+        id="genie-message"
+        ref={inputRef}
+        rows={1}
+        value={composer.draft}
+        maxLength={MAX_MESSAGE_CHARS}
+        disabled={blocked}
+        onChange={(e) => composer.setDraft(e.target.value)}
+        onKeyDown={composer.onKeyDown}
+        placeholder={streaming ? "Genie is answering…" : "Ask for a dish, a mood or a budget"}
+        className="field-sizing-content block max-h-40 min-h-13 w-full resize-none bg-transparent px-5 pt-4 pb-1 text-[1.0625rem] outline-none placeholder:text-muted"
+      />
+      <div className="flex items-center gap-1 p-2 pl-3">
+        {profile && (
+          <Link
+            to="/settings"
+            className="flex min-h-11 min-w-0 items-center gap-2 rounded-full px-2.5 text-[0.9375rem] text-muted transition-colors duration-150 hover:bg-soft hover:text-ink"
+          >
+            <ShieldCheck aria-hidden="true" size={18} strokeWidth={1.75} className="shrink-0 text-ok" />
+            <span className="sr-only">Your rules: </span>
+            <span className="truncate">{rulesText(profile)}</span>
+          </Link>
+        )}
+        {composer.mic && (
+          <p role="status" className="ml-auto min-w-0 truncate pl-2 text-[0.9375rem] text-muted">
+            {composer.status}
+          </p>
+        )}
+        <div className={`flex shrink-0 gap-1 ${composer.mic ? "" : "ml-auto"}`}>
+          {composer.mic && <MicButton {...composer.mic} />}
+          <button
+            type="submit"
+            aria-label="Send"
+            aria-busy={streaming || undefined}
+            disabled={blocked || !composer.draft.trim()}
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-tomato text-canvas transition-[transform,background-color] duration-150 ease-out-strong hover:bg-tomato-deep active:scale-[.97] disabled:bg-cream disabled:text-muted"
+          >
             <ArrowUp aria-hidden="true" size={20} strokeWidth={2.25} />
-          )}
-        </button>
+          </button>
+        </div>
       </div>
-      {composer.mic && (
-        <p role="status" className="min-h-6 px-5 text-muted nav:-mb-4">
-          {composer.status}
-        </p>
-      )}
     </form>
   );
 }

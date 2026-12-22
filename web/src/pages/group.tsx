@@ -103,7 +103,7 @@ function Joined({ guest, group }: { guest: GuestGroup; group: GroupView }) {
         <div className="grid gap-6 max-nav:order-first nav:sticky nav:top-6 nav:order-last">
           <YourDishes group={group} />
           <section aria-label="Who's in" className="card">
-            <h2 className="title-section mb-2">Who's in</h2>
+            <h2 className="title-section mb-2">Who’s in</h2>
             <GroupRoster group={group} />
           </section>
         </div>

@@ -1,4 +1,4 @@
-import type { Allergen, City, Diet } from "./types";
+import type { Allergen, City, Diet, Profile } from "./types";
 
 // The labels the UI shows and the values the API takes (twiggy/core/types.py).
 
@@ -36,4 +36,21 @@ export function parseBudget(raw: string): { budget: number | null } | { error: s
 
 export function formatRupees(amount: number): string {
   return `₹${amount.toLocaleString("en-IN")}`;
+}
+
+const NAMED = 3;
+
+/** The rules every dish is checked against, in a few words: "Vegetarian, no dairy or peanuts". */
+export function rulesText({ diet, allergens }: Pick<Profile, "diet" | "allergens">): string {
+  const parts: string[] = [];
+  const eats = DIETS.find((d) => d.value === diet);
+  if (eats) parts.push(eats.label);
+  const avoided = ALLERGENS.filter((a) => allergens.includes(a.value)).map((a) => a.label.toLowerCase());
+  if (avoided.length > 0) {
+    const named = avoided.length > NAMED ? avoided.slice(0, NAMED - 1) : avoided.slice(0, -1);
+    const last = avoided.length > NAMED ? `${avoided.length - named.length} more` : avoided.at(-1);
+    parts.push(named.length > 0 ? `no ${named.join(", ")} ${avoided.length > NAMED ? "and" : "or"} ${last}` : `no ${last}`);
+  }
+  const text = parts.join(", ");
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Set your food rules";
 }

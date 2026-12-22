@@ -1,22 +1,25 @@
-import { SquarePen } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { History, SquarePen } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router";
+import { useFrame } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
+import { ChatDrawer, ChatList } from "../components/chat-list";
 import { TurnView } from "../components/chat/message";
 import { Composer } from "../components/composer";
 import { OpeningChips } from "../components/opening-chips";
 import { Mark } from "../components/ui/brand";
-import { Button } from "../components/ui/button";
-import { FormError, LoadError } from "../components/ui/notice";
+import { Button, IconButton } from "../components/ui/button";
+import { LoadError } from "../components/ui/notice";
 import { takeAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
 import { useCartReview } from "../lib/cart-review";
+import { chatPath, NEW_CHAT, useChats } from "../lib/chats";
 import type { Order } from "../lib/genie-types";
 import { useLive } from "../lib/live";
 import { openingChips, suggestionChips } from "../lib/opening-chips";
 import { sessionStore } from "../lib/status-lines";
 import { useTitle } from "../lib/title";
-import { previewStatuses, useChatReset, useGenieChat } from "../lib/use-genie-chat";
+import { previewStatuses, useGenieChat } from "../lib/use-genie-chat";
 import { useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
@@ -24,27 +27,38 @@ import { useVoiceComposer } from "../lib/use-voice-composer";
 
 const START_GROUP = "Start a group order";
 
-/** Ordering by asking: the conversation, with the live cart beside it. */
+/** Ordering by asking: the conversation, with earlier ones on one side and the live cart on
+ * the other. */
 export function ChatPage() {
   useTitle("Order");
-  const chat = useGenieChat();
-  const live = useLive();
+  const { chatId: wanted } = useParams();
   const navigate = useNavigate();
+  const { profile } = useFrame();
+  // A new chat gets an address of its own once the server has named it.
+  const onStarted = useCallback(
+    (id: string) => {
+      if (wanted === NEW_CHAT) navigate(chatPath(id), { replace: true });
+    },
+    [wanted, navigate],
+  );
+  const chat = useGenieChat(wanted, onStarted);
+  const live = useLive();
   const { user } = useAuth();
   const input = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLLIElement>(null);
-  const { send, append, streaming } = chat;
+  const { send, append, streaming, chatId, startNew } = chat;
+  const { chats, remove } = useChats(`${chatId} ${streaming}`);
+  const [listing, setListing] = useState(false);
   const blocked = streaming || chat.loading;
   const status = useStatusLines(user?.user_id ?? "", chat.turns, chat.loading, live.orders);
   const { usual } = useUsual();
   const suggestions = useSuggestions();
   const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
   const composer = useVoiceComposer(send, blocked);
-  const newChat = useChatReset(chat.reset, status.clear);
   const previews = useMemo(() => previewStatuses(chat.turns), [chat.turns]);
   const review = useCartReview(live.cart);
   useReviewOnArrival(live.cart !== null, review.start);
-  useAskFromHome(!chat.loading && !chat.loadError, composer.submit);
+  useAskFromHome(!chat.loading, startNew, composer.submit);
 
   useEffect(() => {
     if (chat.turns.length > 0) end.current?.scrollIntoView({ block: "end" });
@@ -63,6 +77,19 @@ export function ChatPage() {
     [navigate],
   );
 
+  function onNew() {
+    setListing(false);
+    startNew(); // at once: the address follows a moment later
+    navigate(chatPath());
+    input.current?.focus();
+  }
+
+  async function onDelete(id: string) {
+    await remove(id);
+    if (id === chatId) navigate(chatPath());
+  }
+
+  const list = { chats, current: chatId, waiting: streaming, onNew, onDelete };
   const lastIndex = chat.turns.length - 1;
   const started = chat.turns.length > 0;
   const starting = !started && !chat.loading && !chat.loadError;
@@ -78,7 +105,11 @@ export function ChatPage() {
       ));
 
   return (
-    <div className="wrap flex flex-1 flex-col max-nav:bg-canvas nav:grid nav:h-[calc(100dvh-4rem-1px)] nav:min-h-[36rem] nav:flex-none nav:grid-cols-[minmax(0,1fr)_23rem] nav:gap-5 nav:py-5">
+    <div className="wrap-wide flex flex-1 flex-col max-nav:bg-canvas nav:grid nav:h-[calc(100dvh-4rem-1px)] nav:min-h-[36rem] nav:flex-none nav:grid-cols-[minmax(0,1fr)_21rem] nav:gap-5 nav:py-5 xl:grid-cols-[15rem_minmax(0,1fr)_22rem]">
+      <div className="hidden min-h-0 flex-col xl:flex">
+        <ChatList {...list} />
+      </div>
+      {listing && <ChatDrawer {...list} onClose={() => setListing(false)} />}
       {/* On wide screens the conversation scrolls inside its panel, with the message box
           always at the foot. On a phone the page scrolls, and the cart comes after it. */}
       <div className="max-nav:contents nav:flex nav:min-h-0 nav:flex-col nav:overflow-clip nav:rounded-card nav:border nav:border-line nav:bg-canvas nav:shadow-panel">
@@ -87,20 +118,22 @@ export function ChatPage() {
             <Mark size={24} className="nav:hidden" />
             Chat with Genie
           </h1>
-          {started && (
-            <Button variant="quiet" className="-mr-3" onClick={newChat.reset} busy={newChat.resetting} disabled={blocked}>
-              {!newChat.resetting && <SquarePen aria-hidden="true" size={18} strokeWidth={1.75} />}
-              New chat
-            </Button>
-          )}
+          <div className="-mr-3 flex items-center xl:hidden">
+            {started && (
+              <Button variant="quiet" onClick={onNew} disabled={streaming}>
+                <SquarePen aria-hidden="true" size={18} strokeWidth={1.75} />
+                <span className="max-[24rem]:sr-only">New chat</span>
+              </Button>
+            )}
+            {chats.length > 0 && (
+              <IconButton aria-label="Your chats" aria-haspopup="dialog" onClick={() => setListing(true)}>
+                <History aria-hidden="true" size={20} strokeWidth={1.75} />
+              </IconButton>
+            )}
+          </div>
         </div>
 
-        <div className="max-nav:contents nav:flex nav:min-h-0 nav:flex-1 nav:flex-col nav:overflow-y-auto nav:overscroll-contain nav:px-5">
-          {newChat.error && (
-            <div className="py-3">
-              <FormError>{newChat.error}</FormError>
-            </div>
-          )}
+        <div className="max-nav:contents nav:flex nav:min-h-0 nav:flex-1 nav:flex-col nav:overflow-y-auto nav:overscroll-contain nav:px-6 nav:*:mx-auto nav:*:w-full nav:*:max-w-[46rem]">
           {chat.loadError && (
             <div className="py-5">
               <LoadError onRetry={chat.reload}>{chat.loadError}</LoadError>
@@ -145,12 +178,14 @@ export function ChatPage() {
                 {linesAfter(i + 1)}
               </Fragment>
             ))}
-            <li ref={end} aria-hidden="true" className="-mt-9 h-px max-nav:scroll-mb-44" />
+            <li ref={end} aria-hidden="true" className="-mt-9 h-px max-nav:scroll-mb-60 nav:scroll-mb-9" />
           </ol>
         </div>
 
-        <div className="z-10 bg-canvas max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto max-nav:pt-1 max-nav:pb-3 nav:shrink-0 nav:px-5 nav:pt-1 nav:pb-5">
-          <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} />
+        <div className="chat-foot relative z-10 bg-canvas max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto max-nav:pt-1 max-nav:pb-3 nav:shrink-0 nav:px-6 nav:pt-1 nav:pb-5">
+          <div className="mx-auto w-full nav:max-w-[48rem]">
+            <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} profile={profile} />
+          </div>
         </div>
       </div>
       <CartPanel
@@ -180,11 +215,13 @@ function useReviewOnArrival(ready: boolean, start: () => Promise<void>): void {
   }, [wanted, ready, start, navigate, location.pathname]);
 }
 
-/** A request typed on the home page is sent once the conversation has loaded. */
-function useAskFromHome(ready: boolean, submit: (text: string) => void): void {
+/** A request typed on the home page starts a chat of its own. */
+function useAskFromHome(ready: boolean, startNew: () => void, submit: (text: string) => void): void {
   useEffect(() => {
     if (!ready) return;
     const ask = takeAsk(sessionStore());
-    if (ask) submit(ask);
-  }, [ready, submit]);
+    if (!ask) return;
+    startNew();
+    submit(ask);
+  }, [ready, startNew, submit]);
 }

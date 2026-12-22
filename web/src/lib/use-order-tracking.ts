@@ -7,7 +7,6 @@ import type { Order, Turn } from "./genie-types";
 import {
   type StatusLineEntry,
   type StatusLog,
-  hideAll,
   laterOrder,
   loadLog,
   markPlaced,
@@ -32,8 +31,6 @@ function orderIds(turns: Turn[]): Set<string> {
 
 export interface StatusLines {
   lines: StatusLineEntry[];
-  /** New chat: hide the lines shown so far (they still count as shown). */
-  clear(): void;
 }
 
 /** Status lines for the orders in this chat, each shown once per status, for this user only. */
@@ -48,6 +45,8 @@ export function useStatusLines(userId: string, turns: Turn[], loading: boolean, 
   const ids = useMemo(() => orderIds(turns), [turns]);
 
   useEffect(() => {
+    // Another chat is on its way: what it holds is history too, not placed just now.
+    if (loading) historyIds.current = null;
     if (loading || !userId) return;
     if (historyIds.current === null) historyIds.current = ids;
     const fromHistory = historyIds.current;
@@ -62,15 +61,7 @@ export function useStatusLines(userId: string, turns: Turn[], loading: boolean, 
     });
   }, [userId, ids, turns.length, loading, orders]);
 
-  const clear = useCallback(() => {
-    setState((current) => {
-      const next = hideAll(current.log);
-      saveLog(sessionStore(), current.userId, next);
-      return { userId: current.userId, log: next };
-    });
-  }, []);
-
-  return { lines: userId ? visibleLines(log, ids) : [], clear };
+  return { lines: userId ? visibleLines(log, ids) : [] };
 }
 
 export interface CancelFlow {

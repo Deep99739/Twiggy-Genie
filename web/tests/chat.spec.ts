@@ -285,22 +285,97 @@ test("typed 'yes' works the same as the button", async ({ page }) => {
   expect(await orderCount(page)).toBe(1);
 });
 
-test("reload restores the conversation; New chat clears it", async ({ page }) => {
-  await chatUser(page, "reload");
-  await script(page, { intent: SMALLTALK, steps: [{ text: "Hi there!" }] });
-  await send(page, "hello");
-  await expect(page.getByText("Hi there!")).toBeVisible();
+const chatList = (page: Page) => page.getByRole("navigation", { name: "Your chats" });
 
+/** One plain exchange. */
+async function smalltalk(page: Page, says: string, reply: string) {
+  await script(page, { intent: SMALLTALK, steps: [{ text: reply }] });
+  await send(page, says);
+  await expect(page.getByText(reply)).toBeVisible();
+}
+
+test("New chat starts a separate one, and each can be opened again", async ({ page }) => {
+  await chatUser(page, "chats");
+  await smalltalk(page, "hello", "Hi there!");
   await page.reload();
   await expect(page.getByTestId("user-message")).toHaveText(["hello"]);
   await expect(page.getByText("Hi there!")).toBeVisible();
 
   await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page).toHaveURL(/\/chat\/new$/);
   await expect(page.getByTestId("user-message")).toHaveCount(0);
-  await expect(page.getByText("Hi there!")).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
+  await smalltalk(page, "any desserts?", "Plenty of them.");
+  // It has an address of its own from its first message, and a reload stays on it.
+  await expect(page).toHaveURL(/\/chat\/chat_[\w-]+$/);
+  await expect(chatList(page).getByRole("link")).toHaveText(["any desserts?", "hello"]);
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Chat with Genie" })).toBeVisible();
+  await expect(page.getByTestId("user-message")).toHaveText(["any desserts?"]);
+
+  await chatList(page).getByRole("link", { name: "hello" }).click();
+  await expect(page.getByTestId("user-message")).toHaveText(["hello"]);
+  await expect(chatList(page).getByRole("link", { name: "hello" })).toHaveAttribute("aria-current", "page");
+  // What is said next goes to the chat on screen.
+  await smalltalk(page, "back again", "Welcome back.");
+  await expect(page.getByTestId("user-message")).toHaveText(["hello", "back again"]);
+  await page.goBack();
+  await expect(page.getByTestId("user-message")).toHaveText(["any desserts?"]);
+});
+
+test("a chat can be deleted, after a second click, and the others stay", async ({ page }) => {
+  await chatUser(page, "chat-delete");
+  await smalltalk(page, "first", "One.");
+  await page.getByRole("button", { name: "New chat" }).click();
+  await smalltalk(page, "second", "Two.");
+  await page.getByRole("button", { name: "Delete chat: second" }).click();
+  await page.getByRole("button", { name: "Keep" }).click();
+  await expect(chatList(page).getByRole("link")).toHaveText(["second", "first"]);
+  await page.getByRole("button", { name: "Delete chat: second" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(chatList(page).getByRole("link")).toHaveText(["first"]);
   await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await page.goto("/chat");
+  await expect(page.getByTestId("user-message")).toHaveText(["first"]);
+});
+
+test("on a phone the chats are in a drawer", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await chatUser(page, "chat-drawer");
+  await smalltalk(page, "hello", "Hi there!");
+  await page.getByRole("button", { name: "Your chats" }).click();
+  const drawer = page.getByRole("dialog", { name: "Your chats" });
+  await expect(drawer.getByRole("link", { name: "hello" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Your chats" })).toBeFocused();
+  await page.getByRole("button", { name: "Your chats" }).click();
+  await drawer.getByRole("button", { name: "New chat" }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+});
+
+test("a chat that isn't yours says so, with a way on", async ({ page }) => {
+  await chatUser(page, "chat-missing");
+  await page.goto("/chat/chat_someone_elses");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "New chat" }).click();
+  await smalltalk(page, "hello", "Hi there!");
+});
+
+test("dishes Genie finds can be added to the cart from the chat", async ({ page }) => {
+  await chatUser(page, "shelf");
+  await script(page, {
+    intent: ORDER,
+    steps: [{ tool_calls: [{ name: "search_restaurants", args: { query: "dosa" } }] }, { text: "Here are some dosas." }],
+  });
+  await send(page, "a dosa");
+  await expect(page.getByText("Here are some dosas.")).toBeVisible();
+  const shelf = page.getByRole("list", { name: "Dishes that fit your rules" });
+  const first = shelf.getByRole("listitem").first();
+  await expect(first).toContainText(/₹\d+/);
+  await first.getByRole("button", { name: /^Add / }).click();
+  await expect(first.getByRole("button", { name: /1 in your cart/ })).toBeVisible();
+  await expect(page.getByTestId("cart-total")).toBeVisible();
 });
 
 test("Enter sends, Shift+Enter adds a line, Confirm is reachable by Tab", async ({ page }) => {

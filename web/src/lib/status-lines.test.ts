@@ -6,7 +6,6 @@ import {
   type StatusLog,
   capLog,
   clearLog,
-  hideAll,
   loadLog,
   markPlaced,
   newStatuses,
@@ -120,12 +119,6 @@ describe("recordOrder", () => {
     expect(loadLog(storage, "U1")).toEqual(EMPTY_LOG);
     expect(loadLog(null, "U1")).toEqual(EMPTY_LOG);
   });
-
-  it("hides the shown lines on a new chat but still remembers them", () => {
-    const log = hideAll(recordOrder(markPlaced(EMPTY_LOG, "ORD1"), order("ACCEPTED"), 1));
-    expect(log.lines.every((l) => l.hidden)).toBe(true);
-    expect(recordOrder(log, order("ACCEPTED"), 0)).toBe(log);
-  });
 });
 
 describe("per-user storage", () => {
@@ -148,7 +141,6 @@ describe("per-user storage", () => {
     let log = recordOrder(markPlaced(EMPTY_LOG, "ORD1"), order("ACCEPTED"), 1);
     log = recordOrder(markPlaced(log, "ORD2"), order("ACCEPTED", "ORD2"), 1);
     expect(visibleLines(log, new Set(["ORD2"])).map((l) => l.order_id)).toEqual(["ORD2"]);
-    expect(visibleLines(hideAll(log), new Set(["ORD1", "ORD2"]))).toEqual([]);
   });
 });
 

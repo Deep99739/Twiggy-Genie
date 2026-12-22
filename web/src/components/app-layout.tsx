@@ -31,6 +31,8 @@ function isHere({ to, also = [] }: NavItem, pathname: string): boolean {
 /** What the frame offers its pages: Settings tells it what was saved, so the address in the
  * top bar is never the old one. */
 export interface FrameContext {
+  /** null until it has loaded. */
+  profile: Profile | null;
   profileSaved: (profile: Profile) => void;
 }
 
@@ -43,11 +45,13 @@ export function AppLayout() {
   const { pathname } = useLocation();
   const { user } = useAuth();
   const { profile, setProfile } = useProfile();
+  // The chat has a column more than other pages; the top bar's edges follow it.
+  const wide = pathname === "/chat" || pathname.startsWith("/chat/");
   return (
     <div className="flex min-h-dvh flex-col bg-page">
       <SkipLink />
       <header className="sticky top-0 z-20 shrink-0 border-b border-line bg-canvas">
-        <div className="wrap flex h-16 items-center gap-3 nav:gap-6">
+        <div className={`${wide ? "wrap-wide" : "wrap"} flex h-16 items-center gap-3 nav:gap-6`}>
           <Wordmark />
           {profile?.default_address && <DeliverTo address={profile.default_address} />}
           <nav
@@ -78,7 +82,7 @@ export function AppLayout() {
       </header>
       <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none max-nav:pb-[calc(4rem+env(safe-area-inset-bottom))]">
         <LiveProvider>
-          <Outlet context={{ profileSaved: setProfile } satisfies FrameContext} />
+          <Outlet context={{ profile, profileSaved: setProfile } satisfies FrameContext} />
         </LiveProvider>
       </main>
     </div>

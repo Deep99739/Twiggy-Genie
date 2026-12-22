@@ -77,8 +77,6 @@ export interface StatusLineEntry {
   text: string;
   /** How many turns the chat had when the line was shown: it sits after them. */
   after: number;
-  /** Cleared by New chat; still counts as shown. */
-  hidden?: boolean;
 }
 
 export interface StatusLog {
@@ -106,10 +104,6 @@ export function markPlaced(log: StatusLog, orderId: string): StatusLog {
   return { ...log, seen: { ...log.seen, [orderId]: ["PLACED"] } };
 }
 
-export function hideAll(log: StatusLog): StatusLog {
-  return { ...log, lines: log.lines.map((l) => ({ ...l, hidden: true })) };
-}
-
 /** Orders remembered per user; older ones are dropped (they have long left the live window). */
 export const MAX_ORDERS = 50;
 
@@ -123,9 +117,9 @@ export function capLog(log: StatusLog): StatusLog {
   return { seen, lines: log.lines.filter((l) => keep.has(l.order_id)) };
 }
 
-/** The lines to show: not cleared by New chat, and for an order in this chat. */
+/** The lines to show: the ones for an order in this chat. */
 export function visibleLines(log: StatusLog, chatOrders: ReadonlySet<string>): StatusLineEntry[] {
-  return log.lines.filter((l) => !l.hidden && chatOrders.has(l.order_id));
+  return log.lines.filter((l) => chatOrders.has(l.order_id));
 }
 
 const KEY = "twiggy.status-lines";
@@ -139,10 +133,10 @@ function isStatus(value: unknown): value is OrderStatus {
 
 function validLine(value: unknown): StatusLineEntry | null {
   if (typeof value !== "object" || value === null) return null;
-  const { order_id, status, text, after, hidden } = value as Record<string, unknown>;
+  const { order_id, status, text, after } = value as Record<string, unknown>;
   if (typeof order_id !== "string" || !isStatus(status) || typeof text !== "string") return null;
   if (typeof after !== "number" || !Number.isFinite(after)) return null;
-  return hidden === true ? { order_id, status, text, after, hidden } : { order_id, status, text, after };
+  return { order_id, status, text, after };
 }
 
 /** Whatever was stored, as a well-formed log: bad entries are dropped, never thrown on. */

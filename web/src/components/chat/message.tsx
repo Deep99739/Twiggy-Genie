@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib/genie-types";
+import { foundDishes, lastFind } from "../../lib/found-dishes";
 import { groupFromResult, outsideProfileWarnings } from "../../lib/group";
 import { isTrimmed } from "../../lib/results";
 import { NOT_PLACED_WARNING, type PreviewStatus, claimsUnplacedOrder } from "../../lib/use-genie-chat";
@@ -7,14 +8,13 @@ import { RestaurantTiles } from "../restaurant-row";
 import { Mark } from "../ui/brand";
 import { ClarifyChips } from "./clarify-chips";
 import { ConfirmCard } from "./confirm-card";
-import { DishList } from "./dish-card";
+import { DishShelf } from "./dish-shelf";
 import { GroupCard } from "./group-card";
 import { ChatNotice } from "./notice";
 import { OrderCard } from "./order-card";
 import { ReplyText } from "./reply-text";
-import { type TraceCall, ToolTrace } from "./tool-trace";
-
-const MENU_DISHES_SHOWN = 6;
+import { Thinking } from "./thinking";
+import { ToolSteps, type TraceCall } from "./tool-trace";
 
 export interface TurnViewProps {
   turn: Turn;
@@ -34,60 +34,65 @@ function list<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-interface ResultCardsProps {
-  name: string;
-  result: Envelope;
-  /** A turn is streaming: cards that send wait for it. */
-  streaming: boolean;
-  onSend: (text: string) => void;
+/** What a shelf of found dishes is called. */
+function shelfLabel(name: string, result: Envelope): string {
+  if (name === "get_suggestions") return "Ideas for right now";
+  return result.scope === "other_cities" ? "Similar dishes near you" : "Dishes that fit your rules";
 }
 
-/** Cards for what a tool returned: restaurants, menu dishes, a blocked dish's alternatives,
- * a group order and the server's warnings about it. */
-function ResultCards({ name, result, streaming, onSend }: ResultCardsProps) {
+/** What a search, a menu or suggestions found: the dishes themselves, or the restaurants
+ * when no single dish was asked for. */
+function Found({ name, result, waiting }: { name: string; result: Envelope; waiting: boolean }) {
+  const dishes = foundDishes(name, result);
+  if (name === "search_restaurants" && dishes.length === 0) {
+    return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
+  }
+  const menuId = name === "get_menu" ? (result.restaurant as { id?: unknown } | undefined)?.id : undefined;
+  const about = (result.untrusted_content as { about?: unknown } | undefined)?.about;
+  return (
+    <>
+      {/* Restaurant-written text: plain text only, never markup or a link. */}
+      {name === "get_menu" && typeof about === "string" && about && (
+        <p className="max-w-[38rem] text-muted">
+          <span className="font-semibold">From the restaurant: </span>
+          {about}
+        </p>
+      )}
+      <DishShelf
+        dishes={dishes}
+        label={shelfLabel(name, result)}
+        waiting={waiting}
+        menuOf={typeof menuId === "string" ? menuId : undefined}
+      />
+    </>
+  );
+}
+
+/** The card for what a tool returned, or null: the dishes found, a blocked dish's
+ * alternatives, a group order and the server's warnings about it. */
+function resultCard(
+  part: Extract<Part, { type: "tool_end" }>,
+  { found, streaming, onSend }: { found: boolean; streaming: boolean; onSend: (text: string) => void },
+): ReactNode {
+  const { name, result } = part;
   if (isTrimmed(result)) return null; // an old turn's result, cut to {ok, code}
   if (name === "start_group_order" || name === "get_group_order") {
     const group = groupFromResult(result);
     if (group) return <GroupCard key={group.code} initial={group} disabled={streaming} onSend={onSend} />;
   }
   if (name === "lock_group_order" && result.ok) {
-    return (
-      <>
-        {outsideProfileWarnings(result.messages).map((m, i) => (
-          <ChatNotice key={i} tone="warning">
-            {m.content}
-          </ChatNotice>
-        ))}
-      </>
-    );
+    const warnings = outsideProfileWarnings(result.messages);
+    if (warnings.length === 0) return null;
+    return warnings.map((m, i) => (
+      <ChatNotice key={`${part.id}-${i}`} tone="warning">
+        {m.content}
+      </ChatNotice>
+    ));
   }
-  if (name === "search_restaurants" && result.ok) {
-    return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
-  }
-  if (name === "get_menu" && result.ok) {
-    const dishes = list<Dish>(result.dishes).filter((d) => d.compatible);
-    const restaurantId = (result.restaurant as { id?: unknown } | undefined)?.id;
-    const about = (result.untrusted_content as { about?: unknown } | undefined)?.about;
-    return (
-      <div className="flex flex-col gap-3">
-        {/* Restaurant-written text: plain text only, never markup or a link. */}
-        {typeof about === "string" && about && (
-          <p className="max-w-[38rem] text-muted">
-            <span className="font-semibold">From the restaurant: </span>
-            {about}
-          </p>
-        )}
-        <DishList
-          dishes={dishes.slice(0, MENU_DISHES_SHOWN)}
-          label="Dishes that fit your diet"
-          menu={typeof restaurantId === "string" ? { restaurantId, more: dishes.length - MENU_DISHES_SHOWN } : undefined}
-        />
-      </div>
-    );
-  }
+  if (found) return <Found key={part.id} name={name} result={result} waiting={streaming} />;
   if (!result.ok && result.error?.details) {
     const alternatives = list<Dish>(result.error.details.safe_alternatives);
-    return <DishList dishes={alternatives} label="Safe alternatives" />;
+    if (alternatives.length > 0) return <DishShelf key={part.id} dishes={alternatives} label="Safe alternatives" waiting={streaming} />;
   }
   return null;
 }
@@ -97,22 +102,34 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
   const ends = new Map<string, Extract<Part, { type: "tool_end" }>>();
   for (const part of turn.parts) if (part.type === "tool_end") ends.set(part.id, part);
 
-  const reply: ReactNode[] = turn.parts.map((part, i) => {
+  const found = lastFind(turn.parts);
+
+  // Calls made one after another are drawn as one run of steps, until something else shows.
+  const reply: ReactNode[] = [];
+  let run: TraceCall[] = [];
+  const endRun = () => {
+    if (run.length > 0) reply.push(<ToolSteps key={`steps-${run[0]?.id}`} calls={run} />);
+    run = [];
+  };
+  turn.parts.forEach((part, i) => {
+    if (part.type === "tool_start") {
+      const end = ends.get(part.id);
+      run.push({ id: part.id, name: part.name, input: part.input, end: end && { ok: end.ok, result: end.result, ms: end.ms } });
+      return;
+    }
+    const shown = view(part, i);
+    if (shown === null) return;
+    endRun();
+    reply.push(shown);
+  });
+  endRun();
+
+  function view(part: Part, i: number): ReactNode {
     switch (part.type) {
       case "text":
-        return <ReplyText key={i} text={part.text} />;
-      case "tool_start": {
-        const end = ends.get(part.id);
-        const call: TraceCall = {
-          id: part.id,
-          name: part.name,
-          input: part.input,
-          end: end && { ok: end.ok, result: end.result, ms: end.ms },
-        };
-        return <ToolTrace key={i} call={call} />;
-      }
+        return part.text.trim() ? <ReplyText key={i} text={part.text} /> : null;
       case "tool_end":
-        return <ResultCards key={i} name={part.name} result={part.result} streaming={streaming} onSend={onSend} />;
+        return resultCard(part, { found: part.id === found, streaming, onSend });
       case "clarify":
         return latest && !live ? (
           <ClarifyChips key={i} chips={part.chips} disabled={streaming} onPick={onSend} />
@@ -145,9 +162,13 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
           </ChatNotice>
         );
       default:
-        return null; // usage
+        return null; // usage, and a call's start (drawn in its run)
     }
-  });
+  }
+
+  // Waiting for words: nothing yet, or a call has just come back.
+  const last = turn.parts.at(-1);
+  const thinking = live && (last === undefined || last.type === "tool_end");
 
   return (
     <li className="flex flex-col gap-6">
@@ -159,11 +180,11 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)] gap-3.5 nav:grid-cols-[2rem_minmax(0,1fr)]">
         <Mark size={32} className="hidden nav:block" />
-        <div className="flex min-w-0 flex-col gap-4 nav:pt-1">
-        <span className="sr-only">Genie:</span>
-        {reply}
-        {live && turn.parts.length === 0 && <p className="text-muted">Genie is thinking…</p>}
-        {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
+        <div className="flex min-w-0 flex-col gap-4 nav:pt-0.5">
+          <span className="sr-only">Genie:</span>
+          {reply}
+          {thinking && <Thinking key={turn.parts.length} />}
+          {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
         </div>
       </div>
     </li>

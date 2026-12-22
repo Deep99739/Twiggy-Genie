@@ -91,7 +91,7 @@ export function App() {
           </Guard>
         }
       >
-        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/chat/:chatId?" element={<ChatPage />} />
         <Route path="/restaurants" element={<RestaurantsPage />} />
         <Route path="/restaurants/:id" element={<RestaurantPage />} />
         <Route path="/orders" element={<OrdersPage />} />

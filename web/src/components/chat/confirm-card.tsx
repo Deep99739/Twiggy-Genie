@@ -41,8 +41,21 @@ export function ConfirmCard({
   const split = splitByPerson(p.lines);
   const warnings = buyerWarnings(preview.messages);
 
+  // Nothing left to do here: the order, or a newer preview, has the details.
+  if (!live) {
+    return (
+      <section aria-label="Order preview" className="max-w-[32rem] rounded-2xl bg-soft px-4 py-3 text-[0.9375rem] text-muted">
+        <h3 className="flex justify-between gap-4">
+          <span className="min-w-0 truncate">{p.restaurant.name}</span>
+          <span className="tabular">{total}</span>
+        </h3>
+        {earlier && <p>This preview is from earlier. Ask Genie to show it again.</p>}
+      </section>
+    );
+  }
+
   return (
-    <section aria-label={live ? "Confirm your order" : "Order preview"} className={`flex flex-col gap-5 ${className}`}>
+    <section aria-label="Confirm your order" className={`flex flex-col gap-5 ${className}`}>
       <div>
         <h3 className="title-section">{p.restaurant.name}</h3>
         <p className="text-muted">
@@ -70,13 +83,12 @@ export function ConfirmCard({
       ))}
       <BillTotal delivery={p.bill.delivery_fee} total={p.bill.total} />
 
-      {earlier && <p className="text-muted">This preview is from earlier. Ask Genie to show it again.</p>}
-      {live && step.kind === "confirm" && (
+      {step.kind === "confirm" && (
         <Button busy={busy} disabled={disabled} onClick={place}>
           Confirm order
         </Button>
       )}
-      {live && step.kind === "acknowledge" && (
+      {step.kind === "acknowledge" && (
         <div className="animate-reveal grid gap-4 rounded-2xl bg-warn-soft p-4">
           <p className="font-semibold">{question}</p>
           <Button
@@ -90,7 +102,7 @@ export function ConfirmCard({
           </Button>
         </div>
       )}
-      {live && step.kind === "stale" && (
+      {step.kind === "stale" && (
         <div className="flex flex-col items-start gap-3">
           <p role="alert">This preview is out of date</p>
           <Button variant="secondary" disabled={disabled} onClick={onRefresh}>

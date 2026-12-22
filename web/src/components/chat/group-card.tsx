@@ -29,7 +29,7 @@ export function GroupCard({ initial, disabled, onSend }: GroupCardProps) {
       </div>
       {open && <CopyField label="Share link" value={group.share_url} copyLabel="Copy link" mono={false} />}
       <div>
-        <h4 className="mb-1 font-semibold">Who's in</h4>
+        <h4 className="mb-1 font-semibold">Who’s in</h4>
         <GroupRoster group={group} />
       </div>
       <p className="flex justify-between border-t border-line pt-5 font-semibold">

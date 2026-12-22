@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "./api";
+import { describe, expect, it } from "vitest";
 import type { Part, Turn } from "./genie-types";
-import { activePreview, applyEvent, chatBody, previewStatuses, resetConversation } from "./use-genie-chat";
+import { activePreview, applyEvent, chatBody, previewStatuses } from "./use-genie-chat";
 
 function preview(id: string): Part {
   return { type: "preview", stage: "confirm", preview: { confirmation_id: id } as never };
@@ -36,8 +35,12 @@ describe("applyEvent", () => {
 
 describe("chatBody", () => {
   it("adds voice only for a spoken message", () => {
-    expect(chatBody("hi", false)).toEqual({ message: "hi" });
-    expect(chatBody("yes", true)).toEqual({ message: "yes", voice: true });
+    expect(chatBody("hi", "chat_1", false)).toEqual({ message: "hi", chat_id: "chat_1" });
+    expect(chatBody("yes", "chat_1", true)).toEqual({ message: "yes", chat_id: "chat_1", voice: true });
+  });
+
+  it("says null for a new chat, and sends the words without the space around them", () => {
+    expect(chatBody("  a dosa \n", null, false)).toEqual({ message: "a dosa", chat_id: null });
   });
 });
 
@@ -75,31 +78,5 @@ describe("previewStatuses", () => {
     const status = previewStatuses([turn("a", old, again)]);
     expect(status.get(old)).toBe("earlier");
     expect(status.get(again)).toBe("active");
-  });
-});
-
-describe("resetConversation", () => {
-  it("clears, then runs what follows the clear, and reports no error", async () => {
-    const order: string[] = [];
-    const error = await resetConversation(
-      async () => void order.push("reset"),
-      () => void order.push("cleared"),
-    );
-    expect(error).toBeNull();
-    expect(order).toEqual(["reset", "cleared"]);
-  });
-
-  it("returns the server's message, or a plain one, and skips what follows", async () => {
-    const after = vi.fn();
-    const refused = async () => {
-      throw new ApiError(429, "rate_limited", "Too many attempts.");
-    };
-    expect(await resetConversation(refused, after)).toBe("Too many attempts.");
-    expect(
-      await resetConversation(async () => {
-        throw new Error("offline");
-      }, after),
-    ).toBe("Couldn't clear the chat.");
-    expect(after).not.toHaveBeenCalled();
   });
 });
