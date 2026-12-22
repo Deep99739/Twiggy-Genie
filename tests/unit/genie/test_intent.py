@@ -1,6 +1,7 @@
 """parse_intent: one structured-output call, a safe fallback on junk, provider errors raised."""
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterator
 from typing import Any
@@ -11,7 +12,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    ToolCallPart,
+    TextPart,
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -20,7 +21,7 @@ from pydantic_ai.usage import RunUsage
 from twiggy.config import get_settings
 from twiggy.genie import intent as intent_module
 from twiggy.genie.intent import FALLBACK_INTENT, INTENT_INSTRUCTIONS, Intent, parse_intent
-from twiggy.genie.models import MockStep, MockToolCall, mock_model, with_fallback
+from twiggy.genie.models import MockStep, mock_model, with_fallback
 
 FALLBACK = Intent(kind="question", has_target=True, has_constraints=False, refers_to_previous=False)
 
@@ -38,9 +39,7 @@ async def _parse(model: Any, text: str = "something nice") -> Intent:
 
 
 async def test_parse_intent_falls_back_on_bad_output(allow_mocks: None):
-    junk = mock_model(
-        [MockStep(tool_calls=[MockToolCall(name="final_result", args={"kind": "pizza"})])]
-    )
+    junk = mock_model([MockStep(text=json.dumps({"kind": "pizza"}))])
     assert await _parse(junk) == FALLBACK
 
 
@@ -54,9 +53,7 @@ async def test_plain_text_instead_of_structured_output_falls_back(allow_mocks: N
 
 
 async def test_missing_required_fields_fall_back(allow_mocks: None):
-    model = mock_model(
-        [MockStep(tool_calls=[MockToolCall(name="final_result", args={"kind": "order"})])]
-    )
+    model = mock_model([MockStep(text=json.dumps({"kind": "order"}))])
     assert await _parse(model) == FALLBACK
 
 
@@ -78,7 +75,7 @@ async def test_parse_intent_happy_path(allow_mocks: None):
         "max_eta_minutes": 30,
         "declared_allergens": ["peanut"],
     }
-    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    model = mock_model([MockStep(text=json.dumps(args))])
     got = await parse_intent(
         model,
         "two biryanis under 400 in 30 min, I'm allergic to peanuts",
@@ -98,7 +95,7 @@ async def test_a_stuck_model_hands_over_in_seconds(monkeypatch: pytest.MonkeyPat
         raise AssertionError("not cut off")  # pragma: no cover
 
     async def answers(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        return ModelResponse(parts=[ToolCallPart("final_result", args)])
+        return ModelResponse(parts=[TextPart(json.dumps(args))])
 
     chain = with_fallback(
         FunctionModel(stuck, model_name="stuck"), FunctionModel(answers, model_name="next")
@@ -116,15 +113,16 @@ async def test_the_model_sees_the_message_and_its_context():
         instructions.append(info.instructions)
         return ModelResponse(
             parts=[
-                ToolCallPart(
-                    info.output_tools[0].name,
-                    {
-                        "kind": "edit_cart",
-                        "has_target": False,
-                        "has_constraints": False,
-                        "refers_to_previous": True,
-                        "quantity": 2,
-                    },
+                TextPart(
+                    json.dumps(
+                        {
+                            "kind": "edit_cart",
+                            "has_target": False,
+                            "has_constraints": False,
+                            "refers_to_previous": True,
+                            "quantity": 2,
+                        }
+                    )
                 )
             ]
         )
@@ -177,7 +175,7 @@ async def test_a_good_parse_logs_nothing(allow_mocks: None, caplog: pytest.LogCa
     caplog.set_level(logging.INFO, logger="twiggy.genie.intent")
     args = {"kind": "order", "has_target": True, "has_constraints": False}
     args["refers_to_previous"] = False
-    await _parse(mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])]))
+    await _parse(mock_model([MockStep(text=json.dumps(args))]))
     assert [r for r in caplog.records if r.name == "twiggy.genie.intent"] == []
 
 
@@ -185,7 +183,7 @@ async def test_usage_is_added_to_the_callers_counter(allow_mocks: None):
     args = {"kind": "order", "has_target": True, "has_constraints": False}
     args["refers_to_previous"] = False
     usage = RunUsage(requests=2)
-    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    model = mock_model([MockStep(text=json.dumps(args))])
     await parse_intent(model, "dosa", cart_item_count=0, last_assistant_text="", usage=usage)
     assert usage.requests == 3
 
@@ -214,9 +212,7 @@ async def test_a_vague_request_is_an_order_with_no_target():
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         instructions.append(" ".join((info.instructions or "").split()))
         args = {"kind": "order", "has_target": False, "has_constraints": False}
-        return ModelResponse(
-            parts=[ToolCallPart(info.output_tools[0].name, {**args, "refers_to_previous": False})]
-        )
+        return ModelResponse(parts=[TextPart(json.dumps({**args, "refers_to_previous": False}))])
 
     got = await _parse(FunctionModel(respond), "something nice")
     assert (got.kind, got.has_target, got.has_constraints) == ("order", False, False)
@@ -268,6 +264,6 @@ async def test_a_good_parse_is_not_second_guessed_by_the_backstop(allow_mocks: N
         "refers_to_previous": False,
         "declared_allergens": ["sesame"],
     }
-    model = mock_model([MockStep(tool_calls=[MockToolCall(name="final_result", args=args)])])
+    model = mock_model([MockStep(text=json.dumps(args))])
     intent = await _parse(model, "I'm allergic to sesame, a dosa please")
     assert intent.declared_allergens == ["sesame"]

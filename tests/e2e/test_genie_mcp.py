@@ -203,9 +203,7 @@ async def _usual_in_prompt(user_id: str, sessionmaker: Any) -> Any:
         seen.append(info.instructions)
         return ModelResponse(parts=[TextPart("ok")])
 
-    intent = mock_model(
-        [MockStep(tool_calls=[MockToolCall(name="final_result", args=REORDER_INTENT)])]
-    )
+    intent = mock_model([MockStep(text=json.dumps(REORDER_INTENT))])
     events = [
         event
         async for event in run_turn(
@@ -261,9 +259,7 @@ async def test_a_stalled_model_ends_at_the_deadline_with_a_generic_error_and_is_
     def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         raise AssertionError("streamed only")  # pragma: no cover
 
-    intent = mock_model(
-        [MockStep(tool_calls=[MockToolCall(name="final_result", args=ORDER_INTENT)])]
-    )
+    intent = mock_model([MockStep(text=json.dumps(ORDER_INTENT))])
     started = time.monotonic()
     events = [
         event

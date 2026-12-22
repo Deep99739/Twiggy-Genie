@@ -16,7 +16,7 @@ import logging
 from typing import Literal
 
 from pydantic import BaseModel
-from pydantic_ai import Agent
+from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
@@ -87,8 +87,12 @@ words like "it" or "two"; label the user's message, not the context.\
 # and nothing shows on screen until it is done, so a stuck model must hand over soon.
 INTENT_SECONDS = 8.0
 
-# One call per turn: an output that does not validate goes straight to the fallback.
-_agent = Agent(output_type=Intent, instructions=INTENT_INSTRUCTIONS, retries={"output": 0})
+# One call per turn: an output that does not validate goes straight to the fallback. The
+# provider holds the model to the schema (native output); asked for a tool call instead, the
+# small Groq model called tools that do not exist about once in ten.
+_agent = Agent(
+    output_type=NativeOutput(Intent), instructions=INTENT_INSTRUCTIONS, retries={"output": 0}
+)
 
 
 def stated_allergens(text: str) -> list[str]:

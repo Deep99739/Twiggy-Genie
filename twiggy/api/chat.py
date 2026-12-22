@@ -53,7 +53,7 @@ from twiggy.core.tokens import new_id
 from twiggy.db.models import ChatTurn
 from twiggy.genie.agent import run_turn
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
-from twiggy.genie.models import MockStep, MockToolCall, mock_model
+from twiggy.genie.models import MockStep, mock_model
 from twiggy.genie.stream import order as order_part
 from twiggy.genie.stream import sse
 from twiggy.mcp.tools import run_tool
@@ -113,7 +113,7 @@ def read_mock_header(headers: Mapping[str, str]) -> GenieMocks | None:
             f"{MOCK_HEADER} must be base64 JSON: {{intent, steps}}.",
         ) from None
     intent = script.intent if script.intent is not None else FALLBACK_INTENT
-    intent_step = MockStep(tool_calls=[MockToolCall(name="final_result", args=intent.model_dump())])
+    intent_step = MockStep(text=intent.model_dump_json())
     return GenieMocks(model=mock_model(script.steps), intent_model=mock_model([intent_step]))
 
 
