@@ -1,16 +1,16 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { MemorySettings } from "../components/memory-settings";
 import { ProfileForm } from "../components/profile-form";
 import { SpendLimitSettings } from "../components/spend-limit-settings";
 import { Button, ButtonLink } from "../components/ui/button";
-import { LoadError } from "../components/ui/notice";
+import { FormError, LoadError } from "../components/ui/notice";
+import { errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useProfile } from "../lib/use-profile";
 
 export function SettingsPage() {
-  const { logout } = useAuth();
   const { profile, setProfile, error, reload } = useProfile();
 
   return (
@@ -33,7 +33,7 @@ export function SettingsPage() {
           <Section
             id="memory"
             title="What Genie remembers"
-            about="Genie learns your usual from orders you repeat, and offers it when you start a chat. Only you see it."
+            about="Genie learns your usual from orders you repeat, and offers it when you start a chat. You and the assistants you connect can see it."
           >
             <MemorySettings profile={profile} onSaved={setProfile} />
           </Section>
@@ -54,10 +54,34 @@ export function SettingsPage() {
         </Link>
       </Section>
       <Section id="log-out" title="Log out" about="Connected assistants stay connected.">
-        <Button variant="secondary" onClick={() => void logout()}>
-          Log out
-        </Button>
+        <LogOut />
       </Section>
+    </div>
+  );
+}
+
+function LogOut() {
+  const { logout } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onLogOut() {
+    setBusy(true);
+    setError(null);
+    try {
+      await logout(); // the page's guard then shows the login page
+    } catch (e) {
+      setError(errorMessage(e, "Couldn't log you out. Try again."));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-4">
+      <Button variant="secondary" busy={busy} onClick={() => void onLogOut()}>
+        Log out
+      </Button>
+      <FormError>{error}</FormError>
     </div>
   );
 }

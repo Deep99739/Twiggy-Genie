@@ -7,9 +7,14 @@ import type { Me } from "./types";
 export interface Auth {
   user: Me | null;
   loading: boolean;
+  /** They chose to log out, so whoever logs in next does not go back to this page. */
+  loggedOut: boolean;
+  /** The login page has been reached: pages asked for from now on are remembered again. */
+  settleLogout(): void;
   /** Re-read the signed-in account from /api/auth/me. */
   refresh(): Promise<void>;
-  /** End the session server-side and forget the account here. */
+  /** End the session server-side and forget the account here. Throws, still signed in,
+   * when the server could not be told. */
   logout(): Promise<void>;
 }
 
@@ -18,6 +23,7 @@ const AuthContext = createContext<Auth | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loggedOut, setLoggedOut] = useState(false);
   const userId = useRef<string | null>(null);
   userId.current = user?.user_id ?? null;
 
@@ -41,11 +47,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await api("/api/auth/logout", { method: "POST", body: {} });
-    } finally {
-      signedOut();
-    }
+    await api("/api/auth/logout", { method: "POST", body: {} });
+    setLoggedOut(true);
+    signedOut();
   }, [signedOut]);
 
   useEffect(() => {
@@ -54,7 +58,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [refresh, signedOut]);
 
-  const value = useMemo(() => ({ user, loading, refresh, logout }), [user, loading, refresh, logout]);
+  const settleLogout = useCallback(() => setLoggedOut(false), []);
+
+  const value = useMemo(() => ({ user, loading, loggedOut, settleLogout, refresh, logout }), [user, loading, loggedOut, settleLogout, refresh, logout]);
   return <AuthContext value={value}>{children}</AuthContext>;
 }
 

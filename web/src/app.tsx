@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import { AppLayout } from "./components/app-layout";
 import { BareLayout, PlateLayout } from "./components/bare-layout";
@@ -25,10 +25,14 @@ import { SignupPage } from "./pages/signup";
 function Guard({ area, children }: { area: Area; children: ReactNode }) {
   const auth = useAuth();
   const location = useLocation();
+  const { loggedOut, settleLogout } = auth;
+  useEffect(() => {
+    if (area === "public" && loggedOut) settleLogout();
+  }, [area, loggedOut, settleLogout]);
   if (auth.loading) return <LoadingScreen />;
   const to = redirectFor(area, auth, (location.state as { from?: unknown } | null)?.from);
   if (to) {
-    const from = returnPath(area, to, location.pathname, location.search);
+    const from = auth.loggedOut ? undefined : returnPath(area, to, location.pathname, location.search);
     return <Navigate to={to} replace state={from ? { from } : undefined} />;
   }
   return children;

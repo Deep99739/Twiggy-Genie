@@ -120,12 +120,24 @@ test("wrong password shows 'Invalid email or password' and stays on /login", asy
   await expect(page).toHaveURL(/\/onboarding$/); // never onboarded
 });
 
-test("log out ends the session", async ({ page }) => {
+test("log out ends the session, and says so when it could not", async ({ page }) => {
   await signedInUser(page, "logout");
   await page.goto("/settings");
+  await page.route("**/api/auth/logout", (route) => route.abort());
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.unroute("**/api/auth/logout");
   await page.getByRole("button", { name: "Log out" }).click();
   await expect(page).toHaveURL(/\/login$/);
   expect((await page.request.get("/api/auth/me")).status()).toBe(401);
+  // The next person to log in here starts at the front, not in the last one's settings.
+  expect(await page.evaluate(() => (history.state as { usr?: { from?: string } | null } | null)?.usr?.from)).toBeUndefined();
+  // A page asked for after that is still remembered.
+  await page.getByRole("link", { name: "Twiggy", exact: true }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Connect Claude" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await page.evaluate(() => (history.state as { usr?: { from?: string } | null } | null)?.usr?.from)).toBe("/connect");
   await page.goto("/settings");
   await expect(page).toHaveURL(/\/login$/);
 });
