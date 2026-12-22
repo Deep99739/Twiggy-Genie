@@ -99,13 +99,13 @@ class Settings(BaseSettings):
     # timeouts, connection errors). Blank: no fallback.
     # Groq's free tier allows 8,000 tokens per minute per model, under one Genie request
     # (about 9.3k), so Genie falls back to another Gemini model first and keeps Groq last.
-    GENIE_MODEL: str = "google:gemini-3-flash-preview"
+    GENIE_MODEL: str = "google:gemini-3.5-flash-lite"
     GENIE_FALLBACK_MODEL: str | None = "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
-    GENIE_INTENT_MODEL: str = "google:gemini-3.1-flash-lite"
+    GENIE_INTENT_MODEL: str = "google:gemini-3.5-flash-lite"
     GENIE_INTENT_FALLBACK_MODEL: str | None = "groq:openai/gpt-oss-20b"
     ALLOW_MOCK_MODELS: bool = False
     # Gemini, not Groq: a judge prompt carries a whole transcript, above Groq's 8,000 TPM.
-    EVAL_JUDGE_MODEL: str = "google:gemini-3-flash-preview"
+    EVAL_JUDGE_MODEL: str = "google:gemini-3.5-flash-lite"
     # Comma-separated key pools, one key per request in turn. SecretStr keeps them out of
     # reprs, logs and validation errors.
     GROQ_API_KEYS: SecretStr | None = None

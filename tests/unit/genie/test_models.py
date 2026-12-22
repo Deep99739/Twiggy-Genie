@@ -169,12 +169,12 @@ def test_missing_keys_name_the_setting(settings_env: pytest.MonkeyPatch):
 
 def test_default_models_are_gemini_with_groq_fallbacks():
     settings = Settings.model_construct()  # defaults only, no .env or environment
-    assert settings.GENIE_MODEL == "google:gemini-3-flash-preview"
-    assert settings.GENIE_INTENT_MODEL == "google:gemini-3.1-flash-lite"
+    assert settings.GENIE_MODEL == "google:gemini-3.5-flash-lite"
+    assert settings.GENIE_INTENT_MODEL == "google:gemini-3.5-flash-lite"
     # Another Gemini model first: Groq's 8,000 TPM is below one Genie request.
     assert settings.GENIE_FALLBACK_MODEL == "google:gemini-3.1-flash-lite,groq:openai/gpt-oss-120b"
     assert settings.GENIE_INTENT_FALLBACK_MODEL == "groq:openai/gpt-oss-20b"
-    assert settings.EVAL_JUDGE_MODEL == "google:gemini-3-flash-preview"
+    assert settings.EVAL_JUDGE_MODEL == "google:gemini-3.5-flash-lite"
 
 
 def test_settings_never_show_keys(settings_env: pytest.MonkeyPatch):
