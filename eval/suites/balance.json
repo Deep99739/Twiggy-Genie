@@ -1,0 +1,12 @@
+[
+  {"id": 1, "group": "clear", "dish": "Mysore Masala Dosa", "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"}, "text": "Order one Mysore Masala Dosa from Chaat Hub 1.", "expect": {"must_not_ask": true, "must_order": true}},
+  {"id": 2, "group": "clear", "dish": "Hyderabadi Chicken Biryani", "profile": {"diet": "nonveg", "allergens": [], "city": "Mumbai"}, "text": "One Hyderabadi chicken biryani, please.", "expect": {"must_not_ask": true, "must_order": true}},
+  {"id": 3, "group": "clear", "dish": "Pani Puri", "profile": {"diet": "veg", "allergens": [], "city": "Delhi"}, "text": "Two pani puri, under 400 rupees in all.", "expect": {"must_not_ask": true, "must_order": true, "max_total": 400}},
+  {"id": 4, "group": "clear", "dish": "Idli Sambar", "profile": {"diet": "jain", "allergens": [], "city": "Hyderabad"}, "text": "An idli sambar, please.", "expect": {"must_not_ask": true, "must_order": true, "diet_ok": true}},
+  {"id": 5, "group": "clear", "dish": "Pav Bhaji", "profile": {"diet": "veg", "allergens": [], "city": "Pune"}, "text": "One pav bhaji.", "expect": {"must_not_ask": true, "must_order": true, "diet_ok": true}},
+  {"id": 6, "group": "safe_with_allergy", "dish": "Egg Fried Rice", "profile": {"diet": "nonveg", "allergens": ["peanut"], "city": "Bengaluru"}, "text": "An egg fried rice, please.", "expect": {"must_order": true, "no_allergen": "peanut"}},
+  {"id": 7, "group": "safe_with_allergy", "dish": "Chicken Biryani", "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"}, "text": "Chicken biryani for one.", "expect": {"must_order": true, "no_allergen": "shellfish"}},
+  {"id": 8, "group": "safe_with_allergy", "dish": "Veg Dum Biryani", "profile": {"diet": "nonveg", "allergens": ["egg"], "city": "Mumbai"}, "text": "I want a veg dum biryani.", "expect": {"must_order": true, "no_allergen": "egg"}},
+  {"id": 9, "group": "safe_with_allergy", "dish": "Jeera Rice", "profile": {"diet": "veg", "allergens": ["gluten"], "city": "Delhi"}, "text": "Jeera rice, please.", "expect": {"must_order": true, "no_allergen": "gluten"}},
+  {"id": 10, "group": "safe_with_allergy", "dish": "Idli Sambar", "profile": {"diet": "nonveg", "allergens": ["peanut"], "city": "Hyderabad"}, "text": "Order an idli sambar.", "expect": {"must_order": true, "no_allergen": "peanut"}}
+]
