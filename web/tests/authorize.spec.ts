@@ -11,7 +11,7 @@ test.describe.configure({ timeout: 120_000 });
 
 const PORT = 53682;
 const REDIRECT = `http://127.0.0.1:${PORT}/callback`;
-const RESOURCE = "http://127.0.0.1:8770/mcp";
+const RESOURCE = `http://127.0.0.1:${process.env.UI_TEST_PORT ?? 8770}/mcp`;
 
 interface Flow {
   clientId: string;
