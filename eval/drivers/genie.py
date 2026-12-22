@@ -16,11 +16,25 @@ import httpx
 from eval.drivers.base import TurnResult, mint_token
 from eval.net import HttpFailure, send_patiently
 from eval.user import TurnKind
-from twiggy.genie.stream import fold_parts
 
 # The server sends a comment every 15 s while a turn is quiet, so a minute of silence
 # means the connection is dead, not that the model is slow.
 TIMEOUT = httpx.Timeout(30, read=60)
+
+
+def reply_text(events: Sequence[dict[str, Any]]) -> str:
+    """The reply as the user is left with it: a `retract` takes back the text since the last
+    other event (the model broke off, and answered again)."""
+    kept: list[str] = []
+    since = 0  # where the text after the last other event starts
+    for event in events:
+        if event["type"] == "text":
+            kept.append(event["delta"])
+        elif event["type"] == "retract":
+            del kept[since:]
+        else:
+            since = len(kept)
+    return "".join(kept)
 
 
 class GenieDriver:
@@ -103,7 +117,7 @@ def turn_from_events(
     return TurnResult(
         kind=kind,
         user_text=user_text,
-        text="".join(p["text"] for p in fold_parts(events) if p["type"] == "text"),
+        text=reply_text(events),
         card=preview_card(preview["preview"]) if preview else None,
         tool_calls=sum(e["type"] == "tool_start" for e in events),
         ms=ms,
