@@ -41,6 +41,11 @@ export function reportUnauthorized(): void {
   onUnauthorized?.();
 }
 
+/** What to show for a failed call: the server's own message, else `fallback`. */
+export function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
+}
+
 /** The user-facing message for a failed response (what `api` throws with). */
 export function failureMessage(status: number, body: unknown, retryAfter: string | null): string {
   return messageFor(status, errorFields(body).message, retryAfter);

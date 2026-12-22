@@ -1,34 +1,13 @@
-import { useState } from "react";
-import { ApiError, api } from "../lib/api";
-import { timesOrdered, usualBasket } from "../lib/memory";
+import { timesOrdered, useMemorySetting, usualBasket } from "../lib/memory";
 import { formatRupees } from "../lib/profile";
-import type { Profile, ProfileEnvelope } from "../lib/types";
+import type { Profile } from "../lib/types";
 import { useUsual } from "../lib/use-usual";
 import { FormError } from "./ui/notice";
 
 /** Settings → What Genie remembers: the usual order, and the switch that turns memory off. */
 export function MemorySettings({ profile, onSaved }: { profile: Profile; onSaved: (profile: Profile) => void }) {
   const { usual, loaded, reload } = useUsual();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const enabled = profile.memory_enabled;
-
-  async function toggle() {
-    setSaving(true);
-    setError(null);
-    try {
-      const saved = await api<ProfileEnvelope>("/api/v1/profile", {
-        method: "PATCH",
-        body: { memory_enabled: !enabled },
-      });
-      onSaved(saved.profile);
-      await reload();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't save that.");
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { enabled, saving, error, toggle } = useMemorySetting(profile, onSaved, reload);
 
   return (
     <div className="flex flex-col gap-4">

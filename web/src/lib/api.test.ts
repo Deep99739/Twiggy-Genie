@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, setUnauthorizedHandler } from "./api";
+import { ApiError, api, errorMessage, setUnauthorizedHandler } from "./api";
 
 function reply(status: number, body: unknown, headers: Record<string, string> = {}) {
   const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -131,5 +131,13 @@ describe("api", () => {
     expect(error.status).toBe(401);
     expect(error.message).toBe("Join first.");
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe("errorMessage", () => {
+  it("shows the server's message for an ApiError, the fallback for anything else", () => {
+    expect(errorMessage(new ApiError(409, "quote_stale", "The cart changed."), "Try again.")).toBe("The cart changed.");
+    expect(errorMessage(new Error("boom"), "Try again.")).toBe("Try again.");
+    expect(errorMessage("nope", "Try again.")).toBe("Try again.");
   });
 });

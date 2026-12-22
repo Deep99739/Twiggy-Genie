@@ -1,8 +1,8 @@
 // The safety page's data (GET /api/v1/safety) and the agent spend limit (Settings).
 
-import { useCallback, useEffect, useState } from "react";
-import { ApiError, api } from "./api";
-import type { SafetyEnvelope, SafetyTotals } from "./types";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { api, errorMessage } from "./api";
+import type { Profile, ProfileEnvelope, SafetyEnvelope, SafetyTotals } from "./types";
 
 // What each of the sanitiser's reasons (twiggy/core/sanitize.py) means, in plain words.
 const REASONS = new Map<string, string>([
@@ -41,6 +41,52 @@ export function parseSpendLimit(raw: string): { limit: number | null } | { error
   return limit >= 1 && limit <= MAX_SPEND_LIMIT ? { limit } : { error: LIMIT_HELP };
 }
 
+/** Save the agent spend limit (null removes it); the saved profile. */
+export async function saveSpendLimit(limit: number | null): Promise<Profile> {
+  return (await api<ProfileEnvelope>("/api/v1/profile", { method: "PATCH", body: { agent_spend_limit: limit } }))
+    .profile;
+}
+
+export function spendLimitSaved(limit: number | null): string {
+  return limit === null ? "Limit removed." : "Limit saved.";
+}
+
+const limitText = (limit: number | null) => (limit === null ? "" : String(limit));
+
+/** Settings → Agent spend limit: the field, its check and its save. */
+export function useSpendLimit(profile: Profile, onSaved: (profile: Profile) => void) {
+  const [value, setValue] = useState(limitText(profile.agent_spend_limit));
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setSaved(null);
+    setError(null);
+    const parsed = parseSpendLimit(value);
+    if ("error" in parsed) {
+      setFieldError(parsed.error);
+      return;
+    }
+    setFieldError(null);
+    setSaving(true);
+    try {
+      const profile = await saveSpendLimit(parsed.limit);
+      onSaved(profile);
+      setValue(limitText(profile.agent_spend_limit));
+      setSaved(spendLimitSaved(profile.agent_spend_limit));
+    } catch (e) {
+      setError(errorMessage(e, "Couldn't save the limit."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return { value, setValue, fieldError, error, saved, saving, submit };
+}
+
 export function useSafety() {
   const [report, setReport] = useState<SafetyEnvelope | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +96,7 @@ export function useSafety() {
     try {
       setReport(await api<SafetyEnvelope>("/api/v1/safety"));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't load this page.");
+      setError(errorMessage(e, "Couldn't load this page."));
     }
   }, []);
 

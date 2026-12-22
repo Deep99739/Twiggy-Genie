@@ -1,94 +1,19 @@
 import { Check, Copy, KeyRound } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api } from "../lib/api";
+import { claudeDesktopConfig, createdOn, cursorConfig, lastUsed, mcpUrl, useTokens } from "../lib/tokens";
 import type { MintedToken, TokenInfo } from "../lib/types";
 import { Button } from "./ui/button";
 import { TextField } from "./ui/field";
 import { FormError } from "./ui/notice";
 
-/** The MCP endpoint of the server this page came from. */
-export function mcpUrl(): string {
-  return `${window.location.origin}/mcp`;
-}
-
-/** Claude Desktop runs remote servers through mcp-remote. JSON.stringify escapes every
- * value, so whatever the token or URL holds, the snippet stays valid JSON. */
-export function claudeDesktopConfig(url: string, token: string): string {
-  const server = { command: "npx", args: ["mcp-remote", url, "--header", `Authorization: Bearer ${token}`] };
-  return JSON.stringify({ mcpServers: { twiggy: server } }, null, 2);
-}
-
-export function cursorConfig(url: string, token: string): string {
-  const server = { url, headers: { Authorization: `Bearer ${token}` } };
-  return JSON.stringify({ mcpServers: { twiggy: server } }, null, 2);
-}
-
-const DATE = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" });
-const RELATIVE = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-
-function lastUsed(at: string | null): string {
-  if (!at) return "Never used";
-  const minutes = Math.round((Date.parse(at) - Date.now()) / 60_000);
-  if (minutes > -1) return "Used just now";
-  if (minutes > -60) return `Used ${RELATIVE.format(minutes, "minute")}`;
-  if (minutes > -60 * 24) return `Used ${RELATIVE.format(Math.round(minutes / 60), "hour")}`;
-  return `Used ${DATE.format(new Date(at))}`;
-}
-
 /** Settings → Connect an AI assistant: create, list and revoke personal tokens. */
 export function TokenManager() {
-  const [tokens, setTokens] = useState<TokenInfo[] | null>(null);
+  const { tokens, creating, minted, error, announcement, create, revoke, dismissMinted } = useTokens();
   const [label, setLabel] = useState("");
-  const [creating, setCreating] = useState(false);
-  // The new token lives only here, in memory, until "Done" or leaving the page.
-  const [minted, setMinted] = useState<MintedToken | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState("");
-
-  const load = useCallback(async () => {
-    try {
-      const body = await api<{ tokens: TokenInfo[] }>("/api/v1/tokens");
-      setTokens(body.tokens);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't load your tokens.");
-      setTokens([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
-    setError(null);
-    setCreating(true);
-    try {
-      const created = await api<MintedToken>("/api/v1/tokens", {
-        method: "POST",
-        body: { label: label.trim() || null },
-      });
-      setMinted(created);
-      setLabel("");
-      setAnnouncement(`Token ${created.label} created. Copy it now; it is shown only once.`);
-      await load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't create a token. Try again.");
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function onRevoke(token: TokenInfo) {
-    setError(null);
-    try {
-      await api(`/api/v1/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" });
-      if (minted?.id === token.id) setMinted(null);
-      setAnnouncement(`Token ${token.label} revoked. Assistants using it are disconnected.`);
-      await load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't revoke that token. Try again.");
-    }
+    if (await create(label)) setLabel("");
   }
 
   return (
@@ -110,7 +35,7 @@ export function TokenManager() {
         </Button>
       </form>
 
-      {minted && <NewToken minted={minted} onDone={() => setMinted(null)} />}
+      {minted && <NewToken minted={minted} onDone={dismissMinted} />}
 
       <FormError>{error}</FormError>
       <p aria-live="polite" className="sr-only">
@@ -128,7 +53,7 @@ export function TokenManager() {
         ) : (
           <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
             {tokens.map((t) => (
-              <TokenRow key={t.id} token={t} onRevoke={() => onRevoke(t)} />
+              <TokenRow key={t.id} token={t} onRevoke={() => revoke(t)} />
             ))}
           </ul>
         )}
@@ -151,7 +76,7 @@ function TokenRow({ token, onRevoke }: { token: TokenInfo; onRevoke(): Promise<v
       <div className="min-w-0">
         <p className="truncate text-sm font-semibold">{token.label}</p>
         <p className="text-xs text-muted">
-          Created {DATE.format(new Date(token.created_at))}. {lastUsed(token.last_used_at)}.
+          Created {createdOn(token.created_at)}. {lastUsed(token.last_used_at)}.
         </p>
       </div>
       {confirming ? (

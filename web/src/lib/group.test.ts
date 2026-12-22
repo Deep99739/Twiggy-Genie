@@ -1,16 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  LOCK_AND_REVIEW,
-  capRemaining,
-  groupFromResult,
-  lineFor,
-  outsideProfileWarnings,
-  quantityOf,
-  splitByPerson,
-  timeLeft,
-  you,
-  type GroupView,
-} from "./group";
+import { LOCK_AND_REVIEW, allergenText, capRemaining, groupFromResult, lineFor, outsideProfileWarnings, quantityOf, splitByPerson, timeLeft, type GroupView, you } from "./group";
 import type { CartLine } from "./types";
 
 function line(over: Partial<CartLine>): CartLine {
@@ -166,5 +155,12 @@ describe("outsideProfileWarnings", () => {
 describe("LOCK_AND_REVIEW", () => {
   it("is the message the Lock and review button sends", () => {
     expect(LOCK_AND_REVIEW).toBe("lock the group order and show me the total");
+  });
+});
+
+describe("allergenText", () => {
+  it("names a dish's allergens in words, or nothing", () => {
+    expect(allergenText([])).toBe("");
+    expect(allergenText(["tree_nut", "dairy"])).toBe(" · contains tree nut, dairy");
   });
 });

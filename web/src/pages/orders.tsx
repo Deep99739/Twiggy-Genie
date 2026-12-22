@@ -1,14 +1,11 @@
 import { ReceiptText } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
-import { ApiError, api } from "../lib/api";
+import { useOrders } from "../lib/orders";
 import { formatRupees } from "../lib/profile";
-import type { OrderStatus, OrderSummary, OrdersEnvelope } from "../lib/types";
-
-const ORDERS_SHOWN = 20; // the API's most per request
+import type { OrderStatus, OrderSummary } from "../lib/types";
 
 const STATUS: Record<OrderStatus, { label: string; tone: string }> = {
   PLACED: { label: "Placed", tone: "bg-accent-soft text-ink" },
@@ -27,21 +24,7 @@ const PLACED_AT = new Intl.DateTimeFormat("en-IN", {
 });
 
 export function OrdersPage() {
-  const [orders, setOrders] = useState<OrderSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      setOrders((await api<OrdersEnvelope>(`/api/v1/orders?limit=${ORDERS_SHOWN}`)).orders);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't load your orders.");
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { orders, error, reload: load } = useOrders();
 
   return (
     <div className="max-w-[48rem]">

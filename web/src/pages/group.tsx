@@ -5,7 +5,7 @@ import { Button } from "../components/ui/button";
 import { SelectField, TextField } from "../components/ui/field";
 import { FormError } from "../components/ui/notice";
 import type { Dish } from "../lib/genie-types";
-import { type GroupView, capRemaining, quantityOf, timeLeft, you } from "../lib/group";
+import { type GroupView, allergenText, capRemaining, quantityOf, timeLeft, you } from "../lib/group";
 import { ALLERGENS, DIETS, formatRupees } from "../lib/profile";
 import type { Diet } from "../lib/types";
 import { type GuestGroup, useGuestGroup } from "../lib/use-group";
@@ -205,7 +205,7 @@ function MenuRow({ dish, quantity, canAdd, busy, onAdd }: MenuRowProps) {
         <span className="font-semibold">{dish.name}</span>
         <span className="text-xs text-muted">
           {formatRupees(dish.price)}
-          {dish.allergens.length > 0 && ` · contains ${dish.allergens.join(", ").replaceAll("_", " ")}`}
+          {allergenText(dish.allergens)}
         </span>
         {!dish.compatible && (
           <span className="text-xs text-danger">

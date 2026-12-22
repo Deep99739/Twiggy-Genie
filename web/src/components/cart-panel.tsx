@@ -1,13 +1,10 @@
-import { useState } from "react";
-import { ApiError, api } from "../lib/api";
+import { MAX_QTY_PER_LINE, useCartEdits } from "../lib/cart-edit";
 import { lineFor } from "../lib/group";
 import type { Order } from "../lib/genie-types";
 import { formatRupees } from "../lib/profile";
-import type { CartLine } from "../lib/types";
 import type { CartView } from "../lib/use-live";
 import { Button } from "./ui/button";
 
-const MAX_QTY_PER_LINE = 20;
 const STATUS_TEXT: Record<Order["status"], string> = {
   PLACED: "Placed",
   ACCEPTED: "Accepted",
@@ -28,28 +25,7 @@ interface CartPanelProps {
 /** The live cart: only what the server last said, with buttons that ask it to change. */
 export function CartPanel({ cart, orders, connected, onCart }: CartPanelProps) {
   // Lines with a change in flight; each stays disabled until its own answer arrives.
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const [error, setError] = useState<string | null>(null);
-
-  async function setQuantity(line: CartLine, quantity: number) {
-    setPending((all) => new Set(all).add(line.line_id));
-    setError(null);
-    try {
-      const r = await api<{ cart: CartView }>(`/api/v1/cart/items/${encodeURIComponent(line.line_id)}`, {
-        method: "PATCH",
-        body: { quantity },
-      });
-      onCart(r.cart);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Couldn't change the cart. Try again.");
-    } finally {
-      setPending((all) => {
-        const rest = new Set(all);
-        rest.delete(line.line_id);
-        return rest;
-      });
-    }
-  }
+  const { pending, error, setQuantity } = useCartEdits(onCart);
 
   return (
     <aside aria-label="Your cart" className="flex flex-col gap-3 rounded-panel border border-line bg-surface p-4 text-sm">
