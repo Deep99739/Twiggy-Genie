@@ -49,6 +49,7 @@ from twiggy.genie.models import (
     DEFAULT_COOLDOWN_SECONDS,
     FIRST_EVENT_TIMEOUT_SECONDS,
     SHORT_WAIT_SECONDS,
+    SHORT_WAITS,
     KeyPool,
     MockStep,
     MockToolCall,
@@ -396,7 +397,32 @@ async def test_short_waits_add_up_to_a_limit(pool: KeyPool, fake_clock: FakeCloc
     r = await post(transport_for(pool, upstream))
     assert r.status_code == 429
     assert fake_clock() - started <= SHORT_WAIT_SECONDS
-    assert len(upstream.keys) <= 3 * len(FAKE_KEYS)
+    assert len(upstream.keys) <= (1 + SHORT_WAITS) * len(FAKE_KEYS)
+
+
+@pytest.mark.parametrize("retry_after", ["0", "0.01", "-5"])
+async def test_a_provider_asking_for_no_wait_is_not_hammered(
+    pool: KeyPool, fake_clock: FakeClock, retry_after: str
+):
+    upstream = Upstream(lambda key, n: limited(retry_after))
+    started = fake_clock()
+    r = await post(transport_for(pool, upstream))
+    assert r.status_code == 429
+    assert len(upstream.keys) <= (1 + SHORT_WAITS) * len(FAKE_KEYS)
+    assert fake_clock() - started <= SHORT_WAIT_SECONDS
+
+
+async def test_a_slow_provider_uses_up_the_short_wait(pool: KeyPool, fake_clock: FakeClock):
+    """The limit is on the time that passes, not only on the time spent asleep."""
+
+    def slow(key: str, n: int) -> httpx.Response:
+        fake_clock.advance(2)
+        return limited("1")
+
+    upstream = Upstream(slow)
+    r = await post(transport_for(pool, upstream))
+    assert r.status_code == 429
+    assert len(upstream.keys) <= len(FAKE_KEYS)
 
 
 async def test_other_errors_do_not_cool_keys(pool: KeyPool):

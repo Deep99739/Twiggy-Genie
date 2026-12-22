@@ -94,8 +94,11 @@ KEY_SETTINGS: dict[Provider, str] = {"groq": "GROQ_API_KEYS", "google": "GEMINI_
 DEFAULT_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 3600.0  # a bogus Retry-After must not retire a key for good
 AUTH_COOLDOWN_SECONDS = 3600.0  # a key the provider rejected (expired, revoked) sits out
-# With every key cooling, a request waits for one that is back within this long, in all.
+# With every key cooling, a request waits for one that is back within this long of its start,
+# this many times at most, and never for less than the minimum: a provider may ask for 0 s.
 SHORT_WAIT_SECONDS = 4.0
+SHORT_WAITS = 2
+MIN_SHORT_WAIT_SECONDS = 1.0
 PLACEHOLDER_KEY = "pooled"  # what the SDKs hold; the transport swaps in the real key
 GROQ_BASE_URL = "https://api.groq.com"
 HTTP_TIMEOUT_SECONDS = 600
@@ -183,6 +186,9 @@ class KeyPool:
     def retire(self, slot: int, seconds: float) -> None:
         """Rest `slot` for every model: the provider rejected the key itself."""
         self._retired[slot] = max(self._retired[slot], self._clock() + seconds)
+
+    def now(self) -> float:
+        return self._clock()
 
     def seconds_until_free(self, slot: int | None = None, scope: str | None = None) -> float:
         """How long until `slot` (or, without one, the first key) is free for `scope`; 0 if
@@ -319,15 +325,16 @@ async def _send_pooled(
     """
     await request.aread()
     tried: set[int] = set()
-    patience = SHORT_WAIT_SECONDS
+    deadline = pool.now() + SHORT_WAIT_SECONDS
+    waits = 0
     for_model = f" for {scope}" if scope else ""
     while True:
         slot = pool.next_slot(skip=tried, scope=scope)
         if slot is None:
-            pause = pool.seconds_until_free(scope=scope) + 0.05
-            if pause > patience:
+            pause = max(pool.seconds_until_free(scope=scope) + 0.05, MIN_SHORT_WAIT_SECONDS)
+            if waits == SHORT_WAITS or pool.now() + pause > deadline:
                 break
-            patience -= pause
+            waits += 1
             await pool.sleep(pause)
             tried.clear()
             continue
