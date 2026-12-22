@@ -374,6 +374,8 @@ def test_max_total_is_only_a_budget_the_user_states(fixture: dict[str, Any]):
     and no preview was shown. The server checks the profile budget itself."""
     rule = _rule(_flat(fixture), "- To order:")
     assert "Pass max_total only for a budget the user states in the chat" in rule
+    # "A dessert under 150", none there, "you choose": it ordered noodles for ₹228.
+    assert "It holds in every later search (max_price) and preview" in rule
     assert "never the profile budget" in rule
 
 
