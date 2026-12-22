@@ -35,32 +35,32 @@ test("a visitor can try the rules", async ({ page }) => {
 test("the opening types one request after another until paused, and never with reduced motion", async ({ page }) => {
   await page.clock.install();
   await page.goto("/");
-  const words = page.locator(".home-asking p");
-  // The typing starts once the photo has loaded, which the clock here does not hurry.
-  await expect(words).toContainText("V");
+  const words = page.locator(".home-example");
   await page.clock.runFor(2500);
-  await expect(words).toHaveText("Vada pav under ₹100");
+  await expect(words).toHaveText("Chicken biryani under ₹250");
+  await expect(page.getByRole("img", { name: "Hyderabadi Chicken Biryani" })).toBeVisible();
   // It is only an example: the box people type in stays empty.
   await expect(page.getByRole("textbox", { name: "What do you feel like eating?" })).toHaveValue("");
   await expect(async () => {
     await page.clock.runFor(500); // the next photo loads in its own time
-    await expect(words).toHaveText("Hot medu vada for breakfast", { timeout: 50 });
+    await expect(words).toHaveText("Spicy veg dosa under ₹300", { timeout: 50 });
   }).toPass();
+  await expect(page.getByRole("img", { name: "Mysore Masala Dosa" })).toBeVisible();
   await page.getByRole("button", { name: "Pause motion" }).click();
   await page.clock.runFor(20_000);
-  await expect(words).toHaveText("Hot medu vada for breakfast");
+  await expect(words).toHaveText("Spicy veg dosa under ₹300");
   await page.getByRole("button", { name: "Play motion" }).click();
   await expect(async () => {
     await page.clock.runFor(500);
-    await expect(words).toHaveText("Gulab jamun under ₹150", { timeout: 50 });
+    await expect(words).toHaveText("Idli for a light breakfast", { timeout: 50 });
   }).toPass();
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.reload();
   await expect(page.getByRole("button", { name: "Play motion" })).toBeVisible();
-  await expect(words).toHaveText("Vada pav under ₹100");
+  await expect(words).toHaveText("Chicken biryani under ₹250");
   await page.clock.runFor(20_000);
-  await expect(words).toHaveText("Vada pav under ₹100");
+  await expect(words).toHaveText("Chicken biryani under ₹250");
 });
 
 test("the phone plays a chat up to the placed order, once", async ({ page }) => {
@@ -82,13 +82,16 @@ test("the phone plays a chat up to the placed order, once", async ({ page }) => 
   await expect(phone).toContainText("Order placed");
 });
 
-test("without WebGL the opening shows the photo itself", async ({ page }) => {
-  await page.addInitScript(() => {
-    HTMLCanvasElement.prototype.getContext = () => null;
-  });
+test("the examples leave the box to somebody writing in it", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".home-asking img")).toBeVisible();
-  await expect(page.locator(".home-asking p")).toContainText("Vada");
+  const example = page.locator(".home-example");
+  await expect(example).toContainText("Ch");
+  const box = page.getByRole("textbox", { name: "What do you feel like eating?" });
+  await box.fill("idli");
+  await expect(example).toBeHidden();
+  await box.fill("");
+  await box.blur();
+  await expect(example).toBeVisible();
 });
 
 test("a request typed on the home page is sent once, after signing up", async ({ page }) => {

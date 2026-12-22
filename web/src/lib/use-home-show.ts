@@ -4,7 +4,6 @@
 
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { askingFrame } from "./asking-show";
-import { type DishCanvas, createDishCanvas } from "./dish-canvas";
 import { LAST_STEP, PHONE_CHAT } from "./phone-chat";
 
 export function prefersStill(): boolean {
@@ -24,114 +23,66 @@ function useOnScreen(element: RefObject<Element | null>, share: number): boolean
   return on;
 }
 
-export interface Asking {
-  /** The words somebody types, and the photo of what they get. */
-  words: string;
-  photo: string;
-}
-
 interface Turn {
   now: number;
-  /** The dish before this one; null for the first. */
+  /** The request before this one; null for the first. */
   last: number | null;
   ms: number;
-  seconds: number;
 }
 
-/** Runs the opening's clock. The words and the picture are written straight to the page:
- * they change on every frame. `flat` is the photo to show where the browser has no WebGL. */
-export function useAsking(asked: readonly Asking[], paused: boolean) {
-  const panel = useRef<HTMLDivElement>(null);
+/** Runs the opening's clock. The words are written straight to the page, since they change
+ * letter by letter; `now` says which dish is on show. The dishes are the `<img>`s in
+ * `plates`, in the order of `asked`. */
+export function useAsking(asked: readonly string[], paused: boolean) {
+  const plates = useRef<HTMLDivElement>(null);
   const words = useRef<HTMLSpanElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const picture = useRef<DishCanvas | null>(null);
-  const photos = useRef(new Map<number, HTMLImageElement>());
-  const turn = useRef<Turn>({ now: 0, last: null, ms: 0, seconds: 0 });
-  const [flat, setFlat] = useState<string | null>(null);
-  const onScreen = useOnScreen(panel, 0.25);
-
-  useEffect(() => {
-    if (!canvas.current) return;
-    const made = createDishCanvas(canvas.current);
-    picture.current = made;
-    if (!made) setFlat(asked[turn.current.now]?.photo ?? null);
-    return () => {
-      made?.dispose();
-      picture.current = null;
-    };
-  }, [asked]);
+  const turn = useRef<Turn>({ now: 0, last: null, ms: 0 });
+  const [now, setNow] = useState(0);
+  const onScreen = useOnScreen(plates, 0.25);
 
   useEffect(() => {
     const text = words.current;
     if (!text) return;
     const at = turn.current;
-    let frame = 0;
-    let stopped = false;
-
-    const load = async (i: number) => {
-      const source = asked[i]?.photo;
-      if (!source || photos.current.has(i)) return;
-      const photo = new Image();
-      photo.src = source;
-      await photo.decode().catch(() => undefined);
-      photos.current.set(i, photo);
-    };
-    const draw = (swap: number) => {
-      const next = photos.current.get(at.now);
-      const last = at.last === null ? null : (photos.current.get(at.last) ?? null);
-      if (next) picture.current?.draw({ last, next, swap, seconds: at.seconds });
-    };
     const write = (typed: string) => {
       if (text.textContent !== typed) text.textContent = typed;
     };
+    if (paused) return write(asked[at.now] ?? "");
+    if (!onScreen) return;
+
+    // A dish comes on only once its photo can be drawn, so none appears half loaded.
+    const ready = new Set<number>();
+    const load = async (i: number) => {
+      await plates.current?.querySelectorAll("img")[i]?.decode().catch(() => undefined);
+      ready.add(i);
+    };
     const following = () => (at.now + 1) % asked.length;
 
+    let frame = 0;
     let before: number | null = null;
     const tick = (time: number) => {
       const step = before === null ? 0 : Math.min(time - before, 100); // a tab coming back goes on from where it was
       before = time;
-      const next = asked[at.now]?.words ?? "";
-      const last = at.last === null ? "" : (asked[at.last]?.words ?? "");
+      const next = asked[at.now] ?? "";
+      const last = at.last === null ? "" : (asked[at.last] ?? "");
       const show = askingFrame(at.ms, last.length, next.length);
       write((show.words === "last" ? last : next).slice(0, show.letters));
-      draw(show.swap);
-      at.seconds += step / 1000;
       if (!show.over) at.ms += step;
-      else if (photos.current.has(following())) {
+      else if (ready.has(following())) {
         at.last = at.now;
         at.now = following();
         at.ms = 0;
-        if (!picture.current) setFlat(asked[at.now]?.photo ?? null);
+        setNow(at.now);
         void load(following());
       }
       frame = requestAnimationFrame(tick);
     };
-    const still = () => {
-      write(asked[at.now]?.words ?? "");
-      draw(1);
-    };
-
-    const start = async () => {
-      await load(at.now);
-      if (stopped) return;
-      if (paused) {
-        still();
-        addEventListener("resize", still);
-        return;
-      }
-      if (!onScreen) return;
-      frame = requestAnimationFrame(tick);
-      await load(following());
-    };
-    void start();
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(frame);
-      removeEventListener("resize", still);
-    };
+    void load(following());
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
   }, [asked, paused, onScreen]);
 
-  return { panel, words, canvas, flat };
+  return { plates, words, now };
 }
 
 /** How far the phone's chat has got. It plays once, when it is first seen. */

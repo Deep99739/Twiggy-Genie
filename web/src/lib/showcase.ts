@@ -73,14 +73,15 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
   },
 ];
 
-/** What people ask for in the home page's opening, and the dish that is drawn for it. */
-export const ASKS: readonly { words: string; dish: string }[] = [
-  { words: "Vada pav under ₹100", dish: "Vada Pav" },
-  { words: "Hot medu vada for breakfast", dish: "Medu Vada" },
-  { words: "Gulab jamun under ₹150", dish: "Gulab Jamun" },
-  { words: "Masala dosa under ₹200", dish: "Masala Dosa" },
-  { words: "Pani puri, very spicy", dish: "Pani Puri" },
-  { words: "Chicken biryani under ₹250", dish: "Hyderabadi Chicken Biryani" },
+/** What people ask for in the home page's opening, the dish they get, and the colour of the
+ * circle behind it: one the food is not, so that the plate stands out from it. */
+export const ASKS: readonly { words: string; dish: string; circle: "tomato" | "gold" | "rose" | "pink" }[] = [
+  { words: "Chicken biryani under ₹250", dish: "Hyderabadi Chicken Biryani", circle: "tomato" },
+  { words: "Spicy veg dosa under ₹300", dish: "Mysore Masala Dosa", circle: "gold" },
+  { words: "Idli for a light breakfast", dish: "Idli Sambar", circle: "rose" },
+  { words: "Hot medu vada", dish: "Medu Vada", circle: "tomato" },
+  { words: "Gulab jamun under ₹150", dish: "Gulab Jamun", circle: "pink" },
+  { words: "Aloo paratha for breakfast", dish: "Aloo Paratha", circle: "gold" },
 ];
 
 /** The order made in the chat on the home page's phone, with the bill the server gives it. */

@@ -9,10 +9,10 @@ import { useAuth } from "../lib/auth";
 import { platePhoto, platePhotoSet } from "../lib/dishes";
 import { ASKS, SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
-import { type Asking, prefersStill, useAsking, usePhoneChat } from "../lib/use-home-show";
+import { prefersStill, useAsking, usePhoneChat } from "../lib/use-home-show";
 import "./home.css";
 
-const ASKED: readonly Asking[] = ASKS.map((a) => ({ words: a.words, photo: platePhoto(a.dish, "large") }));
+const ASKED = ASKS.map((a) => a.words);
 
 /** The public home page. Typing a request here opens the chat with it, after signing in. */
 export function HomePage() {
@@ -20,8 +20,11 @@ export function HomePage() {
   const navigate = useNavigate();
   const [text, setText] = useState("");
   const [paused, setPaused] = useState(prefersStill);
+  const [writing, setWriting] = useState(false);
   const box = useRef<HTMLInputElement>(null);
-  const asking = useAsking(ASKED, paused);
+  // Somebody using the box has it to themselves: the examples stop.
+  const inUse = writing || text !== "";
+  const asking = useAsking(ASKED, paused || inUse);
   const phone = usePhoneChat(paused);
 
   function onFind(e: FormEvent) {
@@ -46,44 +49,61 @@ export function HomePage() {
             <Link to={user ? "/chat" : "/login"} className={`home-enter ${loading ? "invisible" : ""}`}>
               {user ? "Open Twiggy" : "Log in"}
             </Link>
-            {user && <AccountMenu user={user} />}
+            {user && <AccountMenu user={user} onDark />}
           </nav>
         </div>
       </header>
 
       <main id="main" tabIndex={-1} className="outline-none">
         <section className="home-open">
-          <div className="home-words">
-            <h1>Order food by asking</h1>
-            <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
-            <form className="home-find" onSubmit={onFind}>
-              <input
-                ref={box}
-                aria-label="What do you feel like eating?"
-                placeholder="Spicy, veg, under ₹300"
-                maxLength={MAX_ASK_CHARS}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-              />
-              <button type="submit" className="home-cta">
-                Find food
+          <div className="home-wide">
+            <div>
+              <h1>Order food by asking</h1>
+              <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
+              <form className="home-find" onSubmit={onFind}>
+                <div className="home-box" data-example={!inUse || undefined}>
+                  <input
+                    ref={box}
+                    aria-label="What do you feel like eating?"
+                    placeholder="Spicy, veg, under ₹300"
+                    maxLength={MAX_ASK_CHARS}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    onFocus={() => setWriting(true)}
+                    onBlur={() => setWriting(false)}
+                  />
+                  {/* An example being typed. The box itself is empty until somebody writes in it. */}
+                  <span className="home-example" aria-hidden="true">
+                    <span className="home-caret" />
+                    <span ref={asking.words} />
+                  </span>
+                </div>
+                <button type="submit" className="home-cta" data-tone="gold">
+                  Find food
+                </button>
+              </form>
+            </div>
+            <div className="home-pic" data-circle={ASKS[asking.now]?.circle} ref={asking.plates}>
+              {ASKS.map((a, i) => (
+                <img
+                  key={a.dish}
+                  data-on={i === asking.now || undefined}
+                  src={platePhoto(a.dish, "large")}
+                  alt={i === asking.now ? a.dish : ""}
+                  aria-hidden={i !== asking.now}
+                  fetchPriority={i === 0 ? "high" : "low"}
+                  width={600}
+                  height={600}
+                />
+              ))}
+              <button type="button" aria-label={paused ? "Play motion" : "Pause motion"} onClick={() => setPaused(!paused)}>
+                {paused ? (
+                  <Play aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
+                ) : (
+                  <Pause aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
+                )}
               </button>
-            </form>
-          </div>
-          <div className="home-asking" ref={asking.panel}>
-            <canvas ref={asking.canvas} aria-hidden="true" />
-            {asking.flat && <img src={asking.flat} alt="" width={600} height={600} />}
-            <p aria-hidden="true">
-              <span ref={asking.words} />
-              <span className="home-caret" />
-            </p>
-            <button type="button" aria-label={paused ? "Play motion" : "Pause motion"} onClick={() => setPaused(!paused)}>
-              {paused ? (
-                <Play aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
-              ) : (
-                <Pause aria-hidden="true" size={16} fill="currentColor" strokeWidth={0} />
-              )}
-            </button>
+            </div>
           </div>
         </section>
 
