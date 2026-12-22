@@ -60,6 +60,8 @@ def main() -> None:
         "ENV": "test",
         "DATABASE_URL": url,
         "APP_URL": f"http://{HOST}:{port}",
+        # Genie's loopback to this server's own /mcp (it defaults to port 8000).
+        "INTERNAL_MCP_URL": f"http://{HOST}:{port}",
         "INTERNAL_TOKEN_SECRET": TEST_INTERNAL_SECRET,
         "ALLOW_MOCK_MODELS": "1",
         "ORDER_SIM_SECONDS_PER_MINUTE": "1",
