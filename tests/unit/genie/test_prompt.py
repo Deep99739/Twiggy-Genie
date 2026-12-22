@@ -134,6 +134,14 @@ def test_rules_use_the_real_field_names(fixture: dict[str, Any]):
         assert name in p, name
 
 
+def test_a_dish_the_city_lacks_keeps_the_quantity_and_needs_no_second_search(
+    fixture: dict[str, Any],
+):
+    p = build_system_prompt(**fixture)
+    rule = p[p.index('scope: "other_cities"') :].split("\n- ", 1)[0]
+    assert "same quantity" in rule and "no second search" in rule
+
+
 def test_the_swap_rule_names_the_tool_that_removes_a_line(fixture: dict[str, Any]):
     p = build_system_prompt(**fixture)
     swap = p[p.index('"Swap X') :].split("\n- ", 1)[0]

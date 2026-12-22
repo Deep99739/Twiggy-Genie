@@ -194,6 +194,19 @@ async def test_genie_never_asks_twice_in_a_row(chat: Chat, token: str):
     assert second.of("clarify") == [] and second.text == "Try the dosa?"
 
 
+async def test_go_ahead_after_genies_own_question_is_acted_on(chat: Chat, token: str):
+    """The model's question counts as asking: "What are you in the mood for?" after it would
+    drop what the user already said (ten of a dish that this city does not have)."""
+    asks = {"intent": ORDER, "steps": [{"text": "No paneer biryani here. Another paneer dish?"}]}
+    assert (await chat(token, "10 paneer biryanis", mock=asks)).of("clarify") == []
+    vague = {"intent": {**ORDER, "has_target": False}, "steps": [{"text": "Ten chilli paneer."}]}
+    second = await chat(token, "Go ahead and order it.", mock=vague)
+    assert second.of("clarify") == [] and second.text == "Ten chilli paneer."
+    # Its last words were no question, so a vague request is asked about again.
+    third = await chat(token, "something nice", mock=vague)
+    assert len(third.of("clarify")) == 1
+
+
 async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Orders):
     t = await chat(
         token,

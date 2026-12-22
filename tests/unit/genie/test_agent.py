@@ -19,10 +19,13 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from twiggy.genie.agent import (  # pyright: ignore[reportPrivateUsage]
     _agent,
+    _Previous,
     _Tools,
     _Turn,
     already_placed_on_no,
+    language_hint,
 )
+from twiggy.genie.intent import FALLBACK_INTENT
 
 CALLS = [("add_to_cart", {"dish_id": "D0001"}), ("add_to_cart", {"dish_id": "D0002"})]
 
@@ -166,3 +169,29 @@ def test_a_no_to_a_placed_order_is_worded_by_its_real_status(
     assert says in text
     if never is not None:
         assert never not in text
+
+
+# --- what the turn before leaves behind --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("parts", "asked"),
+    [
+        ([], False),
+        ([{"type": "clarify", "question": "Which one?", "chips": []}], True),
+        ([{"type": "text", "text": "None here. "}, {"type": "text", "text": "Another?\n"}], True),
+        ([{"type": "text", "text": "Another? Tell me."}], False),
+        # "Shall I go ahead?" under a preview is about that order, which yes and no answer.
+        ([{"type": "preview", "preview": {}}, {"type": "text", "text": "Shall I?"}], False),
+    ],
+)
+def test_a_question_in_the_models_words_counts_as_asking(parts: list[Any], asked: bool):
+    assert _Previous(parts=parts).asked is asked
+
+
+def test_only_an_english_message_pins_the_reply_to_english():
+    def hint(language: Any) -> str | None:
+        return language_hint(FALLBACK_INTENT.model_copy(update={"language": language}))
+
+    assert "in English" in (hint("english") or "")
+    assert hint("hinglish") is None and hint("hindi") is None and hint(None) is None

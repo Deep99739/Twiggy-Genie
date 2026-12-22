@@ -192,8 +192,9 @@ restaurant_id (similar_in_city, get_suggestions), name the dish alone.
 - If a named restaurant is not found, say so and offer the did_you_mean names. Never pick \
 a different restaurant silently. If the user then says to go ahead, use the first one.
 - If search returns scope: "other_cities", the dish is not available in the user's city. \
-Say so in one clause, build the cart from similar_in_city instead, and preview it. Offer \
-the other-city result only if the user asks for it, and say it would take hours.
+Say so in one clause, build the cart from similar_in_city instead (same quantity, no \
+second search), and preview it. Offer the other-city result only if the user asks, and say \
+it would take hours.
 - If search returns a message with code all_matches_blocked, explain which allergen or \
 diet rule removed the matches.
 - When nothing fits (all_matches_blocked, or similar_in_city is empty), search again and \

@@ -91,7 +91,7 @@ from twiggy.genie import stream as ev
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import TurnState, decide
 from twiggy.genie.history import NO_REPLY, build_history
-from twiggy.genie.intent import parse_intent
+from twiggy.genie.intent import Intent, parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import genie_intent_model, genie_model, served_models
 from twiggy.genie.prompt import build_system_prompt
@@ -128,6 +128,7 @@ PLACED_ON_NO_BY_STATUS = {
 PLACED_ON_NO_UNKNOWN = "That order is already placed. You'll find it in your orders."
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
+ENGLISH_HINT = "The user wrote this message in English. Reply in English, with no Hindi words."
 # A preview can be superseded for several reasons (a newer preview, a changed address, a
 # lowered spend limit) that the stale path cannot tell apart, so it names none of them.
 STALE_NOTICE = "That preview is no longer valid, so I haven't ordered anything."
@@ -242,6 +243,11 @@ def _without_instructions(messages: list[ModelMessage]) -> list[ModelMessage]:
     ]
 
 
+def language_hint(intent: Intent) -> str | None:
+    """The models drift into Hinglish over Indian dish and city names, whatever the rules say."""
+    return ENGLISH_HINT if intent.language == "english" else None
+
+
 @dataclass
 class _Previous:
     """What the turn needs from the one before it, read from its stored parts."""
@@ -250,7 +256,11 @@ class _Previous:
 
     @property
     def asked(self) -> bool:
-        return any(p.get("type") == "clarify" for p in self.parts)
+        """Genie's last words were a question, its own or the model's, other than about a
+        preview (yes and no answer that one)."""
+        if any(p.get("type") == "clarify" for p in self.parts):
+            return True
+        return self.preview is None and self.assistant_text.rstrip().endswith("?")
 
     @property
     def offered_dishes(self) -> bool:
@@ -502,6 +512,7 @@ class _Turn:
                 yield ev.clarify(decision.question, decision.chips)
                 yield ev.text(decision.question)
                 return
+            hint = language_hint(intent)
 
         async for event in self._run_model(tw, snap, hint):
             yield event
