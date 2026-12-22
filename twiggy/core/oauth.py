@@ -13,7 +13,8 @@ exchanges, with its PKCE verifier, for an access token.
   A replayed code also revokes the token it was first exchanged for (OAuth 2.1 §4.1.3).
 - Access tokens are personal `twg_` tokens that expire after 30 days (no refresh tokens),
   so Settings lists and revokes them like any other. Each is bound to `{APP_URL}/mcp`
-  (its audience) by an `oauth_tokens` row; `verify_bearer` refuses it anywhere else. A
+  (its audience), stored on the token's own row (`api_tokens.audience`); `verify_bearer`
+  refuses it anywhere else. Its `oauth_tokens` row links it to its client and code. A
   user keeps at most MAX_CONNECTOR_TOKENS_PER_USER live ones; a new one revokes the oldest.
 - A pending consent can be answered only from the browser that started it: the
   authorization endpoint sets a consent cookie whose nonce's hash the request stores.
