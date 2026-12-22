@@ -96,6 +96,7 @@ from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connec
 from twiggy.genie.models import genie_intent_model, genie_model, served_models
 from twiggy.genie.prompt import build_system_prompt
 from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
+from twiggy.genie.swaps import swap_note
 
 logger = logging.getLogger(__name__)
 
@@ -635,6 +636,9 @@ class _Turn:
                     for out in self._translate(event, tools):
                         yield out
             self.model_messages = _without_instructions(run.new_messages())
+            if note := swap_note(self.events, city=str(snap.profile.get("city") or "your city")):
+                said = any(e["type"] == "text" for e in self.events)
+                yield ev.text(f" {note}" if said else note)
         except UsageLimitExceeded:
             logger.info("a Genie turn reached the limit of %d model calls", MODEL_CALL_LIMIT)
             yield ev.notice("turn_limit", TURN_LIMIT_NOTICE)

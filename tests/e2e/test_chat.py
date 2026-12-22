@@ -194,6 +194,21 @@ async def test_genie_never_asks_twice_in_a_row(chat: Chat, token: str):
     assert second.of("clarify") == [] and second.text == "Try the dosa?"
 
 
+async def test_a_replacement_is_never_shown_without_a_word(chat: Chat, token: str):
+    """No paneer biryani in Bengaluru. The model orders a dosa and mentions only the price."""
+    find = {"tool_calls": [{"name": "search_restaurants", "args": {"query": "paneer biryani"}}]}
+    steps = [find, *preview_steps()[:2], {"text": "The total is ₹343."}]
+    t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": steps})
+    assert len(t.of("preview")) == 1
+    assert t.text == (
+        "The total is ₹343. "
+        "I couldn't find “paneer biryani” in Bengaluru, so this is the closest match."
+    )
+    honest = [*steps[:3], {"text": "No paneer biryani is available here, so here is a dosa."}]
+    t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": honest})
+    assert t.text == honest[-1]["text"]
+
+
 async def test_go_ahead_after_genies_own_question_is_acted_on(chat: Chat, token: str):
     """The model's question counts as asking: "What are you in the mood for?" after it would
     drop what the user already said (ten of a dish that this city does not have)."""
