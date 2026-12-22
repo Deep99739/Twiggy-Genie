@@ -29,8 +29,16 @@ def test_a_dish_the_profile_rules_out_is_named():
     turn = [*search({"query": "egg fried rice"}, "all_matches_blocked"), PREVIEW]
     note = swap_note([*turn, ev.text("Your total is ₹286.")], city="Delhi")
     assert note == (
-        "Nothing for “egg fried rice” fits your diet and allergies, so this is something that does."
+        "Nothing for “egg fried rice” fits your diet and allergies, so I picked something else."
     )
+
+
+def test_a_replacement_is_not_called_safe():
+    """An allergen Twiggy cannot track may still be in it; only the card can say so."""
+    turn = [*search({"query": "kung pao"}, "all_matches_blocked", "allergen_untracked"), PREVIEW]
+    note = swap_note(turn, city="Pune") or ""
+    assert note.endswith("so I picked something else.")
+    assert "safe" not in note
 
 
 def test_a_cuisine_or_nothing_nameable():

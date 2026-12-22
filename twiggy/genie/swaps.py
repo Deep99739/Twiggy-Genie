@@ -49,7 +49,8 @@ def swap_note(events: Sequence[dict[str, Any]], *, city: str) -> str | None:
     codes = {m.get("code") for m in messages or [] if isinstance(m, dict)}
     asked = _asked_for(start["input"])
     if "all_matches_blocked" in codes:
-        return f"Nothing for {asked} fits your diet and allergies, so this is something that does."
+        # It does not say that this one is safe: the card carries what could not be checked.
+        return f"Nothing for {asked} fits your diet and allergies, so I picked something else."
     if "no_match_in_city" in codes:
         return f"I couldn't find {asked} in {city}, so this is the closest match."
     return None
