@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from eval.judge import (
@@ -34,7 +34,7 @@ def answering(reply: Any, seen: list[str] | None = None) -> FunctionModel:
         if seen is not None:
             seen.append(prompt)
         answer = reply(prompt) if callable(reply) else reply
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"answer": answer})])
+        return ModelResponse(parts=[TextPart(json.dumps({"answer": answer}))])
 
     return FunctionModel(respond, model_name="judge")
 

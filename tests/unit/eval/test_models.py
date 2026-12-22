@@ -86,6 +86,25 @@ async def test_an_overloaded_model_is_asked_again(
     assert waits == [5, 10]
 
 
+async def test_a_garbled_answer_is_asked_for_again(
+    monkeypatch: pytest.MonkeyPatch, waits: list[float]
+):
+    monkeypatch.setenv("GEMINI_API_KEYS", "key-a")
+    answers = ["json_validate_failed", "ok", "invalid_request"]
+
+    def answer(_: httpx2.Request) -> httpx2.Response:
+        code = answers.pop(0)
+        bad = httpx2.Response(400, json={"error": {"code": code}})
+        return httpx2.Response(200, json=OK) if code == "ok" else bad
+
+    model = build_model(SPEC, transport=httpx2.MockTransport(answer))
+    assert (await Agent(model).run("hello")).output == "hi"
+    assert waits == [5]
+    with pytest.raises(ModelHTTPError):  # a request that is really wrong is not
+        await Agent(model).run("hello")
+    assert waits == [5]
+
+
 async def test_a_model_that_stays_down_is_given_up_on(
     monkeypatch: pytest.MonkeyPatch, waits: list[float]
 ):

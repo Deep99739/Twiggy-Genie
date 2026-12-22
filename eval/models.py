@@ -31,7 +31,8 @@ from eval.net import MAX_WAIT_SECONDS, wait_out
 KEY_VARIABLES = {"google": "GEMINI_API_KEYS", "groq": "GROQ_API_KEYS"}
 DEFAULT_REST_SECONDS = 60.0
 MAX_WAITS = 4  # per model call, each at most MAX_WAIT_SECONDS
-OUTAGE_WAIT_SECONDS = 5  # after an HTTP 5xx; doubles each time
+OUTAGE_WAIT_SECONDS = 5  # after an HTTP 5xx or a garbled answer; doubles each time
+GARBLED_CODES = ("json_validate_failed", "output_parse_failed", "tool_use_failed")
 
 
 class RotatingModel(WrapperModel):
@@ -80,7 +81,8 @@ class RotatingModel(WrapperModel):
                     messages, model_settings, model_request_parameters
                 )
             except ModelHTTPError as error:
-                if error.status_code >= 500 and outages < MAX_WAITS:
+                passing = error.status_code >= 500 or _is_garbled(error)
+                if passing and outages < MAX_WAITS:
                     outages += 1
                     await wait_out(OUTAGE_WAIT_SECONDS * 2 ** (outages - 1))
                     continue
@@ -88,6 +90,13 @@ class RotatingModel(WrapperModel):
                 if rest is None:
                     raise
                 self._free_at[slot] = self._clock() + rest
+
+
+def _is_garbled(error: ModelHTTPError) -> bool:
+    """Groq's 400 for an answer of its own model's that it cannot parse."""
+    details: Any = error.body.get("error") if isinstance(error.body, dict) else None
+    code = details.get("code") if isinstance(details, dict) else None
+    return error.status_code == 400 and code in GARBLED_CODES
 
 
 def _rest_seconds(error: ModelHTTPError) -> float | None:
