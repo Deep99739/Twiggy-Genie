@@ -39,7 +39,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -51,6 +51,7 @@ from groq import AsyncGroq
 from pydantic import BaseModel, Field, model_validator
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import (
+    FallbackExceptionGroup,
     ModelAPIError,
     ModelAuthenticationError,
     ModelConnectionError,
@@ -109,6 +110,10 @@ FIRST_EVENT_TIMEOUT_SECONDS = 20.0
 # A model that ran out of that time is left out of its chain for this long: a turn makes
 # several model calls, and waiting the full time again on each one is what a user feels.
 SLOW_MODEL_REST_SECONDS = 120.0
+# When every model of a chain has failed for a passing reason, the chain is asked again after
+# each of these pauses, unless it has already taken this long.
+ROUND_PAUSES = (2.0, 5.0)
+ROUNDS_SECONDS = 30.0
 
 
 # ---------------------------------------------------------------- the key pool
@@ -699,10 +704,41 @@ def _note_served(name: str | None) -> None:
         served.append(name)
 
 
+async def _pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+def _may_pass(group: FallbackExceptionGroup) -> bool:
+    """Whether any model of the chain failed for a reason that may be gone in seconds."""
+    return any(
+        isinstance(error, ModelRequestTimeout | ModelConnectionError)
+        or (
+            isinstance(error, ModelHTTPError)
+            and (error.status_code >= 500 or error.status_code in (408, 429))
+        )
+        for error in group.exceptions
+    )
+
+
+async def _in_rounds[T](ask: Callable[[], Awaitable[T]]) -> T:
+    """`ask()` a whole chain, again after each of ROUND_PAUSES while all of it fails."""
+    started = time.monotonic()
+    for pause in ROUND_PAUSES:
+        try:
+            return await ask()
+        except FallbackExceptionGroup as group:
+            if not _may_pass(group) or time.monotonic() - started > ROUNDS_SECONDS:
+                raise
+        logger.warning("every model failed; asking them again in %.0f s", pause)
+        await _pause(pause)
+    return await ask()
+
+
 class ServedFallbackModel(FallbackModel):
     """A `FallbackModel` that notes which of its models answered (see `served_models`), and
     moves a model to the end of the chain for SLOW_MODEL_REST_SECONDS after it gave no answer
-    in time: not waited for again at once, but still there if every other model fails."""
+    in time: not waited for again at once, but still there if every other model fails. A chain
+    that fails as a whole is asked again a moment later (`_in_rounds`)."""
 
     def __init__(self, *models: Model) -> None:
         self._rests_until: dict[str, float] = {}
@@ -728,9 +764,14 @@ class ServedFallbackModel(FallbackModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        reordered = self._resting_last()
-        ask = reordered.request if reordered is not None else super().request
-        response = await ask(messages, model_settings, model_request_parameters)
+        first = super().request
+
+        async def ask() -> ModelResponse:
+            reordered = self._resting_last()
+            request = reordered.request if reordered is not None else first
+            return await request(messages, model_settings, model_request_parameters)
+
+        response = await _in_rounds(ask)
         _note_served(response.model_name)
         return response
 
@@ -742,9 +783,19 @@ class ServedFallbackModel(FallbackModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        reordered = self._resting_last()
-        ask = reordered.request_stream if reordered is not None else super().request_stream
-        async with ask(messages, model_settings, model_request_parameters, run_context) as stream:
+        first = super().request_stream
+        async with AsyncExitStack() as opened:
+
+            async def ask() -> StreamedResponse:
+                reordered = self._resting_last()
+                request = reordered.request_stream if reordered is not None else first
+                return await opened.enter_async_context(
+                    request(messages, model_settings, model_request_parameters, run_context)
+                )
+
+            # Only opening the stream is tried again: from its first event on, the user has
+            # seen part of an answer.
+            stream = await _in_rounds(ask)
             _note_served(stream.model_name)
             yield stream
 

@@ -48,6 +48,7 @@ from twiggy.genie.models import (
     AUTH_COOLDOWN_SECONDS,
     DEFAULT_COOLDOWN_SECONDS,
     FIRST_EVENT_TIMEOUT_SECONDS,
+    ROUND_PAUSES,
     SHORT_WAIT_SECONDS,
     SHORT_WAITS,
     KeyPool,
@@ -956,12 +957,80 @@ async def test_a_validation_error_does_not_fall_back():
     assert calls == ["primary"]
 
 
-async def test_when_both_fail_the_run_fails():
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The pauses between rounds of a chain; none of them really sleeps."""
+    asked: list[float] = []
+
+    async def note(seconds: float) -> None:
+        asked.append(seconds)
+
+    monkeypatch.setattr(genie_models, "_pause", note)
+    return asked
+
+
+async def test_when_both_keep_failing_the_run_fails(pauses: list[float]):
     calls: list[str] = []
     agent, _ = _ping_agent(with_fallback(_failing(503, calls), _failing(502, calls)))
     with pytest.raises(FallbackExceptionGroup):
         await agent.run("ping it")
-    assert calls == ["primary", "primary"]
+    assert pauses == list(ROUND_PAUSES)
+    assert calls == ["primary", "primary"] * (1 + len(ROUND_PAUSES))
+
+
+async def test_when_both_refuse_for_good_there_is_no_second_round(pauses: list[float]):
+    calls: list[str] = []
+    agent, _ = _ping_agent(with_fallback(_failing(401, calls), _failing(404, calls)))
+    with pytest.raises(FallbackExceptionGroup):
+        await agent.run("ping it")
+    assert pauses == [] and calls == ["primary", "primary"]
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_chain_that_fails_for_a_moment_is_asked_again(pauses: list[float], streamed: bool):
+    """One bad second at every provider is a pause for the user, not an error."""
+    tries: list[str] = []
+
+    def fail_twice(name: str) -> None:
+        tries.append(name)
+        if len(tries) <= 2:
+            raise ModelHTTPError(503, name)
+
+    def model(name: str) -> FunctionModel:
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            fail_twice(name)
+            return ModelResponse(parts=[TextPart("hello")])
+
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            fail_twice(name)
+            yield "hello"
+
+        return FunctionModel(respond, stream_function=stream, model_name=name)
+
+    agent = Agent(with_fallback(model("a"), model("b")))
+    if streamed:
+        async with agent.run_stream("hi") as run:
+            assert await run.get_output() == "hello"
+    else:
+        assert (await agent.run("hi")).output == "hello"
+    assert tries == ["a", "b", "a"] and pauses == [ROUND_PAUSES[0]]
+
+
+async def test_a_failure_after_the_first_words_is_not_asked_again(pauses: list[float]):
+    async def breaks(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "Your order "
+        raise ModelHTTPError(503, "breaks")
+
+    async def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("streamed only")  # pragma: no cover
+
+    def model(name: str) -> FunctionModel:
+        return FunctionModel(never, stream_function=breaks, model_name=name)
+
+    with pytest.raises(ModelHTTPError):
+        async with Agent(with_fallback(model("a"), model("b"))).run_stream("hi") as run:
+            await run.get_output()
+    assert pauses == []
 
 
 async def test_the_chain_tries_each_fallback_in_order():
@@ -1035,8 +1104,9 @@ async def test_a_model_that_was_too_slow_is_skipped_for_a_while(monkeypatch: pyt
     assert "primary" in await ask()
 
 
-async def test_a_resting_model_is_still_the_last_resort():
+async def test_a_resting_model_is_still_the_last_resort(monkeypatch: pytest.MonkeyPatch):
     """Slow is better than nothing: with every other model failing, the slow one is asked."""
+    monkeypatch.setattr(genie_models, "ROUND_PAUSES", ())
     calls: list[str] = []
     slow_now = True
 
