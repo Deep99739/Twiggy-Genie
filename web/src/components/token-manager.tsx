@@ -82,7 +82,7 @@ function TokenRow({ token, onRevoke }: { token: TokenInfo; onRevoke(): Promise<v
   }
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-line py-4 last:border-b">
+    <li className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-line py-4 first:border-t-0 first:pt-0 last:pb-0">
       <div className="min-w-0">
         <p className="title-row truncate">{token.label}</p>
         <p className="text-muted">
@@ -114,7 +114,7 @@ function NewToken({ minted, onDone }: { minted: MintedToken; onDone(): void }) {
   useEffect(() => headingRef.current?.focus(), []);
 
   return (
-    <section aria-labelledby="new-token-heading" className="card animate-reveal mt-6 grid grid-cols-[minmax(0,1fr)] gap-7">
+    <section aria-labelledby="new-token-heading" className="animate-reveal mt-6 grid rounded-2xl border border-line-strong p-5 grid-cols-[minmax(0,1fr)] gap-7">
       <div>
         <h3 id="new-token-heading" ref={headingRef} tabIndex={-1} className="title-section outline-none">
           Copy your token now

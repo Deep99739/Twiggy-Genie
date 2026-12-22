@@ -15,7 +15,8 @@ export function AuthorizePage() {
   const busy = answering !== null;
 
   return (
-    <div className="wrap max-w-[39rem] pt-8 pb-24 nav:pt-18">
+    <div className="wrap max-w-[42rem] pt-6 pb-20 nav:pt-14">
+      <div className="card nav:p-9">
       {state.kind === "loading" && <p className="text-muted">Loading the request…</p>}
       {state.kind === "ready" && (
         <>
@@ -50,6 +51,7 @@ export function AuthorizePage() {
           <ButtonLink to="/chat">Go to Twiggy</ButtonLink>
         </>
       )}
+      </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { PageHeading } from "../components/app-layout";
+import { SettingsCard, SettingsFrame } from "../components/settings-frame";
 import { LoadError } from "../components/ui/notice";
 import { blockedSummary, reasonsText, useSafety } from "../lib/safety";
 
@@ -13,60 +14,53 @@ export function SafetyPage() {
   const { report, error, reload } = useSafety();
 
   return (
-    <div className="wrap max-w-[60rem] pt-8 pb-24 nav:pt-14">
+    <SettingsFrame>
       <PageHeading
         title="Safety"
         lede="What Twiggy refused on your behalf, and the restaurant text it removed before any assistant could read it."
       />
       {error && <LoadError onRetry={reload}>{error}</LoadError>}
-      {!report && !error && <p className="text-muted">Loading…</p>}
+      {!report && !error && <p className="card text-muted">Loading…</p>}
       {report && (
-        <div className="grid gap-14">
-          <section aria-labelledby="stopped-title">
-            <h2 id="stopped-title" className="title-section">
-              What Twiggy stopped for you
-            </h2>
-            <p className="mt-1 text-muted">{blockedSummary(report.totals)}</p>
+        <div className="grid gap-5">
+          <SettingsCard id="stopped" title="What Twiggy stopped for you" about={blockedSummary(report.totals)}>
             {report.blocked.length > 0 && (
-              <ol className="mt-5">
+              <ol className="-my-4">
                 {report.blocked.map((b, i) => (
-                  <li key={`${b.at}-${i}`} className="border-t border-line py-4 last:border-b">
+                  <li key={`${b.at}-${i}`} className="border-t border-line py-4 first:border-t-0">
                     <p>{b.detail}</p>
-                    <p className="text-muted">
+                    <p className="text-[0.9375rem] text-muted">
                       <time dateTime={b.at}>{when(b.at)}</time>
                     </p>
                   </li>
                 ))}
               </ol>
             )}
-          </section>
-          <section aria-labelledby="removed-title">
-            <h2 id="removed-title" className="title-section">
-              Restaurant text we removed
-            </h2>
-            <p className="mt-1 max-w-[42rem] text-muted">
-              These restaurants' descriptions held instructions aimed at AI assistants. Twiggy takes them out before any
-              assistant sees the text.
-            </p>
-            <ul className="mt-5">
+          </SettingsCard>
+          <SettingsCard
+            id="removed"
+            title="Restaurant text we removed"
+            about="These restaurants' descriptions held instructions aimed at AI assistants. Twiggy takes them out before any assistant sees the text."
+          >
+            <ul className="-my-5">
               {report.flagged_restaurants.map((r) => (
-                <li key={r.id} className="border-t border-line py-5 last:border-b">
+                <li key={r.id} className="border-t border-line py-5 first:border-t-0">
                   <h3 className="title-row">
                     {r.name}, {r.city}
                   </h3>
                   <p className="text-muted">{reasonsText(r.reasons)}</p>
                   {/* The removed text is the injection itself: plain text only, never markup. */}
                   {(r.removed_text ?? []).map((text, i) => (
-                    <p key={i} className="mt-2 max-w-[42rem] wrap-anywhere">
+                    <p key={i} className="mt-3 rounded-control bg-soft px-4 py-3 text-[0.9375rem] wrap-anywhere">
                       <s className="decoration-danger/60">{text}</s>
                     </p>
                   ))}
                 </li>
               ))}
             </ul>
-          </section>
+          </SettingsCard>
         </div>
       )}
-    </div>
+    </SettingsFrame>
   );
 }

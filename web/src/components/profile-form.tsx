@@ -26,7 +26,7 @@ export function ProfileForm({ profile, mode, onSaved, beside }: ProfileFormProps
   const { city, line, diet, allergens, budget } = fields;
 
   const main = (
-    <form onSubmit={form.submit} noValidate className="flex min-w-0 flex-col gap-10">
+    <form onSubmit={form.submit} noValidate className="flex min-w-0 flex-col gap-8">
       <DietChoice value={diet} onChange={set.diet} error={fieldErrors.diet} />
       <AllergyChips chosen={allergens} onChange={set.allergen} hint="Dishes tagged with these never reach your cart." />
       <div className="max-w-80">
@@ -42,9 +42,9 @@ export function ProfileForm({ profile, mode, onSaved, beside }: ProfileFormProps
         />
       </div>
       <section aria-labelledby="where">
-        <h2 id="where" className="title-section mb-4">
+        <h3 id="where" className="title-row mb-3 scroll-mt-24">
           Where to deliver
-        </h2>
+        </h3>
         <div className="grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <SelectField label="City" value={city} onChange={(e) => set.city(e.target.value as City)} options={CITY_OPTIONS} />
           <TextField
@@ -77,8 +77,8 @@ export function ProfileForm({ profile, mode, onSaved, beside }: ProfileFormProps
   );
   if (!beside) return main;
   return (
-    <div className="grid gap-10 nav:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] nav:items-start nav:gap-[clamp(3rem,7vw,6rem)]">
-      {main}
+    <div className="grid gap-6 nav:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] nav:items-start nav:gap-6">
+      <div className="card nav:p-8">{main}</div>
       {beside(diet, allergens)}
     </div>
   );
@@ -88,8 +88,8 @@ function DietChoice({ value, onChange, error }: { value: Diet | null; onChange(d
   const name = useId();
   return (
     <fieldset aria-describedby={error ? `${name}-error` : undefined}>
-      <legend className="title-section">Diet</legend>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <legend className="title-row">Diet</legend>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {DIETS.map((d) => (
           <label
             key={d.value}
