@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, errorMessage } from "./api";
+import { buyerWarnings } from "./buyer-warnings";
 import type { Dish, RestaurantHit } from "./genie-types";
 import type { Message } from "./types";
 
@@ -85,6 +86,8 @@ export interface MenuPage {
   dishes: Dish[];
   /** The restaurant's own description, already cleaned by the server: plain text only. */
   about: string | null;
+  /** What to know before ordering from here, in the server's words. */
+  warnings: string[];
 }
 
 export function useMenu(restaurantId: string) {
@@ -95,10 +98,15 @@ export function useMenu(restaurantId: string) {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const r = await api<Omit<MenuPage, "about"> & { untrusted_content?: { about?: string } | null }>(
+      const r = await api<Omit<MenuPage, "about" | "warnings"> & { messages?: Message[]; untrusted_content?: { about?: string } | null }>(
         `/api/v1/restaurants/${encodeURIComponent(restaurantId)}/menu`,
       );
-      setMenu({ restaurant: r.restaurant, dishes: r.dishes, about: r.untrusted_content?.about || null });
+      setMenu({
+        restaurant: r.restaurant,
+        dishes: r.dishes,
+        about: r.untrusted_content?.about || null,
+        warnings: buyerWarnings(r.messages),
+      });
     } catch (e) {
       if (e instanceof ApiError && (e.code === "not_found" || e.code === "invalid_input")) setMissing(true);
       else setError(errorMessage(e, "Couldn't load this menu."));

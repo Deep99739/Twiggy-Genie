@@ -1,5 +1,6 @@
+import { buyerWarnings } from "../../lib/buyer-warnings";
 import type { Order, PreviewData, PreviewLimit, PreviewStage } from "../../lib/genie-types";
-import { outsideProfileWarnings, splitByPerson } from "../../lib/group";
+import { splitByPerson } from "../../lib/group";
 import { formatRupees } from "../../lib/profile";
 import type { PreviewStatus } from "../../lib/use-genie-chat";
 import { usePlaceOrder } from "../../lib/use-place-order";
@@ -38,7 +39,7 @@ export function ConfirmCard({
   const earlier = status === "earlier" && step.kind !== "placed";
   const total = formatRupees(step.kind === "acknowledge" ? step.total : p.bill.total);
   const split = splitByPerson(p.lines);
-  const warnings = outsideProfileWarnings(preview.messages);
+  const warnings = buyerWarnings(preview.messages);
 
   return (
     <section aria-label={live ? "Confirm your order" : "Order preview"} className={`flex flex-col gap-5 ${className}`}>
@@ -62,9 +63,9 @@ export function ConfirmCard({
           </ul>
         </div>
       )}
-      {warnings.map((m, i) => (
-        <ChatNotice key={i} tone="warning">
-          {m.content}
+      {warnings.map((text) => (
+        <ChatNotice key={text} tone="warning">
+          {text}
         </ChatNotice>
       ))}
       <BillTotal delivery={p.bill.delivery_fee} total={p.bill.total} />

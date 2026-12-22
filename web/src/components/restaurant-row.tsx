@@ -16,6 +16,7 @@ export function RestaurantRow({ restaurant: r, showDishes = false }: { restauran
           <h3 className="title-row decoration-line-strong underline-offset-4 group-hover:underline">{r.name}</h3>
           <p className="text-muted">
             {r.cuisine}, {r.is_open ? `about ${r.eta_minutes} min` : "closed now"}
+            <span className="tabular sm:hidden">, {r.distance_km.toFixed(1)} km</span>
           </p>
           {showDishes && names.length > 0 && <p className="text-muted">{names.slice(0, 3).join(", ")}</p>}
         </div>

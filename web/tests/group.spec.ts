@@ -81,6 +81,8 @@ test("two guests join from the link, add items, and the host sees them live", as
     await join(asha.page, "Asha", "Vegetarian");
     await expect(asha.page.getByRole("heading", { name: "Group order at Chaat Hub 1" })).toBeVisible();
 
+    // A guest is told how long a dish cooks, not when it arrives.
+    await expect(dishRow(ravi.page, DOSA)).toContainText(/\d+ min to cook/);
     await addDosas(ravi.page, 2);
     await dishRow(asha.page, DOSA).getByRole("button", { name: "Add Mysore Masala Dosa" }).click();
     await expect(asha.page.getByRole("region", { name: "Your dishes" })).toContainText("1 × Mysore Masala Dosa");

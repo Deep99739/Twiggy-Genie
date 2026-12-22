@@ -4,7 +4,7 @@ import { PageHeading } from "../components/app-layout";
 import { DishRow } from "../components/dish-row";
 import { ReplaceCartDialog } from "../components/replace-cart-dialog";
 import { Button, ButtonLink } from "../components/ui/button";
-import { FormError, LoadError } from "../components/ui/notice";
+import { FormError, InfoNote, LoadError } from "../components/ui/notice";
 import { Plate } from "../components/ui/plate";
 import { Stepper } from "../components/ui/stepper";
 import { Switch } from "../components/ui/switch";
@@ -39,19 +39,19 @@ export function RestaurantPage() {
   );
 }
 
-function Menu({ restaurant, dishes, about }: MenuPage) {
+function Menu({ restaurant, dishes, about, warnings }: MenuPage) {
   const { cart, offerCart } = useLive();
   const [fitOnly, setFitOnly] = useState(true);
   const { adding, error, conflict, add, keepCart } = useMenuCart(offerCart);
   const edits = useCartEdits(offerCart);
   const fitting = dishes.filter((d) => d.compatible);
-  const photos = [...new Set(dishes.filter((d) => hasPhoto(d.name)).map((d) => splitDishName(d.name).base))].slice(0, 3);
+  const photos = [...new Set(fitting.filter((d) => hasPhoto(d.name)).map((d) => splitDishName(d.name).base))].slice(0, 3);
 
   return (
     <>
       <PageHeading
         title={restaurant.name}
-        lede={`${restaurant.cuisine}, rated ${restaurant.rating.toFixed(1)}. ${hoursText(restaurant)}.`}
+        lede={`${restaurant.cuisine} in ${restaurant.city}, rated ${restaurant.rating.toFixed(1)}. ${hoursText(restaurant)}.`}
       >
         <div className="hidden shrink-0 -space-x-5 nav:flex">
           {photos.map((name) => (
@@ -61,6 +61,13 @@ function Menu({ restaurant, dishes, about }: MenuPage) {
       </PageHeading>
       {/* Restaurant-written text: plain text only, never markup or a link. */}
       {about && <p className="-mt-3 mb-8 max-w-[40rem]">{about}</p>}
+      {warnings.length > 0 && (
+        <div className="mb-8 grid gap-3">
+          {warnings.map((text) => (
+            <InfoNote key={text}>{text}</InfoNote>
+          ))}
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
         <p>
           {fitting.length} of {dishes.length} dishes fit you

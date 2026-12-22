@@ -8,7 +8,7 @@ import { Plate } from "./ui/plate";
 
 /** One dish on a menu: its plate, what it is, its price, and `children` to add it. A dish
  * that does not fit says why, in the server's words. */
-export function DishRow({ dish, showAllergens = false, children }: { dish: Dish; showAllergens?: boolean; children?: ReactNode }) {
+export function DishRow({ dish, time, children }: { dish: Dish; time?: "arrival" | "cooking"; children?: ReactNode }) {
   const fits = dish.compatible;
   const actions = useRef<HTMLDivElement>(null);
   useKeptFocus(actions);
@@ -21,7 +21,7 @@ export function DishRow({ dish, showAllergens = false, children }: { dish: Dish;
           <span className="min-w-0">{splitDishName(dish.name).base}</span>
         </h3>
         <p className="text-muted">
-          {fits ? `${dishDetail(dish)}${showAllergens ? containsText(dish.allergens) : ""}` : `Not for you: ${dish.blocked_reasons.map((r) => r.detail).join(" ")}`}
+          {fits ? `${dishDetail(dish, time)}${containsText(dish.allergens)}` : `Not for you: ${dish.blocked_reasons.map((r) => r.detail).join(" ")}`}
         </p>
         <p className="tabular mt-0.5 nav:hidden">{formatRupees(dish.price)}</p>
       </div>

@@ -51,10 +51,15 @@ export function pictured(names: readonly unknown[]): string | null {
   return names.find((n): n is string => typeof n === "string" && hasPhoto(n)) ?? null;
 }
 
-/** The photo's URL: "small" (240px) for rows, "large" (up to 1000px) for a plate on its own. */
+/** The photo's URL: "small" (240px) for rows, "large" (900px) for a plate on its own. */
 export function dishPhoto(name: string | null, size: "small" | "large" = "small"): string {
   const file = (name && PHOTO_OF.get(splitDishName(name).base)) || EMPTY_PLATE;
   return PHOTOS[`../assets/dishes/${size === "small" ? "small/" : ""}${file}.webp`] ?? "";
+}
+
+/** Both sizes of the photo, for an <img> that also says how wide it is shown (`sizes`). */
+export function dishPhotoSet(name: string | null): string {
+  return `${dishPhoto(name, "small")} 240w, ${dishPhoto(name, "large")} 900w`;
 }
 
 /** The dish to picture a restaurant with, or null for the empty plate. */
@@ -64,9 +69,14 @@ export function plateFor(cuisine: string, dishes: readonly string[]): string | n
 
 const HEAT = ["not spicy", "mild", "medium spice", "spicy", "very spicy", "extremely spicy"];
 
-/** "Regular, very spicy, 20 min". */
-export function dishDetail(dish: { name: string; spice_level: number; eta_minutes: number }): string {
-  const text = [splitDishName(dish.name).size, HEAT[dish.spice_level], `${dish.eta_minutes} min`].filter(Boolean).join(", ");
+/** "Regular, very spicy, 20 min". A group's guests are told the "cooking" time only: the
+ * ride would say how far away the host is. */
+export function dishDetail(
+  dish: { name: string; spice_level: number; eta_minutes: number },
+  time: "arrival" | "cooking" = "arrival",
+): string {
+  const minutes = `${dish.eta_minutes} min${time === "cooking" ? " to cook" : ""}`;
+  const text = [splitDishName(dish.name).size, HEAT[dish.spice_level], minutes].filter(Boolean).join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

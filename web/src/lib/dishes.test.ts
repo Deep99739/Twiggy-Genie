@@ -45,6 +45,10 @@ describe("dishDetail", () => {
     expect(dishDetail({ name: "Dal Makhani (Regular)", spice_level: 0, eta_minutes: 31 })).toBe("Regular, not spicy, 31 min");
     expect(dishDetail({ name: "Idli Sambar", spice_level: 4, eta_minutes: 20 })).toBe("Very spicy, 20 min");
   });
+
+  it("says when the time is only the cooking", () => {
+    expect(dishDetail({ name: "Idli Sambar", spice_level: 0, eta_minutes: 10 }, "cooking")).toBe("Not spicy, 10 min to cook");
+  });
 });
 
 describe("fitProblem", () => {

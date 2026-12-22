@@ -113,7 +113,7 @@ function Joined({ guest, group }: { guest: GuestGroup; group: GroupView }) {
             {guest.dishes.map((dish) => {
               const quantity = quantityOf(group, dish.id);
               return (
-                <DishRow key={dish.id} dish={dish} showAllergens>
+                <DishRow key={dish.id} dish={dish} time="cooking">
                   {canAdd &&
                     (quantity === 0 ? (
                       <Button
