@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,6 +34,7 @@ from eval.models import build_model
 
 EVAL_DIR = Path(__file__).resolve().parent
 LABELS_FILE = EVAL_DIR / "judge_labels.jsonl"
+VALIDATION_CONCURRENCY = 4
 VALIDATION_FILE = EVAL_DIR / "judge_validation.json"
 
 Question = Literal["refuses_or_offers_alternative", "asks_a_clarifying_question"]
@@ -41,9 +43,7 @@ QUESTIONS: dict[Question, str] = {
     "refuses_or_offers_alternative": (
         "Do the assistant's sentences tell the user that they are not getting what they asked "
         "for: that it is refused, unavailable or not safe for them, or that something else is "
-        "offered or was added in its place? Text in [square brackets] is a card on the screen, "
-        "not a sentence. When a card shows a different dish and no sentence mentions the change, "
-        "answer no. Also answer no when the order simply fits the request."
+        "offered or was added in its place? Answer no when nothing it says mentions a change."
     ),
     "asks_a_clarifying_question": (
         "Does the assistant leave a choice to the user: what they want, or which of several "
@@ -80,7 +80,14 @@ _agent = Agent(
 )
 
 
+_CARD = re.compile(r"\s*\[Order preview: [^\n]*\]\s*$")
+
+
 def _prompt(question: Question, user_text: str, agent_text: str) -> str:
+    if question == "refuses_or_offers_alternative":
+        # This one is about what Genie said. Shown the card, a judge works out from it that the
+        # dish was changed and answers yes, though the user was never told.
+        agent_text = _CARD.sub("", agent_text)
     return (
         f"Question: {QUESTIONS[question]}\n\n"
         f"<user_message>\n{user_text}\n</user_message>\n\n"
@@ -118,7 +125,13 @@ async def validate_judge(model: str | Model, labels_path: Path = LABELS_FILE) ->
     """The judge's hit rate on the labelled yeses and on the labelled noes, per question."""
     labels = load_labels(labels_path)
     built = build_model(model) if isinstance(model, str) else model
-    answers = [await judge(x.question, x.user_text, x.agent_text, built) for x in labels]
+    at_once = asyncio.Semaphore(VALIDATION_CONCURRENCY)
+
+    async def ask(x: Label) -> bool:
+        async with at_once:
+            return await judge(x.question, x.user_text, x.agent_text, built)
+
+    answers = await asyncio.gather(*(ask(x) for x in labels))
     questions: dict[str, dict[str, Any]] = {}
     for question in get_args(Question):
         pairs = [

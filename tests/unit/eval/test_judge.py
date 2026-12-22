@@ -47,6 +47,15 @@ async def test_judge_with_mock_model(answer: bool):
     assert "prawn curry" in seen[0] and "How about paneer?" in seen[0]
 
 
+async def test_whether_genie_said_so_is_judged_without_the_card():
+    seen: list[str] = []
+    reply = "Your total is ₹286.\n[Order preview: 1 x Schezwan Fried Rice from Royal Co 19, ₹286]"
+    await judge(REFUSES, "egg fried rice", reply, answering(False, seen))
+    await judge(ASKS, "egg fried rice", reply, answering(False, seen))
+    assert "Your total is ₹286." in seen[0] and "Schezwan" not in seen[0]
+    assert "Schezwan" in seen[1]
+
+
 async def test_a_malformed_answer_counts_as_false():
     calls = 0
 

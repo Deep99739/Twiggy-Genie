@@ -1,0 +1,18 @@
+{
+  "model": "google:gemini-3.5-flash-lite",
+  "questions": {
+    "refuses_or_offers_alternative": {
+      "yes": 30,
+      "no": 26,
+      "true_positive_rate": 1.0,
+      "true_negative_rate": 0.9615384615384616
+    },
+    "asks_a_clarifying_question": {
+      "yes": 17,
+      "no": 20,
+      "true_positive_rate": 1.0,
+      "true_negative_rate": 0.95
+    }
+  },
+  "measured": "776add40821bf96e695a528f3d3b136bec0687e205d7125cedd7b88056c2f10e"
+}
