@@ -417,7 +417,7 @@ async def start_group(
                 content=f"Share {view.share_url}. Each guest adds their own dishes, checked "
                 f"against their own diet and allergens, until {_clock(group.closes_at)}. Then "
                 "lock_group_order puts everyone's dishes in the user's cart.",
-            )
+            ),
         ],
     )
 
