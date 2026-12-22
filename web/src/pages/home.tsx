@@ -1,6 +1,7 @@
 import { Check, Pause, Play } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { AccountMenu } from "../components/account-menu";
 import { SkipLink } from "../components/app-layout";
 import { RuleList } from "../components/rule-list";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
@@ -58,10 +59,13 @@ export function HomePage() {
                 <Pause aria-hidden="true" size={18} fill="currentColor" strokeWidth={0} />
               )}
             </button>
-            <Link to="/connect">Connect Claude</Link>
-            <Link to={user ? "/chat" : "/login"} className={loading ? "invisible" : undefined}>
+            <Link to="/connect" className="home-connect">
+              Connect Claude
+            </Link>
+            <Link to={user ? "/chat" : "/login"} className={`home-enter ${loading ? "invisible" : ""}`}>
               {user ? "Open Twiggy" : "Log in"}
             </Link>
+            {user && <AccountMenu user={user} onDark />}
           </nav>
         </div>
       </header>

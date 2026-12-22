@@ -56,6 +56,11 @@
     font-weight: 700;
     letter-spacing: -0.035em;
   }
+  .home-top nav .home-enter {
+    padding-inline: 1.25rem;
+    border: 1.5px solid rgb(255 255 255 / 0.55);
+    border-radius: 999px;
+  }
   .home-pause {
     display: grid;
     place-items: center;
@@ -474,9 +479,13 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .home-top nav a:hover {
+    .home-top nav .home-connect:hover {
       text-decoration: underline;
       text-underline-offset: 6px;
+    }
+    .home-top nav .home-enter:hover {
+      border-color: #fff;
+      background: rgb(255 255 255 / 0.1);
     }
     .home-picks button:not([aria-pressed="true"]):hover {
       border-color: #fff;
@@ -563,6 +572,12 @@
     }
     .home > footer > .home-wide {
       grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* No room beside the account button. The link is also further down, and in its menu. */
+  @media (max-width: 560px) {
+    .home-top nav .home-connect {
+      display: none;
     }
   }
   @media (max-width: 380px) {

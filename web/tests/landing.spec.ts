@@ -93,6 +93,23 @@ test("signed in, the home page opens Twiggy", async ({ page }) => {
   await expect(page).toHaveURL(/\/chat$/);
 });
 
+test("the home page shows who is signed in, and logging out there brings back Log in", async ({ page }) => {
+  const email = await signUp(page, "home-out");
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Account: Asha" })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("link", { name: "Open Twiggy" })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  }
+  await page.getByRole("button", { name: "Account: Asha" }).click();
+  await expect(page.getByText(email)).toBeVisible();
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByRole("button", { name: "Account: Asha" })).toHaveCount(0);
+  await page.getByRole("banner").getByRole("link", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+});
+
 test("an address that is not a page says so", async ({ page }) => {
   await page.goto("/no-such-page");
   await expect(page.getByRole("heading", { name: "This page isn't here" })).toBeVisible();

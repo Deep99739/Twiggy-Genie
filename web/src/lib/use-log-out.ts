@@ -12,7 +12,7 @@ export function useLogOut() {
     setBusy(true);
     setError(null);
     try {
-      await logout(); // the page's guard then shows the login page
+      await logout(); // a signed-in page then shows the login page; the home page shows Log in
     } catch (e) {
       setError(errorMessage(e, "Couldn't log you out. Try again."));
       setBusy(false);
