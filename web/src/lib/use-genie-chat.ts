@@ -6,7 +6,7 @@
 // which builds the stored part itself from the order id).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, failureMessage, reportUnauthorized } from "./api";
+import { ApiError, api, errorMessage, failureMessage, reportUnauthorized } from "./api";
 import type { GenieEvent, Part, Turn } from "./genie-types";
 import { readSse } from "./sse";
 
@@ -46,17 +46,65 @@ export function claimsUnplacedOrder(parts: Part[]): boolean {
   return PLACED_CLAIM.test(text) && !parts.some((p) => p.type === "order");
 }
 
-/** The one preview that can still be confirmed: the last one shown, with no order after it. */
+/** A preview card's status. "active": it can be confirmed. "ordered": an order came after
+ * it. "earlier": it was shown before the latest turn (or before another preview), and
+ * the user asks Genie to show it again. */
+export type PreviewStatus = "active" | "earlier" | "ordered";
+
+/** The one preview that can still be confirmed: the last one in the latest turn, with no
+ * order after it. A typed yes confirms only the turn just before it, so the card follows
+ * the same rule: once a newer turn starts, an older preview is not confirmable here. */
 export function activePreview(turns: Turn[]): Part | null {
-  for (let t = turns.length - 1; t >= 0; t--) {
-    const parts = turns[t]?.parts ?? [];
-    for (let p = parts.length - 1; p >= 0; p--) {
-      const part = parts[p];
-      if (part?.type === "order") return null;
-      if (part?.type === "preview") return part;
-    }
+  const parts = turns.at(-1)?.parts ?? [];
+  for (let p = parts.length - 1; p >= 0; p--) {
+    const part = parts[p];
+    if (part?.type === "order") return null;
+    if (part?.type === "preview") return part;
   }
   return null;
+}
+
+/** Every preview part's status (see `PreviewStatus`). */
+export function previewStatuses(turns: Turn[]): Map<Part, PreviewStatus> {
+  const statuses = new Map<Part, PreviewStatus>();
+  let waiting: Part[] = []; // previews with no order after them yet
+  for (const turn of turns) {
+    for (const part of turn.parts) {
+      if (part.type === "preview") waiting.push(part);
+      if (part.type === "order") {
+        for (const shown of waiting) statuses.set(shown, "ordered");
+        waiting = [];
+      }
+    }
+  }
+  const active = activePreview(turns);
+  for (const shown of waiting) statuses.set(shown, shown === active ? "active" : "earlier");
+  return statuses;
+}
+
+/** "New chat": clear the conversation on the server, then `afterClear`. Resolves to the
+ * error to show, or null. */
+export async function resetConversation(reset: () => Promise<void>, afterClear: () => void): Promise<string | null> {
+  try {
+    await reset();
+  } catch (e) {
+    return errorMessage(e, "Couldn't clear the chat.");
+  }
+  afterClear();
+  return null;
+}
+
+/** The "New chat" button's state and action. */
+export function useChatReset(reset: () => Promise<void>, afterClear: () => void) {
+  const [resetting, setResetting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = useCallback(async () => {
+    setResetting(true);
+    setError(null);
+    setError(await resetConversation(reset, afterClear));
+    setResetting(false);
+  }, [reset, afterClear]);
+  return { resetting, error, reset: run };
 }
 
 /** POST /api/chat's body: `voice` only for a spoken message (the server then speaks back). */

@@ -1,4 +1,4 @@
-import { type FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, Fragment, useCallback, useEffect, useMemo, useRef } from "react";
 import { PageHeading } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
 import { OpeningChips } from "../components/opening-chips";
@@ -6,11 +6,10 @@ import { TurnView } from "../components/chat/message";
 import { MicButton } from "../components/chat/mic-button";
 import { Button } from "../components/ui/button";
 import { FormError } from "../components/ui/notice";
-import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { Order } from "../lib/genie-types";
 import { openingChips, suggestionChips } from "../lib/opening-chips";
-import { MAX_MESSAGE_CHARS, activePreview, useGenieChat } from "../lib/use-genie-chat";
+import { MAX_MESSAGE_CHARS, previewStatuses, useChatReset, useGenieChat } from "../lib/use-genie-chat";
 import { useLive } from "../lib/use-live";
 import { LiveOrders, useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
@@ -20,8 +19,6 @@ import { useVoiceComposer } from "../lib/use-voice-composer";
 export function ChatPage() {
   const chat = useGenieChat();
   const live = useLive();
-  const [resetError, setResetError] = useState<string | null>(null);
-  const [resetting, setResetting] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const { send, append, streaming } = chat;
@@ -52,20 +49,8 @@ export function ChatPage() {
     composer.submitDraft();
   }
 
-  async function onReset() {
-    setResetting(true);
-    setResetError(null);
-    try {
-      await chat.reset();
-      status.clear();
-    } catch (e) {
-      setResetError(e instanceof ApiError ? e.message : "Couldn't clear the chat.");
-    } finally {
-      setResetting(false);
-    }
-  }
-
-  const preview = activePreview(chat.turns);
+  const newChat = useChatReset(chat.reset, status.clear);
+  const previews = useMemo(() => previewStatuses(chat.turns), [chat.turns]);
   const lastIndex = chat.turns.length - 1;
   /** Status lines sit after the turns there were when they arrived. */
   const linesAfter = (count: number) =>
@@ -81,11 +66,16 @@ export function ChatPage() {
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
       <div className="flex max-w-[48rem] min-w-0 flex-1 flex-col">
         <PageHeading title="Chat with Genie" lede="Tell Genie what you feel like eating. Nothing is ordered until you confirm.">
-          <Button variant="secondary" onClick={onReset} busy={resetting} disabled={blocked || chat.turns.length === 0}>
+          <Button
+            variant="secondary"
+            onClick={newChat.reset}
+            busy={newChat.resetting}
+            disabled={blocked || chat.turns.length === 0}
+          >
             New chat
           </Button>
         </PageHeading>
-        <FormError>{resetError}</FormError>
+        <FormError>{newChat.error}</FormError>
         {chat.loadError && (
           <div className="mb-4 flex flex-col items-start gap-2">
             <FormError>{chat.loadError}</FormError>
@@ -118,7 +108,7 @@ export function ChatPage() {
                   latest={i === lastIndex}
                   live={streaming && i === lastIndex}
                   streaming={streaming}
-                  activePreview={preview}
+                  previews={previews}
                   onSend={composer.submit}
                   onPlaced={onPlaced}
                 />

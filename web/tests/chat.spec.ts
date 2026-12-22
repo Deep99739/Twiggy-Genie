@@ -258,6 +258,23 @@ test("a blocked dish shows a Blocked trace line and the alternatives", async ({ 
   await expect(alternatives).not.toContainText("Lemon Rice");
 });
 
+test("only the latest turn's preview can be confirmed; an older one says to ask again", async ({ page }) => {
+  await chatUser(page, "earlier");
+  await showPreview(page);
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Happy to help." }] });
+  await send(page, "thanks, one question first");
+  await expect(page.getByText("Happy to help.")).toBeVisible();
+
+  // A typed yes now would bind to nothing, so the card must not offer Confirm either.
+  const earlier = "This preview is from earlier — ask Genie to show it again.";
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Order preview" })).toContainText(earlier);
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Order preview" })).toContainText(earlier);
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+  expect(await orderCount(page)).toBe(0);
+});
+
 test("typed 'yes' works the same as the button", async ({ page }) => {
   await chatUser(page, "yes");
   await showPreview(page);

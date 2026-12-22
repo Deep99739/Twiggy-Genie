@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib/genie-types";
 import { groupFromResult, outsideProfileWarnings } from "../../lib/group";
-import { NOT_PLACED_WARNING, claimsUnplacedOrder } from "../../lib/use-genie-chat";
+import { isTrimmed } from "../../lib/results";
+import { NOT_PLACED_WARNING, type PreviewStatus, claimsUnplacedOrder } from "../../lib/use-genie-chat";
 import { ClarifyChips } from "./clarify-chips";
 import { ConfirmCard } from "./confirm-card";
 import { DishList } from "./dish-card";
@@ -21,7 +22,8 @@ export interface TurnViewProps {
   live: boolean;
   /** Any turn is streaming (cards wait for it). */
   streaming: boolean;
-  activePreview: Part | null;
+  /** Each preview's status: only the latest turn's last one can be confirmed. */
+  previews: ReadonlyMap<Part, PreviewStatus>;
   onSend: (text: string) => void;
   onPlaced: (order: Order) => void;
 }
@@ -41,6 +43,7 @@ interface ResultCardsProps {
 /** Cards for what a tool returned: restaurants, menu dishes, a blocked dish's alternatives,
  * a group order and the server's warnings about it. */
 function ResultCards({ name, result, streaming, onSend }: ResultCardsProps) {
+  if (isTrimmed(result)) return null; // an old turn's result, cut to {ok, code}
   if (name === "start_group_order" || name === "get_group_order") {
     const group = groupFromResult(result);
     if (group) return <GroupCard key={group.code} initial={group} disabled={streaming} onSend={onSend} />;
@@ -86,7 +89,7 @@ function ResultCards({ name, result, streaming, onSend }: ResultCardsProps) {
 }
 
 /** One exchange: what the user said, then Genie's reply as the stream showed it. */
-export function TurnView({ turn, latest, live, streaming, activePreview, onSend, onPlaced }: TurnViewProps) {
+export function TurnView({ turn, latest, live, streaming, previews, onSend, onPlaced }: TurnViewProps) {
   const ends = new Map<string, Extract<Part, { type: "tool_end" }>>();
   for (const part of turn.parts) if (part.type === "tool_end") ends.set(part.id, part);
 
@@ -121,7 +124,7 @@ export function TurnView({ turn, latest, live, streaming, activePreview, onSend,
             preview={part.preview}
             stage={part.stage}
             limit={part.limit}
-            active={part === activePreview}
+            status={previews.get(part) ?? "earlier"}
             disabled={streaming}
             onPlaced={onPlaced}
             onRefresh={() => onSend("show me the updated order")}

@@ -1,4 +1,5 @@
 import type { Order, PreviewData, PreviewLimit, PreviewStage } from "../../lib/genie-types";
+import type { PreviewStatus } from "../../lib/use-genie-chat";
 import { lineFor, outsideProfileWarnings, splitByPerson } from "../../lib/group";
 import { formatRupees } from "../../lib/profile";
 import { usePlaceOrder } from "../../lib/use-place-order";
@@ -10,8 +11,8 @@ interface ConfirmCardProps {
   stage: PreviewStage;
   /** The server's placement-time limit, on a confirm_again preview from a yes. */
   limit?: PreviewLimit;
-  /** Only the latest preview with no order after it can be confirmed. */
-  active: boolean;
+  /** Only the latest turn's last preview, with no order after it, can be confirmed. */
+  status: PreviewStatus;
   /** A turn is streaming: wait for it before ordering. */
   disabled: boolean;
   onPlaced: (order: Order) => void;
@@ -19,10 +20,11 @@ interface ConfirmCardProps {
 }
 
 /** The priced cart the server previewed, and the only button that orders it. */
-export function ConfirmCard({ preview, stage, limit, active, disabled, onPlaced, onRefresh }: ConfirmCardProps) {
+export function ConfirmCard({ preview, stage, limit, status, disabled, onPlaced, onRefresh }: ConfirmCardProps) {
   const { step, busy, error, place, question, ackButton } = usePlaceOrder(preview, stage, onPlaced, limit);
   const p = preview.order_preview;
-  const live = active && step.kind !== "placed";
+  const live = status === "active" && step.kind !== "placed";
+  const earlier = status === "earlier" && step.kind !== "placed";
   const total = formatRupees(step.kind === "acknowledge" ? step.total : p.bill.total);
   const split = splitByPerson(p.lines);
   const warnings = outsideProfileWarnings(preview.messages);
@@ -75,6 +77,7 @@ export function ConfirmCard({ preview, stage, limit, active, disabled, onPlaced,
         To {p.deliver_to.label}, {p.deliver_to.line} · about {p.eta_minutes} min
       </p>
 
+      {earlier && <p className="text-sm text-muted">This preview is from earlier — ask Genie to show it again.</p>}
       {live && step.kind === "confirm" && (
         <div>
           <Button busy={busy} disabled={disabled} onClick={place}>
