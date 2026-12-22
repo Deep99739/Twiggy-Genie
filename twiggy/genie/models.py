@@ -631,6 +631,15 @@ _FALLBACK_ERRORS = (
 # 413: Groq's answer to a request above the model's tokens per minute; 429: every key is
 # cooling down.
 _FALLBACK_STATUSES = frozenset({401, 403, 404, 408, 413, 429})
+# Groq answers 400 when its own model writes something it cannot parse. The request was fine.
+_GARBLED_OUTPUT_CODES = frozenset({"output_parse_failed", "tool_use_failed"})
+
+
+def _is_garbled_output(error: ModelAPIError) -> bool:
+    body = error.body if isinstance(error, ModelHTTPError) else None
+    details = body.get("error") if isinstance(body, dict) else None
+    code = details.get("code") if isinstance(details, dict) else None
+    return isinstance(code, str) and code in _GARBLED_OUTPUT_CODES
 
 
 def should_fall_back(error: Exception) -> bool:
@@ -640,13 +649,14 @@ def should_fall_back(error: Exception) -> bool:
     statuses in `_FALLBACK_STATUSES`, and any other `ModelAPIError` that is not a rejected
     request. That includes `ModelEmptyResponseError` and `ModelInvalidResponseError` (a
     response with nothing in it, or one that does not fit the API), which another model may
-    well answer. Does not fall back on a request the provider refuses as invalid (400, 422,
-    `ModelRequestRejectedError`), nor on anything that is not a `ModelAPIError`: a bug, or a
-    plain `UnexpectedModelBehavior` from the model's output.
+    well answer, and Groq's 400 for output of its own it cannot parse. Does not fall back on
+    a request the provider refuses as invalid (400, 422, `ModelRequestRejectedError`), nor on
+    anything that is not a `ModelAPIError`: a bug, or a plain `UnexpectedModelBehavior` from
+    the model's output.
     """
     if not isinstance(error, ModelAPIError):
         return False  # a bug, or the model's output: not the provider's trouble
-    if isinstance(error, _FALLBACK_ERRORS):
+    if isinstance(error, _FALLBACK_ERRORS) or _is_garbled_output(error):
         falls_back = True
     elif isinstance(error, ModelHTTPError):
         falls_back = error.status_code >= 500 or error.status_code in _FALLBACK_STATUSES
@@ -691,8 +701,8 @@ def _note_served(name: str | None) -> None:
 
 class ServedFallbackModel(FallbackModel):
     """A `FallbackModel` that notes which of its models answered (see `served_models`), and
-    skips a model for SLOW_MODEL_REST_SECONDS after it gave no first event in time. The last
-    model is never skipped, so there is always one to ask."""
+    moves a model to the end of the chain for SLOW_MODEL_REST_SECONDS after it gave no answer
+    in time: not waited for again at once, but still there if every other model fails."""
 
     def __init__(self, *models: Model) -> None:
         self._rests_until: dict[str, float] = {}
@@ -703,13 +713,14 @@ class ServedFallbackModel(FallbackModel):
             self._rests_until[error.model_name] = time.monotonic() + SLOW_MODEL_REST_SECONDS
         return should_fall_back(error)
 
-    def _without_resting(self) -> FallbackModel | None:
-        """The chain without the models that are resting; None when none is."""
+    def _resting_last(self) -> FallbackModel | None:
+        """The chain with the models that are resting at its end; None when none is."""
         now = time.monotonic()
-        ready = [m for m in self.models[:-1] if self._rests_until.get(m.model_name, 0.0) <= now]
-        if len(ready) == len(self.models) - 1:
+        resting = [m for m in self.models if self._rests_until.get(m.model_name, 0.0) > now]
+        if not resting:
             return None
-        return FallbackModel(*ready, self.models[-1], fallback_on=self._falls_back)
+        ready = [m for m in self.models if m not in resting]
+        return FallbackModel(*ready, *resting, fallback_on=self._falls_back)
 
     async def request(
         self,
@@ -717,8 +728,8 @@ class ServedFallbackModel(FallbackModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        shorter = self._without_resting()
-        ask = shorter.request if shorter is not None else super().request
+        reordered = self._resting_last()
+        ask = reordered.request if reordered is not None else super().request
         response = await ask(messages, model_settings, model_request_parameters)
         _note_served(response.model_name)
         return response
@@ -731,8 +742,8 @@ class ServedFallbackModel(FallbackModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        shorter = self._without_resting()
-        ask = shorter.request_stream if shorter is not None else super().request_stream
+        reordered = self._resting_last()
+        ask = reordered.request_stream if reordered is not None else super().request_stream
         async with ask(messages, model_settings, model_request_parameters, run_context) as stream:
             _note_served(stream.model_name)
             yield stream

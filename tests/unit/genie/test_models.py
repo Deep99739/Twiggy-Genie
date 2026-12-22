@@ -852,6 +852,11 @@ def category_error(category: Any, status: int) -> ModelHTTPError:
         # A request the provider refuses as invalid fails the same way on the fallback.
         (ModelHTTPError(400, "primary"), False),
         (ModelHTTPError(422, "primary"), False),
+        # Groq's 400 for its own model's garbled output: the request was fine.
+        (ModelHTTPError(400, "primary", body={"error": {"code": "output_parse_failed"}}), True),
+        (ModelHTTPError(400, "primary", body={"error": {"code": "tool_use_failed"}}), True),
+        (ModelHTTPError(400, "primary", body={"error": {"code": "other"}}), False),
+        (ModelHTTPError(400, "primary", body={"error": "text"}), False),
         (ModelRequestRejectedError("primary", "invalid tool schema"), False),
         (UnexpectedModelBehavior("bad output"), False),
         (RuntimeError("a bug"), False),
@@ -1028,6 +1033,43 @@ async def test_a_model_that_was_too_slow_is_skipped_for_a_while(monkeypatch: pyt
     # It is tried again once its rest is over.
     await asyncio.sleep(0.5)
     assert "primary" in await ask()
+
+
+async def test_a_resting_model_is_still_the_last_resort():
+    """Slow is better than nothing: with every other model failing, the slow one is asked."""
+    calls: list[str] = []
+    slow_now = True
+
+    async def sometimes_stuck(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | DeltaToolCalls]:
+        calls.append("slow")
+        if slow_now:
+            await asyncio.sleep(30)
+        yield "here at last"
+
+    async def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("streamed only")  # pragma: no cover
+
+    slow = FunctionModel(
+        never,
+        stream_function=sometimes_stuck,
+        model_name="slow",
+        settings={"first_event_timeout": 0.05},
+    )
+    chain = with_fallback(slow, _failing(429, calls))
+    agent = Agent(chain)
+
+    async def ask() -> str:
+        async with agent.run_stream("hi") as run:
+            return await run.get_output()
+
+    with pytest.raises(FallbackExceptionGroup):
+        await ask()
+    slow_now = False
+    calls.clear()
+    assert await ask() == "here at last"
+    assert calls == ["primary", "slow"]
 
 
 def test_built_models_wait_a_bounded_time_for_their_first_event(pool: KeyPool):
