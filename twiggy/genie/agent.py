@@ -38,8 +38,9 @@ The models are GENIE_INTENT_MODEL and GENIE_MODEL, each backed by its fallback s
 (see twiggy.genie.models): a provider error on the first is retried on the fallback before
 anything has streamed. `usage.model` names the model that answered the turn's last call.
 
-An exception anywhere ends the turn with a generic `error` (the details go to the log);
-the turn is still stored and `done` still comes last.
+An exception anywhere, or the turn running past TURN_DEADLINE_SECONDS, ends the turn with
+a generic `error` (the details go to the log); the turn is still stored and `done` still
+comes last.
 
 Database sessions are short and never span a model call or a tool call: the tool calls go
 over HTTP to this same server, which needs pool connections of its own to answer them.
@@ -98,6 +99,9 @@ from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 
 logger = logging.getLogger(__name__)
 
+# A whole turn, model calls and tool calls together, ends with a generic error past this
+# (the turn is still stored). Well above a normal turn; it bounds a provider that stalls.
+TURN_DEADLINE_SECONDS = 120.0
 # The model gets at most this many calls per turn; past it the turn ends with a notice.
 MODEL_CALL_LIMIT = 12
 # Tool results that refuse something (an allergen, a closed restaurant) reach the model as
@@ -111,10 +115,17 @@ OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
 ORDER_PLACED = "Order placed. I'll keep you posted here."
 ALREADY_PLACED = "That order is already placed. I'll keep you posted here."
+# A "no" to a preview that was already placed, worded by what the order is now.
 ALREADY_PLACED_ON_NO = (
     "That order is already placed. You can still cancel it from your orders until it "
     "leaves the restaurant."
 )
+PLACED_ON_NO_BY_STATUS = {
+    "OUT_FOR_DELIVERY": "That order is already placed and on its way, so it can't be cancelled.",
+    "DELIVERED": "That order was already placed, and it has been delivered.",
+    "CANCELLED": "That order was already placed, and it has since been cancelled.",
+}
+PLACED_ON_NO_UNKNOWN = "That order is already placed. You'll find it in your orders."
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
 # A preview can be superseded for several reasons (a newer preview, a changed address, a
@@ -205,6 +216,17 @@ def place_failure_text(error: dict[str, Any]) -> str:
     if error.get("code") == "quote_stale" and reason == "address_changed":
         return ADDRESS_CHANGED
     return PLACE_FAILURES.get(str(error.get("code")), PLACE_FAILED)
+
+
+def already_placed_on_no(order: dict[str, Any] | None) -> str:
+    """What a "no" to an already-placed preview says, from the order as track_order reads
+    it now: cancel is offered only while the order is still cancellable. None (the order
+    could not be read): no promise either way."""
+    if order is None:
+        return PLACED_ON_NO_UNKNOWN
+    if order.get("cancellable") is True:
+        return ALREADY_PLACED_ON_NO
+    return PLACED_ON_NO_BY_STATUS.get(str(order.get("status")), PLACED_ON_NO_UNKNOWN)
 
 
 def _join(names: Sequence[str]) -> str:
@@ -496,12 +518,14 @@ class _Turn:
     ) -> AsyncIterator[dict[str, Any]]:
         """The order the shown preview already placed, as the server reports it now."""
         result = await tw.call("track_order", order_id=order_id)
+        order: dict[str, Any] | None = None
         if result.get("ok") is True:
+            order = result["order"]
             yield ev.order(result["order"])
         else:
             code = (result.get("error") or {}).get("code")
             logger.warning("could not read back a placed order for the chat (%s)", code)
-        yield ev.text(ALREADY_PLACED if reply == "yes" else ALREADY_PLACED_ON_NO)
+        yield ev.text(ALREADY_PLACED if reply == "yes" else already_placed_on_no(order))
 
     async def _place(
         self, tw: TwiggyConnection, snap: _Snapshot, pending: PendingQuote, prev: _Previous
@@ -672,17 +696,25 @@ async def _drive(
 ) -> None:
     """Play the turn to the end, whatever happens; `done` is always the last event.
 
+    The turn gets TURN_DEADLINE_SECONDS in all; past it, it ends with the generic error
+    and is stored like any other failed turn.
+
     With `voice`, one `speech` event comes just before `done`, derived from the turn's
     parts; it is not recorded, so it is never stored.
     """
     try:
+        deadline = asyncio.timeout(TURN_DEADLINE_SECONDS)
         try:
-            with served_models(turn.served):
-                async with connect_twiggy(turn.user_id, turn.now) as tw:
-                    async for event in turn.play(tw):
-                        emit(turn.record(event))
+            async with deadline:
+                with served_models(turn.served):
+                    async with connect_twiggy(turn.user_id, turn.now) as tw:
+                        async for event in turn.play(tw):
+                            emit(turn.record(event))
         except Exception:
-            logger.exception("a Genie turn failed")
+            if deadline.expired():
+                logger.warning("a Genie turn passed its %.0f s deadline", TURN_DEADLINE_SECONDS)
+            else:
+                logger.exception("a Genie turn failed")
             emit(turn.record(ev.error(GENERIC_ERROR)))
         if turn.serving_model is not None:
             logger.info("a Genie turn was served by %s", turn.serving_model)

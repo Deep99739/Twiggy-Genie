@@ -11,12 +11,18 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
-from twiggy.genie.agent import _agent, _Tools, _Turn  # pyright: ignore[reportPrivateUsage]
+from twiggy.genie.agent import (  # pyright: ignore[reportPrivateUsage]
+    _agent,
+    _Tools,
+    _Turn,
+    already_placed_on_no,
+)
 
 CALLS = [("add_to_cart", {"dish_id": "D0001"}), ("add_to_cart", {"dish_id": "D0002"})]
 
@@ -135,3 +141,27 @@ def test_usage_names_the_model_that_served_the_last_call():
     assert turn.serving_model == "genie"
     turn.served.append("openai/gpt-oss-120b")
     assert turn.usage_event()["model"] == "openai/gpt-oss-120b"
+
+
+# --- a "no" to a preview that was already placed ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("order", "says", "never"),
+    [
+        ({"status": "PLACED", "cancellable": True}, "You can still cancel it", None),
+        ({"status": "PREPARING", "cancellable": True}, "You can still cancel it", None),
+        ({"status": "OUT_FOR_DELIVERY", "cancellable": False}, "on its way", "still cancel"),
+        ({"status": "DELIVERED", "cancellable": False}, "delivered", "still cancel"),
+        ({"status": "CANCELLED", "cancellable": False}, "cancelled", "still cancel"),
+        (None, "your orders", "still cancel"),  # track_order failed: no promise either way
+    ],
+)
+def test_a_no_to_a_placed_order_is_worded_by_its_real_status(
+    order: dict[str, Any] | None, says: str, never: str | None
+):
+    text = already_placed_on_no(order)
+    assert text.startswith("That order")
+    assert says in text
+    if never is not None:
+        assert never not in text

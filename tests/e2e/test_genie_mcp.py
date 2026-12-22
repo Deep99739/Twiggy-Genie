@@ -4,8 +4,10 @@ The live server checks internal tokens against its own wall clock, so these test
 with the real time, not the frozen `clock` fixture (whose instant has long passed).
 """
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -15,10 +17,12 @@ from mcp.shared.exceptions import MCPError
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from tests.e2e.conftest import EvalUser
+from twiggy.db.models import ChatTurn
 from twiggy.db.models import Profile as ProfileRow
+from twiggy.genie import agent as agent_module
 from twiggy.genie.agent import run_turn
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, connect_twiggy
 from twiggy.genie.models import MockStep, MockToolCall, mock_model
@@ -160,6 +164,12 @@ async def test_an_unknown_user_cannot_connect():
 
 # --- the usual, as the model sees it ---------------------------------------------------------
 
+ORDER_INTENT = {
+    "kind": "order",
+    "has_target": True,
+    "has_constraints": False,
+    "refers_to_previous": False,
+}
 REORDER_INTENT = {
     "kind": "reorder",
     "has_target": False,
@@ -230,3 +240,47 @@ async def test_the_prompt_carries_the_usual_and_drops_it_with_memory_off(
         )
         await s.commit()
     assert await _usual_in_prompt(eval_user.user_id, sessionmaker) is None
+
+
+# --- the turn deadline -----------------------------------------------------------------------
+
+
+async def test_a_stalled_model_ends_at_the_deadline_with_a_generic_error_and_is_saved(
+    eval_user: EvalUser,
+    allow_mock_models: None,
+    sessionmaker: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(agent_module, "TURN_DEADLINE_SECONDS", 1.0)
+
+    async def stalls(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        await asyncio.sleep(60)
+        yield "too late"  # pragma: no cover
+
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("streamed only")  # pragma: no cover
+
+    intent = mock_model(
+        [MockStep(tool_calls=[MockToolCall(name="final_result", args=ORDER_INTENT)])]
+    )
+    started = time.monotonic()
+    events = [
+        event
+        async for event in run_turn(
+            user_id=eval_user.user_id,
+            message="a masala dosa please",
+            now=wall_clock,
+            model=FunctionModel(never, stream_function=stalls),
+            intent_model=intent,
+            sessionmaker=sessionmaker,
+        )
+    ]
+    assert time.monotonic() - started < 15
+    assert [e["type"] for e in events][-3:] == ["error", "usage", "done"]
+    assert events[-3]["message"] == agent_module.GENERIC_ERROR
+    async with sessionmaker() as s:
+        saved = (
+            await s.execute(select(ChatTurn).where(ChatTurn.user_id == eval_user.user_id))
+        ).scalar_one()
+    assert saved.user_text == "a masala dosa please"
+    assert any(p.get("type") == "error" for p in saved.parts)

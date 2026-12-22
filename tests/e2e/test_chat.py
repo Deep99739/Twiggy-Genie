@@ -535,6 +535,21 @@ async def test_no_after_confirming_over_rest_does_not_deny_the_order(
     assert len(await orders(token)) == 1
 
 
+async def test_no_to_an_order_cancelled_since_does_not_offer_to_cancel_it(
+    chat: Chat, token: str, rest: Any
+):
+    shown = await previewed(chat, token)
+    confirmation_id = shown.of("preview")[0]["preview"]["confirmation_id"]
+    r = await rest(token, "POST", "/api/v1/orders", json={"confirmation_id": confirmation_id})
+    assert r.status_code == 200, r.text
+    order_id = r.json()["order"]["order_id"]
+    r = await rest(token, "POST", f"/api/v1/orders/{order_id}/cancel")
+    assert r.status_code == 200, r.text
+    t = await chat(token, "no")
+    assert "cancelled" in t.text and "still cancel" not in t.text
+    assert [o["order"]["status"] for o in t.of("order")] == ["CANCELLED"]
+
+
 async def test_a_superseded_preview_still_gets_the_stale_notice(
     chat: Chat, token: str, orders: Orders, rest: Any
 ):
