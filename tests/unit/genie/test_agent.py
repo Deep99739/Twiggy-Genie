@@ -181,6 +181,8 @@ def test_a_no_to_a_placed_order_is_worded_by_its_real_status(
         ([{"type": "clarify", "question": "Which one?", "chips": []}], True),
         ([{"type": "text", "text": "None here. "}, {"type": "text", "text": "Another?\n"}], True),
         ([{"type": "text", "text": "Another? Tell me."}], False),
+        ([{"type": "text", "text": "None here. I can add the kulfi if you’d like."}], True),
+        ([{"type": "text", "text": "Let me know which one. They are all mild."}], False),
         # "Shall I go ahead?" under a preview is about that order, which yes and no answer.
         ([{"type": "preview", "preview": {}}, {"type": "text", "text": "Shall I?"}], False),
     ],

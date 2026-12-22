@@ -637,7 +637,9 @@ _FALLBACK_ERRORS = (
 # cooling down.
 _FALLBACK_STATUSES = frozenset({401, 403, 404, 408, 413, 429})
 # Groq answers 400 when its own model writes something it cannot parse. The request was fine.
-_GARBLED_OUTPUT_CODES = frozenset({"output_parse_failed", "tool_use_failed"})
+_GARBLED_OUTPUT_CODES = frozenset(
+    {"output_parse_failed", "tool_use_failed", "json_validate_failed"}
+)
 
 
 def _is_garbled_output(error: ModelAPIError) -> bool:

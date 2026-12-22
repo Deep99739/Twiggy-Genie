@@ -50,6 +50,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -112,6 +113,8 @@ MODEL_CALL_LIMIT = 12
 # bad call ending the turn; MODEL_CALL_LIMIT bounds the whole loop either way.
 TOOL_RETRIES = 3
 HISTORY_TURNS = 20
+# "I can add that one if you'd like.": "go ahead" answers it as it would a question.
+_OFFER = re.compile(r"let me know|(?:if|would) you(?:['’]d| would)? like", re.IGNORECASE)
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
 ORDER_PLACED = "Order placed. I'll keep you posted here."
@@ -257,11 +260,15 @@ class _Previous:
 
     @property
     def asked(self) -> bool:
-        """Genie's last words were a question, its own or the model's, other than about a
-        preview (yes and no answer that one)."""
+        """Genie's last words were a question or an offer, its own or the model's, other than
+        about a preview (yes and no answer that one)."""
         if any(p.get("type") == "clarify" for p in self.parts):
             return True
-        return self.preview is None and self.assistant_text.rstrip().endswith("?")
+        text = self.assistant_text.rstrip()
+        last_sentence = re.split(r"(?<=[.!?])\s", text)[-1]
+        return self.preview is None and (
+            text.endswith("?") or _OFFER.search(last_sentence) is not None
+        )
 
     @property
     def offered_dishes(self) -> bool:

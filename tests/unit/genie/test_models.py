@@ -856,6 +856,7 @@ def category_error(category: Any, status: int) -> ModelHTTPError:
         # Groq's 400 for its own model's garbled output: the request was fine.
         (ModelHTTPError(400, "primary", body={"error": {"code": "output_parse_failed"}}), True),
         (ModelHTTPError(400, "primary", body={"error": {"code": "tool_use_failed"}}), True),
+        (ModelHTTPError(400, "primary", body={"error": {"code": "json_validate_failed"}}), True),
         (ModelHTTPError(400, "primary", body={"error": {"code": "other"}}), False),
         (ModelHTTPError(400, "primary", body={"error": "text"}), False),
         (ModelRequestRejectedError("primary", "invalid tool schema"), False),
