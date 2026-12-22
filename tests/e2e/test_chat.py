@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.e2e.conftest import EvalUser, MakeEvalUser, local_only, sign_up
 from twiggy.core.constants import CHAT_TURNS_PER_MINUTE
 from twiggy.db.models import ChatTurn
+from twiggy.genie.stream import fold_parts
 
 pytestmark = [local_only, pytest.mark.usefixtures("live_server")]
 
@@ -55,7 +56,7 @@ class Turn:
 
     @property
     def text(self) -> str:
-        return "".join(e["delta"] for e in self.of("text"))
+        return "".join(p["text"] for p in fold_parts(self.events) if p["type"] == "text")
 
 
 def parse_sse(body: str) -> list[dict[str, Any]]:
@@ -207,6 +208,33 @@ async def test_a_replacement_is_never_shown_without_a_word(chat: Chat, token: st
     honest = [*steps[:3], {"text": "No paneer biryani is available here, so here is a dosa."}]
     t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": honest})
     assert t.text == honest[-1]["text"]
+
+
+async def test_a_reply_that_breaks_off_is_taken_back_and_said_again(
+    chat: Chat, token: str, rest: Any
+):
+    """Gemini can answer 503 in the middle of a reply: "Every match was", and then nothing.
+    The turn goes on from the last finished step, so the dish is in the cart once."""
+    add = preview_steps()[:1]
+    broken = {"text": "I have added", "breaks_off": True}
+    t = await chat(token, "one dosa", {"intent": ORDER, "steps": [*add, broken, {"text": "Done."}]})
+    kinds = [e["type"] for e in t.events if e["type"] in {"text", "retract"}]
+    assert kinds == ["text", "retract", "text"]
+    assert t.tool_calls == ["add_to_cart"]
+    cart = (await rest(token, "GET", "/api/v1/cart")).json()["cart"]
+    assert cart["item_count"] == 1
+    turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
+    assert [p["text"] for p in turns[-1]["parts"] if p["type"] == "text"] == ["Done."]
+
+    # The next turn's history still holds the tool call that came before the break.
+    after = await chat(token, "thanks", {"intent": SMALLTALK, "steps": [{"text": "Any time."}]})
+    assert after.text == "Any time."
+
+
+async def test_a_reply_that_keeps_breaking_off_ends_in_an_error(chat: Chat, token: str):
+    broken = {"text": "I have", "breaks_off": True}
+    t = await chat(token, "one dosa", {"intent": ORDER, "steps": [broken] * 6}, expect_error=True)
+    assert len(t.of("error")) == 1 and len(t.of("retract")) == 2
 
 
 async def test_go_ahead_after_genies_own_question_is_acted_on(chat: Chat, token: str):

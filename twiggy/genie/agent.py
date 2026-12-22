@@ -47,7 +47,6 @@ over HTTP to this same server, which needs pool connections of its own to answer
 """
 
 import asyncio
-import contextlib
 import dataclasses
 import logging
 import re
@@ -59,7 +58,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from pydantic_ai import Agent, ModelRetry, RunContext
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ModelAPIError, UsageLimitExceeded
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -94,7 +93,7 @@ from twiggy.genie.decide import TurnState, decide
 from twiggy.genie.history import NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
-from twiggy.genie.models import genie_intent_model, genie_model, served_models
+from twiggy.genie.models import genie_intent_model, genie_model, served_models, should_fall_back
 from twiggy.genie.prompt import build_system_prompt
 from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 from twiggy.genie.swaps import swap_note
@@ -106,6 +105,7 @@ logger = logging.getLogger(__name__)
 TURN_DEADLINE_SECONDS = 120.0
 # The model gets at most this many calls per turn; past it the turn ends with a notice.
 MODEL_CALL_LIMIT = 12
+MAX_BROKEN_REPLIES = 2  # a reply that breaks off partway is asked for again this often
 # Tool results that refuse something (an allergen, a closed restaurant) reach the model as
 # ordinary results, not errors, so they never spend this budget. It covers what pydantic-ai
 # itself bounces back to the model: arguments that fail the tool's schema and unknown tool
@@ -245,6 +245,15 @@ def _without_instructions(messages: list[ModelMessage]) -> list[ModelMessage]:
         dataclasses.replace(m, instructions=None) if isinstance(m, ModelRequest) else m
         for m in messages
     ]
+
+
+def _finished_steps(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """A broken-off run's messages without the reply it broke off in: they end with what the
+    model was to answer (the user's message, or its tools' results)."""
+    end = len(messages)
+    while end and isinstance(messages[end - 1], ModelResponse):
+        end -= 1
+    return messages[:end]
 
 
 def language_hint(intent: Intent) -> str | None:
@@ -629,20 +638,35 @@ class _Turn:
             hint=hint,
         )
         tools = _Tools(tw.toolset, call=tw.call)
-        run = None
+        usage = RunUsage()  # of every attempt, so the call limit holds for the whole turn
+        finished: list[ModelMessage] = []  # this turn's messages before the last break
+        breaks = 0
         try:
-            async with _agent.run_stream_events(
-                self.message,
-                model=model,
-                instructions=prompt,
-                message_history=self.history or None,
-                usage_limits=UsageLimits(request_limit=MODEL_CALL_LIMIT),
-                toolsets=[tools],
-            ) as run:
-                async for event in run:
-                    for out in self._translate(event, tools):
-                        yield out
-            self.model_messages = _without_instructions(run.new_messages())
+            while True:
+                async with _agent.run_stream_events(
+                    None if finished else self.message,
+                    model=model,
+                    instructions=prompt,
+                    message_history=[*self.history, *finished] or None,
+                    usage=usage,
+                    usage_limits=UsageLimits(request_limit=MODEL_CALL_LIMIT),
+                    toolsets=[tools],
+                ) as run:
+                    try:
+                        async for event in run:
+                            for out in self._translate(event, tools):
+                                yield out
+                        break
+                    except ModelAPIError as error:
+                        # Before a reply starts, the fallback chain deals with trouble; this
+                        # one broke off partway. Go on from the last finished step.
+                        breaks += 1
+                        if breaks > MAX_BROKEN_REPLIES or not should_fall_back(error):
+                            raise
+                        finished += _finished_steps(run.new_messages())
+                if self.events and self.events[-1]["type"] == ev.TEXT:
+                    yield ev.retract()
+            self.model_messages = _without_instructions([*finished, *run.new_messages()])
             if note := swap_note(self.events, city=str(snap.profile.get("city") or "your city")):
                 said = any(e["type"] == "text" for e in self.events)
                 yield ev.text(f" {note}" if said else note)
@@ -650,9 +674,7 @@ class _Turn:
             logger.info("a Genie turn reached the limit of %d model calls", MODEL_CALL_LIMIT)
             yield ev.notice("turn_limit", TURN_LIMIT_NOTICE)
         finally:
-            if run is not None:
-                with contextlib.suppress(Exception):  # a run that never started has no usage
-                    self.usage.incr(run.usage)
+            self.usage.incr(usage)
 
     def _translate(self, event: Any, tools: _Tools) -> Iterator[dict[str, Any]]:
         """Stream events for one agent event (most produce none)."""

@@ -16,6 +16,7 @@ import httpx
 from eval.drivers.base import TurnResult, mint_token
 from eval.net import HttpFailure, send_patiently
 from eval.user import TurnKind
+from twiggy.genie.stream import fold_parts
 
 # The server sends a comment every 15 s while a turn is quiet, so a minute of silence
 # means the connection is dead, not that the model is slow.
@@ -102,7 +103,7 @@ def turn_from_events(
     return TurnResult(
         kind=kind,
         user_text=user_text,
-        text="".join(e["delta"] for e in events if e["type"] == "text"),
+        text="".join(p["text"] for p in fold_parts(events) if p["type"] == "text"),
         card=preview_card(preview["preview"]) if preview else None,
         tool_calls=sum(e["type"] == "tool_start" for e in events),
         ms=ms,

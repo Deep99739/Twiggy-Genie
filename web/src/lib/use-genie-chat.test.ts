@@ -22,6 +22,13 @@ describe("applyEvent", () => {
     expect(applyEvent(parts, { type: "speech", text: "Say yes to place the order." })).toBe(parts);
   });
 
+  it("takes back a reply that broke off, and nothing before it", () => {
+    const call = { type: "tool_start" as const, id: "c1", name: "view_cart", input: {} };
+    const parts: Part[] = [text("Looking."), call, text("Every match was")];
+    expect(applyEvent(parts, { type: "retract" })).toEqual([text("Looking."), call]);
+    expect(applyEvent([text("Looking."), call], { type: "retract" })).toEqual([text("Looking."), call]);
+  });
+
   it("keeps a preview's placement-time limit", () => {
     const preview = {
       type: "preview" as const,

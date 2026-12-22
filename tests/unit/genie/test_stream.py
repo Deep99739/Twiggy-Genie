@@ -50,6 +50,23 @@ def test_fold_parts():
     assert parts == [{"type": "text", "text": "Hi there"}]
 
 
+def test_a_retracted_reply_is_not_stored():
+    """The model broke off mid-sentence and answered again: only the second answer counts."""
+    call = {"type": "tool_start", "id": "c1", "name": "view_cart", "input": {}}
+    said = {"type": "text", "delta": "Looking."}
+    events = [said, call, {"type": "text", "delta": "Every match was"}, {"type": "retract"}]
+    assert fold_parts([*events, {"type": "text", "delta": "Every match has egg."}]) == [
+        {"type": "text", "text": "Looking."},
+        call,
+        {"type": "text", "text": "Every match has egg."},
+    ]
+    # Only words not yet followed by anything else are taken back.
+    assert fold_parts([said, call, {"type": "retract"}]) == [
+        {"type": "text", "text": "Looking."},
+        call,
+    ]
+
+
 def test_fold_parts_keeps_other_events_in_order_and_splits_text_around_them():
     events = [
         {"type": "text", "delta": "Looking"},

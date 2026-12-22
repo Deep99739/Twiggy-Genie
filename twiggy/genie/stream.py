@@ -4,6 +4,8 @@
 blank line, and carries a `type`:
 
     text        delta                              a piece of the reply
+    retract                                        drop the text since the last other event:
+                                                   the model broke off, and answers again
     tool_start  id, name, input                    a tool call begins
     tool_end    id, name, ok, result, ms           it ended; `result` is the tool's envelope
     clarify     question, chips                    Genie asked one question (and stops); the
@@ -26,16 +28,17 @@ blank line, and carries a `type`:
     done                                           always the last event
 
 A turn is stored as its events folded by `fold_parts`: consecutive `text` deltas become one
-`{"type": "text", "text": ...}` part, and `done` and `speech` are dropped (speech is derived
-from the stored parts, so it is never stored). The next turn reads these parts
-(the clarify, preview and tool results), so they are server data: the browser never sends
-them.
+`{"type": "text", "text": ...}` part, a `retract` removes the text just before it, and `done`
+and `speech` are dropped (speech is derived from the stored parts, so it is never stored). The
+next turn reads these parts (the clarify, preview and tool results), so they are server data:
+the browser never sends them.
 """
 
 import json
 from typing import Any
 
 TEXT = "text"
+RETRACT = "retract"
 DONE = "done"
 SPEECH = "speech"
 
@@ -53,6 +56,10 @@ def fold_parts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         kind = event.get("type")
         if kind in {DONE, SPEECH}:
             continue
+        if kind == RETRACT:
+            if parts and parts[-1].get("type") == TEXT:
+                parts.pop()
+            continue
         if kind == TEXT:
             if parts and parts[-1].get("type") == TEXT:
                 parts[-1] = {"type": TEXT, "text": parts[-1]["text"] + event["delta"]}
@@ -68,6 +75,10 @@ def fold_parts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def text(delta: str) -> dict[str, Any]:
     return {"type": TEXT, "delta": delta}
+
+
+def retract() -> dict[str, Any]:
+    return {"type": RETRACT}
 
 
 def tool_start(call_id: str, name: str, args: dict[str, Any]) -> dict[str, Any]:

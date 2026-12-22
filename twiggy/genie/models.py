@@ -837,11 +837,13 @@ class MockStep(BaseModel):
 
     With `primary_fails_with`, the mock is a fallback chain whose first model fails this
     call with that HTTP status; the fallback mock answers it (if the status falls back).
+    With `breaks_off`, a streamed answer fails with a 503 after its text.
     """
 
     text: str | None = None
     tool_calls: list[MockToolCall] = Field(default_factory=list)
     primary_fails_with: int | None = Field(default=None, ge=400, le=599)
+    breaks_off: bool = False
 
     @model_validator(mode="after")
     def _says_something(self) -> "MockStep":
@@ -906,6 +908,8 @@ class _Script:
         number, step = self._next()
         if step.text is not None:
             yield step.text
+        if step.breaks_off:
+            raise ModelHTTPError(503, "mock", body={"error": {"message": "scripted break"}})
         if step.tool_calls:
             yield {
                 i: DeltaToolCall(

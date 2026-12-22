@@ -33,6 +33,7 @@ const newKey = () => `turn-${++keys}`;
  * `speech` is for the ears only and is never shown. */
 export function applyEvent(parts: Part[], event: GenieEvent): Part[] {
   if (event.type === "done" || event.type === "speech") return parts;
+  if (event.type === "retract") return parts.at(-1)?.type === "text" ? parts.slice(0, -1) : parts;
   if (event.type === "text") {
     const last = parts.at(-1);
     if (last?.type === "text") return [...parts.slice(0, -1), { type: "text", text: last.text + event.delta }];

@@ -108,6 +108,8 @@ export interface Order {
 
 export type GenieEvent =
   | { type: "text"; delta: string }
+  /** The reply broke off: drop the text since the last other event. A new one follows. */
+  | { type: "retract" }
   | { type: "tool_start"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_end"; id: string; name: string; ok: boolean; result: Envelope; ms: number }
   | { type: "clarify"; question: string; chips: string[] }
@@ -123,7 +125,7 @@ export type GenieEvent =
 /** A stored part: the events folded (text deltas merged, `done` and `speech` dropped). */
 export type Part =
   | { type: "text"; text: string }
-  | Exclude<GenieEvent, { type: "text" } | { type: "done" } | { type: "speech" }>;
+  | Exclude<GenieEvent, { type: "text" } | { type: "retract" } | { type: "done" } | { type: "speech" }>;
 
 export interface Turn {
   /** Client-side key; stored turns have no id on the wire. */
