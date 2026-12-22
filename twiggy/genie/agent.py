@@ -27,7 +27,8 @@ The turn, in order (see `_Turn.play`):
 5. Read the intent. Allergies the user states are added to the profile first (never
    removed), with a notice.
 6. Ask or act (`decide`). Asking is one question, and stops the turn.
-7. Run the model with the system prompt, the last turns as history, the toolset (no
+7. Run the model with the system prompt, the last turns as history (the two most recent
+   whole, older ones as plain text, see twiggy.genie.history), the toolset (no
    ordering tools; a preview's confirmation id is removed from what it sees) and a cap
    of MODEL_CALL_LIMIT model calls. Tool calls the model makes in one step run one at a
    time, in its order (they share one cart).
@@ -88,6 +89,7 @@ from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import TurnState, decide
+from twiggy.genie.history import NO_REPLY, build_history
 from twiggy.genie.intent import parse_intent
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
 from twiggy.genie.models import genie_intent_model, genie_model, served_models
@@ -146,7 +148,6 @@ PLACE_FAILED = f"I couldn't place that order, {NOT_PLACED}"
 TURN_LIMIT_NOTICE = (
     "I stopped there: that needed more steps than one reply allows. Tell me how to carry on."
 )
-NO_REPLY = "(no reply)"
 # What the model reads in place of preview_order's own next_step, which names place_order.
 PREVIEW_NEXT_STEP = (
     "The app shows this preview to the user as a card. Say the total in one short sentence "
@@ -394,7 +395,8 @@ class _Turn:
         )
 
     async def _previous(self) -> _Previous:
-        """The previous turn's parts, and the last turns' model messages as history."""
+        """The previous turn's parts, and the last turns' model messages as history: the
+        last two whole, older ones as plain text within a cap (`build_history`)."""
         async with self.maker() as session:
             rows = (
                 await session.execute(
@@ -404,11 +406,13 @@ class _Turn:
                     .limit(HISTORY_TURNS)
                 )
             ).all()
+        turns: list[list[ModelMessage]] = []
         for _, stored in reversed(rows):
             try:
-                self.history.extend(ModelMessagesTypeAdapter.validate_python(stored))
+                turns.append(ModelMessagesTypeAdapter.validate_python(stored))
             except ValidationError:
                 logger.warning("skipping a stored chat turn whose messages no longer load")
+        self.history = build_history(turns)
         return _Previous(parts=list(rows[0].parts)) if rows else _Previous()
 
     # -- the turn
