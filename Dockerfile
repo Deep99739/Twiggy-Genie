@@ -28,11 +28,15 @@ COPY twiggy_genie_v1_Dataset ./twiggy_genie_v1_Dataset
 RUN uv sync --frozen --no-dev
 COPY --from=web /web/dist ./web/dist
 
+COPY --chmod=755 docker-entrypoint.sh ./
+
 RUN useradd --system --uid 10001 --home-dir /app twiggy
 USER twiggy
 
-# The host's proxy terminates TLS and sets X-Forwarded-*; one trusted hop. Secrets
-# (DATABASE_URL, INTERNAL_TOKEN_SECRET, model keys) come from the host's environment.
+# The host's proxy terminates TLS and sets X-Forwarded-*; one trusted hop. Set
+# FORWARDED_ALLOW_IPS to the proxy's addresses so uvicorn honours those headers (the
+# entrypoint refuses a wildcard). Secrets (DATABASE_URL, INTERNAL_TOKEN_SECRET, model
+# keys) and APP_URL come from the host's environment.
 ENV PATH="/app/.venv/bin:$PATH" \
     ENV=production \
     TRUSTED_PROXY_HOPS=1 \
@@ -40,4 +44,5 @@ ENV PATH="/app/.venv/bin:$PATH" \
     WEB_DIST_DIR=/app/web/dist \
     PORT=8000
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn --factory twiggy.api.app:create_app --host 0.0.0.0 --port \"$PORT\" --proxy-headers"]
+# Migrates (alembic upgrade head, idempotent), then execs uvicorn on $PORT.
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
