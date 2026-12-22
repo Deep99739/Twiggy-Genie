@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import make_url
+from sqlalchemy.exc import ArgumentError
 
 MIN_INTERNAL_SECRET_CHARS = 32
 MODEL_PROVIDERS = ("groq", "google")
@@ -29,6 +31,32 @@ def model_spec_is_valid(spec: str) -> bool:
 def model_spec_list(raw: str | None) -> list[str]:
     """A fallback setting's specs, in order: `a:x, b:y` -> ["a:x", "b:y"]. Blank: []."""
     return [spec.strip() for spec in (raw or "").split(",") if spec.strip()]
+
+
+def asyncpg_url(raw: str) -> str:
+    """A Postgres URL as its host gives it, made into one our driver takes.
+
+    Hosts such as Neon show libpq's form: `postgresql://…?sslmode=require&channel_binding=…`.
+    asyncpg calls the first setting `ssl` and has no second. A Neon pooler address becomes the
+    direct one: the app keeps its own pool, and a pooler that hands one connection to many
+    clients breaks asyncpg's prepared statements.
+    """
+    try:
+        url = make_url(raw)
+    except ArgumentError:
+        raise ValueError("not a database URL") from None
+    if url.drivername not in ("postgres", "postgresql", "postgresql+asyncpg"):
+        raise ValueError("must be a Postgres URL")
+    query = dict(url.query)
+    query.pop("channel_binding", None)
+    if (sslmode := query.pop("sslmode", None)) is not None:
+        query.setdefault("ssl", sslmode)
+    host = url.host
+    if host and host.endswith(".neon.tech"):
+        endpoint, dot, rest = host.partition(".")
+        host = endpoint.removesuffix("-pooler") + dot + rest
+    url = url.set(drivername="postgresql+asyncpg", host=host, query=query)
+    return url.render_as_string(hide_password=False)
 
 
 class Settings(BaseSettings):
@@ -78,6 +106,11 @@ class Settings(BaseSettings):
     # reprs, logs and validation errors.
     GROQ_API_KEYS: SecretStr | None = None
     GEMINI_API_KEYS: SecretStr | None = None
+
+    @field_validator("DATABASE_URL", "TEST_DATABASE_URL")
+    @classmethod
+    def _database_url(cls, value: str) -> str:
+        return asyncpg_url(value)
 
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod

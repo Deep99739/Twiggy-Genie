@@ -11,6 +11,8 @@ build/
 
 # Env
 .env
+.env.*
+!.env.example
 
 # Node / web
 node_modules/

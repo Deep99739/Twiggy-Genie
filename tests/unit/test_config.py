@@ -231,6 +231,42 @@ def test_create_app_fails_fast_when_misconfigured(production_env: None):
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 
 
+NEON = "ep-cool-1.ap-southeast-1.aws.neon.tech/neondb"
+
+
+@pytest.mark.parametrize(
+    ("given", "used"),
+    [
+        # As Neon shows it: libpq's scheme and settings, which asyncpg does not take.
+        (
+            f"postgresql://app:p%40ss@{NEON}?sslmode=require&channel_binding=require",
+            f"postgresql+asyncpg://app:p%40ss@{NEON}?ssl=require",
+        ),
+        (f"postgres://app:pw@{NEON}", f"postgresql+asyncpg://app:pw@{NEON}"),
+        # Neon's pooler shares prepared statements between clients; the app has its own pool.
+        (
+            "postgresql://app:pw@ep-cool-1-pooler.ap-southeast-1.aws.neon.tech/neondb",
+            f"postgresql+asyncpg://app:pw@{NEON}",
+        ),
+        ("postgresql+asyncpg://localhost/twiggy_dev", "postgresql+asyncpg://localhost/twiggy_dev"),
+        (
+            "postgresql+asyncpg://postgres:postgres@localhost:5432/twiggy_test",
+            "postgresql+asyncpg://postgres:postgres@localhost:5432/twiggy_test",
+        ),
+    ],
+)
+def test_a_database_url_works_as_its_host_gives_it(given: str, used: str):
+    settings = Settings(_env_file=None, DATABASE_URL=given, TEST_DATABASE_URL=given)  # pyright: ignore[reportCallIssue]
+    assert (used, used) == (settings.DATABASE_URL, settings.TEST_DATABASE_URL)
+
+
+def test_a_bad_database_url_is_refused_without_showing_it():
+    for bad in ("not a url s3cret", "mysql://app:s3cret@db.example.com/x"):
+        with pytest.raises(ValidationError) as refused:
+            Settings(_env_file=None, DATABASE_URL=bad)  # pyright: ignore[reportCallIssue]
+        assert "DATABASE_URL" in str(refused.value) and "s3cret" not in str(refused.value)
+
+
 def test_env_example_documents_every_setting():
     text = ENV_EXAMPLE.read_text()
     assigned = set(re.findall(r"^(?:# )?([A-Z][A-Z0-9_]*)=", text, flags=re.MULTILINE))
