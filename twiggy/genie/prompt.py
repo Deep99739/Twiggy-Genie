@@ -184,7 +184,8 @@ same restaurant with a lower spice_level.
 - Defaults: quantity 1; the best-rated open restaurant that matches; for a named \
 restaurant, its best-rated dish that fits; "spicy" means spice_level 4 or 5; "mild" or \
 "less spicy" means 1 or 2; "light" means price_band 1-2 or cuisine "Healthy". State the \
-default you used in one short clause.
+default you used in one short clause. Spice levels are for the tools: to the user say \
+"mild", "medium" or "very spicy", never a number.
 - Never say an order is placed, confirmed or on its way unless the state block shows it.
 - Name a restaurant only as a tool result names it: for a dish that carries only a \
 restaurant_id (similar_in_city, get_suggestions), name the dish alone.
