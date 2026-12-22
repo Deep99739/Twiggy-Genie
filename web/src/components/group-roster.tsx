@@ -1,7 +1,7 @@
 import { pictured } from "../lib/dishes";
 import type { GroupView } from "../lib/group";
 import { formatRupees } from "../lib/profile";
-import { Plate } from "./ui/plate";
+import { DishPhoto } from "./ui/dish-photo";
 
 /** Who has joined a group order and what each has picked. Names are guest-typed: plain text. */
 export function GroupRoster({ group }: { group: GroupView }) {
@@ -10,7 +10,7 @@ export function GroupRoster({ group }: { group: GroupView }) {
     <ul aria-label="Who's in">
       {group.members.map((m, i) => (
         <li key={i} className="flex items-center gap-4 border-t border-line py-3 first:border-t-0">
-          <Plate name={pictured(m.items.map((it) => it.name))} className="size-12" />
+          <DishPhoto name={pictured(m.items.map((it) => it.name))} className="size-12 rounded-[0.625rem]" />
           <div className="min-w-0 flex-1">
             <p>
               <span data-testid="member-name" className="font-semibold">

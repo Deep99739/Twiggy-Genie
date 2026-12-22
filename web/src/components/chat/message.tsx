@@ -3,13 +3,15 @@ import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib
 import { groupFromResult, outsideProfileWarnings } from "../../lib/group";
 import { isTrimmed } from "../../lib/results";
 import { NOT_PLACED_WARNING, type PreviewStatus, claimsUnplacedOrder } from "../../lib/use-genie-chat";
-import { RestaurantList } from "../restaurant-row";
+import { RestaurantTiles } from "../restaurant-row";
+import { Mark } from "../ui/brand";
 import { ClarifyChips } from "./clarify-chips";
 import { ConfirmCard } from "./confirm-card";
 import { DishList } from "./dish-card";
 import { GroupCard } from "./group-card";
 import { ChatNotice } from "./notice";
 import { OrderCard } from "./order-card";
+import { ReplyText } from "./reply-text";
 import { type TraceCall, ToolTrace } from "./tool-trace";
 
 const MENU_DISHES_SHOWN = 6;
@@ -60,28 +62,26 @@ function ResultCards({ name, result, streaming, onSend }: ResultCardsProps) {
     );
   }
   if (name === "search_restaurants" && result.ok) {
-    return (
-      <div className="max-w-[36rem]">
-        <RestaurantList restaurants={list<RestaurantHit>(result.restaurants)} showDishes />
-      </div>
-    );
+    return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
   }
   if (name === "get_menu" && result.ok) {
     const dishes = list<Dish>(result.dishes).filter((d) => d.compatible);
+    const restaurantId = (result.restaurant as { id?: unknown } | undefined)?.id;
     const about = (result.untrusted_content as { about?: unknown } | undefined)?.about;
     return (
       <div className="flex flex-col gap-3">
         {/* Restaurant-written text: plain text only, never markup or a link. */}
         {typeof about === "string" && about && (
-          <p className="max-w-[36rem] text-muted">
+          <p className="max-w-[38rem] text-muted">
             <span className="font-semibold">From the restaurant: </span>
             {about}
           </p>
         )}
-        <DishList dishes={dishes.slice(0, MENU_DISHES_SHOWN)} label="Dishes that fit your diet" />
-        {dishes.length > MENU_DISHES_SHOWN && (
-          <p className="text-muted">and {dishes.length - MENU_DISHES_SHOWN} more</p>
-        )}
+        <DishList
+          dishes={dishes.slice(0, MENU_DISHES_SHOWN)}
+          label="Dishes that fit your diet"
+          menu={typeof restaurantId === "string" ? { restaurantId, more: dishes.length - MENU_DISHES_SHOWN } : undefined}
+        />
       </div>
     );
   }
@@ -100,11 +100,7 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
   const reply: ReactNode[] = turn.parts.map((part, i) => {
     switch (part.type) {
       case "text":
-        return (
-          <p key={i} className="max-w-[34em] text-lg whitespace-pre-wrap">
-            {part.text}
-          </p>
-        );
+        return <ReplyText key={i} text={part.text} />;
       case "tool_start": {
         const end = ends.get(part.id);
         const call: TraceCall = {
@@ -154,18 +150,21 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
   });
 
   return (
-    <li className="flex flex-col gap-5">
-      <div className="max-w-[84%] self-end rounded-[20px_20px_6px_20px] bg-ink px-4.5 py-3 font-medium text-canvas">
+    <li className="flex flex-col gap-6">
+      <div className="max-w-[84%] self-end rounded-[1.25rem_1.25rem_0.375rem_1.25rem] bg-ink px-4.5 py-2.5 font-medium text-canvas nav:max-w-[34rem]">
         <span className="sr-only">You: </span>
         <p data-testid="user-message" className="wrap-anywhere whitespace-pre-wrap">
           {turn.user_text}
         </p>
       </div>
-      <div className="flex min-w-0 flex-col gap-4">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3.5 nav:grid-cols-[2rem_minmax(0,1fr)]">
+        <Mark size={32} className="hidden nav:block" />
+        <div className="flex min-w-0 flex-col gap-4 nav:pt-1">
         <span className="sr-only">Genie:</span>
         {reply}
         {live && turn.parts.length === 0 && <p className="text-muted">Genie is thinking…</p>}
         {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
+        </div>
       </div>
     </li>
   );

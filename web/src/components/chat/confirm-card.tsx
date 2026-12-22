@@ -31,7 +31,7 @@ export function ConfirmCard({
   disabled,
   onPlaced,
   onRefresh,
-  className = "card max-w-[32rem]",
+  className = "max-w-[32rem] rounded-2xl border border-line-strong p-5",
 }: ConfirmCardProps) {
   const { step, busy, error, place, question, ackButton } = usePlaceOrder(preview, stage, onPlaced, limit);
   const p = preview.order_preview;

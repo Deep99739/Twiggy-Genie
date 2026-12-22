@@ -19,7 +19,7 @@ export function GroupCard({ initial, disabled, onSend }: GroupCardProps) {
   const cap = group.per_person_cap;
 
   return (
-    <section aria-label="Group order" className="card flex max-w-[36rem] flex-col gap-6">
+    <section aria-label="Group order" className="rounded-2xl border border-line-strong p-5 flex max-w-[36rem] flex-col gap-6">
       <div>
         <h3 className="title-section">Group order at {group.restaurant.name}</h3>
         <p className="text-muted">

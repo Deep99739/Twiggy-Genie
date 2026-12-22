@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { hasPhoto, splitDishName } from "./dishes";
+import { hasPlate, splitDishName } from "./dishes";
 import { SAMPLE_DISHES, SHOWCASE, allergenFact, showcaseProblem } from "./showcase";
 
 const data = (file: string) =>
@@ -49,7 +49,7 @@ describe("the dishes the home page shows", () => {
         veg: s.veg,
         allergens: [...s.allergens].sort(),
       });
-      expect(hasPhoto(s.name)).toBe(true);
+      expect(hasPlate(s.name)).toBe(true);
     }
     expect(new Set(SHOWCASE.map((s) => s.city)).size).toBe(6);
   });

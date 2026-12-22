@@ -17,7 +17,7 @@ export function OrderCard({ order: placed }: { order: Order }) {
   const headingId = `order-${order.order_id}`;
 
   return (
-    <section aria-labelledby={headingId} className="card flex max-w-[32rem] flex-col gap-5">
+    <section aria-labelledby={headingId} className="rounded-2xl border border-line-strong p-5 flex max-w-[32rem] flex-col gap-5">
       <div>
         <h3 id={headingId} className="title-section">
           {cancelled ? "Order cancelled" : "Order placed"}

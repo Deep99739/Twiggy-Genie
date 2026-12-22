@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { useParams } from "react-router";
 import { PageHeading } from "../components/app-layout";
-import { DishRow } from "../components/dish-row";
+import { DishMenu } from "../components/dish-menu";
 import { GroupRoster } from "../components/group-roster";
 import { AllergyChips } from "../components/ui/allergy-chips";
 import { Button } from "../components/ui/button";
@@ -24,7 +24,7 @@ export function GuestGroupPage() {
   const guest = useGuestGroup(code);
 
   return (
-    <div className={`wrap pt-6 pb-24 nav:pt-12 ${guest.phase === "joined" ? "" : "max-w-[39rem]"}`}>
+    <div className={`wrap pt-6 pb-20 nav:pt-10 ${guest.phase === "joined" ? "" : "max-w-[42rem]"}`}>
       {guest.phase === "loading" && <p className="text-muted">Loading the group order…</p>}
       {guest.phase === "failed" && <LoadError onRetry={guest.retry}>{guest.error}</LoadError>}
       {guest.phase === "join" && <JoinForm guest={guest} />}
@@ -57,7 +57,7 @@ function JoinForm({ guest }: { guest: GuestGroup }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-8">
+    <form onSubmit={onSubmit} className="card flex flex-col gap-7 nav:p-9">
       <PageHeading
         title="Join the group order"
         lede="Pick your own dishes. They are checked against your diet and allergies, and the host places the order."
@@ -99,7 +99,7 @@ function Joined({ guest, group }: { guest: GuestGroup; group: GroupView }) {
         lede={`${timeLeft(group, Date.now())}.${left === null ? "" : ` You can add ${formatRupees(left)} more.`}`}
       />
       <FormError>{guest.error}</FormError>
-      <div className="grid gap-12 nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start nav:gap-16">
+      <div className="grid gap-6 nav:grid-cols-[minmax(0,1fr)_21rem] nav:items-start">
         <div className="grid gap-6 max-nav:order-first nav:sticky nav:top-6 nav:order-last">
           <YourDishes group={group} />
           <section aria-label="Who's in" className="card">
@@ -109,35 +109,33 @@ function Joined({ guest, group }: { guest: GuestGroup; group: GroupView }) {
         </div>
         <section aria-label="Menu" className="min-w-0">
           <h2 className="title-section mb-4">Menu</h2>
-          <ul>
-            {guest.dishes.map((dish) => {
+          <DishMenu
+            dishes={guest.dishes}
+            time="cooking"
+            action={(dish) => {
+              if (!canAdd) return null;
               const quantity = quantityOf(group, dish.id);
-              return (
-                <DishRow key={dish.id} dish={dish} time="cooking">
-                  {canAdd &&
-                    (quantity === 0 ? (
-                      <Button
-                        variant="secondary"
-                        aria-label={`Add ${dish.name}`}
-                        busy={guest.pending.has(dish.id)}
-                        onClick={() => guest.setQuantity(dish.id, 1)}
-                      >
-                        Add
-                      </Button>
-                    ) : (
-                      <Stepper
-                        name={dish.name}
-                        quantity={quantity}
-                        max={MAX_QTY_PER_LINE}
-                        busy={guest.pending.has(dish.id)}
-                        verbs={{ less: "One fewer", more: "Add" }}
-                        onChange={(q) => guest.setQuantity(dish.id, q)}
-                      />
-                    ))}
-                </DishRow>
+              return quantity === 0 ? (
+                <Button
+                  variant="secondary"
+                  aria-label={`Add ${dish.name}`}
+                  busy={guest.pending.has(dish.id)}
+                  onClick={() => guest.setQuantity(dish.id, 1)}
+                >
+                  Add
+                </Button>
+              ) : (
+                <Stepper
+                  name={dish.name}
+                  quantity={quantity}
+                  max={MAX_QTY_PER_LINE}
+                  busy={guest.pending.has(dish.id)}
+                  verbs={{ less: "One fewer", more: "Add" }}
+                  onChange={(q) => guest.setQuantity(dish.id, q)}
+                />
               );
-            })}
-          </ul>
+            }}
+          />
         </section>
       </div>
     </>

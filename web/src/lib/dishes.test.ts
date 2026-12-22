@@ -1,42 +1,134 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { containsText, dishDetail, dishPhoto, fitProblem, hasPhoto, pictured, plateFor, splitDishName } from "./dishes";
+import {
+  containsText,
+  coverDish,
+  cuisineDish,
+  dishDetail,
+  dishPhoto,
+  fitProblem,
+  groupDishes,
+  hasPlate,
+  pictured,
+  platePhoto,
+  sharedAllergens,
+  splitDishName,
+} from "./dishes";
+import { PHOTO_CREDITS, licenceUrl } from "./photo-credits";
+
+const DATA = new URL("../../../twiggy_genie_v1_Dataset/", import.meta.url);
+const catalogue = JSON.parse(readFileSync(new URL("dishes.json", DATA), "utf8")) as {
+  restaurant_id: string;
+  name: string;
+  veg_type: string;
+}[];
+const restaurants = JSON.parse(readFileSync(new URL("restaurants.json", DATA), "utf8")) as {
+  id: string;
+  city: string;
+  cuisine: string;
+}[];
+const dishNames = [...new Set(catalogue.map((d) => splitDishName(d.name).base))];
 
 describe("splitDishName", () => {
   it("separates the size a menu writes in brackets", () => {
     expect(splitDishName("Butter Chicken (Large)")).toEqual({ base: "Butter Chicken", size: "Large" });
     expect(splitDishName("Idli Sambar")).toEqual({ base: "Idli Sambar", size: null });
   });
+
+  it("keeps brackets that belong to the dish", () => {
+    expect(splitDishName("Veg Thali (Coastal)")).toEqual({ base: "Veg Thali (Coastal)", size: null });
+    expect(splitDishName("Veg Thali (Coastal) (Combo)")).toEqual({ base: "Veg Thali (Coastal)", size: "Combo" });
+  });
 });
 
 describe("dishPhoto", () => {
-  it("shows a photo only for the dish it is a photo of", () => {
-    expect(hasPhoto("Mysore Masala Dosa")).toBe(true);
-    expect(hasPhoto("Mysore Masala Dosa (Regular)")).toBe(true);
-    expect(hasPhoto("Paneer Biryani")).toBe(false);
+  it("has a photo of every dish in the catalogue, in both sizes, with its credit", () => {
+    expect(dishNames.filter((n) => dishPhoto(n) === null || dishPhoto(n, "large") === null)).toEqual([]);
+    expect(PHOTO_CREDITS.map((c) => c.dish).sort()).toEqual([...dishNames].sort());
+    for (const c of PHOTO_CREDITS) {
+      expect(c.author, c.dish).not.toBe("");
+      expect(c.source, c.dish).toMatch(/^https:\/\//);
+      expect(c.licence, c.dish).toMatch(/^CC(0| BY(-SA)? \d\.\d)$/); // reuse and changes allowed
+    }
+    expect(licenceUrl("CC BY-SA 4.0")).toBe("https://creativecommons.org/licenses/by-sa/4.0/");
+    expect(licenceUrl("CC BY 2.0")).toBe("https://creativecommons.org/licenses/by/2.0/");
+    expect(licenceUrl("CC0")).toBe("https://creativecommons.org/publicdomain/zero/1.0/");
+  });
+
+  it("is one photo per dish, whatever its size", () => {
+    expect(dishPhoto("Mysore Masala Dosa (Regular)")).toBe(dishPhoto("Mysore Masala Dosa"));
     expect(dishPhoto("Mysore Masala Dosa")).not.toBe(dishPhoto("Masala Dosa"));
+    const files = readdirSync(new URL("../assets/photos/", import.meta.url)).filter((f) => f.endsWith(".webp"));
+    expect(files).toHaveLength(dishNames.length);
   });
 
-  it("serves anything else on an empty plate, whatever it is called", () => {
-    const empty = dishPhoto(null);
-    expect(empty).toContain("emptyplate");
-    for (const name of ["Prawn Curry", "", "constructor", "__proto__"]) expect(dishPhoto(name)).toBe(empty);
-  });
-
-  it("has a small version of every plate for rows", () => {
-    expect(dishPhoto("Idli Sambar", "small")).toContain("small");
-    expect(dishPhoto("Idli Sambar", "large")).not.toContain("small");
+  it("is null for anything it has no photo of", () => {
+    for (const name of [null, "", "Pizza", "constructor", "__proto__", "../secret"]) expect(dishPhoto(name)).toBeNull();
+    expect(pictured(["Pizza", 3, null, "Dal Makhani (Large)"])).toBe("Dal Makhani (Large)");
   });
 });
 
-describe("plateFor", () => {
-  it("takes the first dish with a photo, then a dish every such kitchen cooks", () => {
-    expect(plateFor("North Indian", ["Jeera Rice", "Aloo Paratha"])).toBe("Aloo Paratha");
-    expect(plateFor("South Indian", ["Lemon Rice"])).toBe("Idli Sambar");
+describe("platePhoto", () => {
+  it("serves an unknown dish on an empty plate", () => {
+    const empty = platePhoto(null);
+    expect(empty).toContain("emptyplate");
+    for (const name of ["Prawn Curry", "", "constructor", "__proto__"]) expect(platePhoto(name)).toBe(empty);
+    expect(hasPlate("Idli Sambar (Large)")).toBe(true);
+    expect(hasPlate("Prawn Curry")).toBe(false);
+  });
+});
+
+describe("coverDish", () => {
+  it("takes a dish the search found there first", () => {
+    expect(coverDish("North Indian", "R049", ["Jeera Rice", "Aloo Paratha"])).toBe("Jeera Rice");
   });
 
-  it("never puts chicken on a plate the search did not return", () => {
-    expect(plateFor("Biryani", ["Veg Dum Biryani"])).toBeNull();
-    expect(plateFor("Seafood", [])).toBeNull();
+  it("is the same every time for one place, and varies between places", () => {
+    expect(coverDish("South Indian", "R001")).toBe(coverDish("South Indian", "R001"));
+    expect(new Set(["R001", "R025", "R049"].map((id) => coverDish("South Indian", id))).size).toBe(3);
+  });
+
+  it("does not repeat one photo down a city's list", () => {
+    const covers = new Map<string, (string | null)[]>();
+    for (const r of restaurants) covers.set(`${r.city}, ${r.cuisine}`, [...(covers.get(`${r.city}, ${r.cuisine}`) ?? []), coverDish(r.cuisine, r.id)]);
+    for (const [place, dishes] of covers) {
+      if (dishes.length > 1) expect(new Set(dishes).size, place).toBeGreaterThan(1);
+      for (const dish of dishes) expect(dishes.filter((d) => d === dish).length, `${dish} in ${place}`).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("only pictures a place with a dish it cooks, and keeps meat for seafood places", () => {
+    const menus = new Map<string, Set<string>>();
+    for (const d of catalogue) menus.set(d.restaurant_id, (menus.get(d.restaurant_id) ?? new Set()).add(splitDishName(d.name).base));
+    for (const r of restaurants) {
+      const cover = coverDish(r.cuisine, r.id) ?? "none";
+      expect(menus.get(r.id), `${r.id} ${cover}`).toContain(cover);
+      expect(menus.get(r.id)).toContain(cuisineDish(r.cuisine));
+      if (r.cuisine !== "Seafood") expect(catalogue.find((d) => d.name.startsWith(cover))?.veg_type).toBe("veg");
+    }
+  });
+
+  it("has nothing for a cuisine it does not know", () => {
+    expect(coverDish("Martian", "R001")).toBeNull();
+  });
+});
+
+describe("groupDishes", () => {
+  const menu = [{ name: "Rasmalai (Large)" }, { name: "Gulab Jamun" }, { name: "Rasmalai" }];
+
+  it("puts one dish's sizes together, in the menu's order", () => {
+    expect(groupDishes(menu)).toEqual([
+      { name: "Rasmalai", dishes: [menu[0], menu[2]] },
+      { name: "Gulab Jamun", dishes: [menu[1]] },
+    ]);
+  });
+});
+
+describe("sharedAllergens", () => {
+  it("speaks for a group only when every dish in it agrees", () => {
+    expect(sharedAllergens([{ allergens: ["dairy", "gluten"] }, { allergens: ["gluten", "dairy"] }])).toEqual(["dairy", "gluten"]);
+    expect(sharedAllergens([{ allergens: [] }, { allergens: [] }])).toEqual([]);
+    expect(sharedAllergens([{ allergens: ["dairy"] }, { allergens: [] }])).toBeNull();
   });
 });
 
@@ -80,13 +172,6 @@ describe("fitProblem", () => {
 describe("containsText", () => {
   it("lists the allergens in words", () => {
     expect(containsText([])).toBe("");
-    expect(containsText(["tree_nut", "dairy"])).toBe(". Contains tree nut, dairy");
-  });
-});
-
-describe("pictured", () => {
-  it("skips dishes with no photo and values that are not names", () => {
-    expect(pictured([undefined, 7, "Prawn Curry", "Idli Sambar (Large)", "Dal Makhani"])).toBe("Idli Sambar (Large)");
-    expect(pictured([])).toBeNull();
+    expect(containsText(["tree_nut", "dairy"])).toBe("Contains tree nut, dairy");
   });
 });

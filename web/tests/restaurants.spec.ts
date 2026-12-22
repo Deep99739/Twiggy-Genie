@@ -33,6 +33,41 @@ test("the list shows open restaurants in the user's city, and search narrows it"
   await expect(page.getByRole("heading", { level: 1, name: "Chaat Hub 1" })).toBeVisible();
 });
 
+test("the cuisine buttons are the city's own, and pressing one narrows the list", async ({ page }) => {
+  await signUp(page, "rest-cuisine");
+  await page.goto("/restaurants");
+  const list = page.getByRole("list", { name: "Restaurants" });
+  await expect(list.getByRole("link", { name: /Chaat Hub 1/ })).toBeVisible();
+  const all = await list.getByRole("listitem").count();
+  const buttons = page.getByRole("group", { name: "Cuisines" });
+  // Bengaluru has no seafood restaurant, so there is no button that leads nowhere.
+  await expect(buttons.getByRole("button", { name: "Seafood" })).toHaveCount(0);
+
+  const chinese = buttons.getByRole("button", { name: "Chinese" });
+  await chinese.click();
+  await expect(chinese).toHaveAttribute("aria-pressed", "true");
+  await expect(list.getByRole("link", { name: /Chaat Hub 1/ })).toHaveCount(0);
+  const found = await list.getByRole("listitem").allInnerTexts();
+  expect(found.length).toBeGreaterThan(0);
+  for (const text of found) expect(text).toContain("Chinese");
+
+  await chinese.click();
+  await expect.poll(() => list.getByRole("listitem").count()).toBe(all);
+});
+
+test("a menu names each dish once, with its sizes under it", async ({ page }) => {
+  await signUp(page, "rest-grouped");
+  await page.goto("/restaurants/R001");
+  await expect(page.getByRole("heading", { level: 3, name: /^(Vegetarian )?Mysore Masala Dosa$/ })).toHaveCount(1);
+  const { dishes } = await (await page.request.get("/api/v1/restaurants/R001/menu")).json();
+  const fitting = (dishes as { id: string; name: string; compatible: boolean }[]).filter((d) => d.compatible);
+  await expect(page.getByTestId(/^dish-/)).toHaveCount(fitting.length);
+  const large = fitting.find((d) => d.name.endsWith("(Large)"));
+  if (!large) throw new Error("R001 has no large dish that fits");
+  await expect(dish(page, large.id).getByRole("button", { name: `Add ${large.name}` })).toBeVisible();
+  await expect(dish(page, large.id)).toContainText("Large, ");
+});
+
 test("a search with no match says what to try", async ({ page }) => {
   await signUp(page, "rest-none");
   await page.goto("/restaurants");
@@ -50,7 +85,8 @@ test("dishes that do not fit show why and cannot be added", async ({ page }) => 
   const { dishes } = await (await page.request.get("/api/v1/restaurants/R001/menu")).json();
   const listed = (dishes as { id: string; compatible: boolean; allergens: string[] }[]).find((d) => d.compatible && d.allergens.length > 0);
   if (!listed) throw new Error("R001 has no fitting dish with an allergen");
-  await expect(dish(page, listed.id)).toContainText(`Contains ${listed.allergens.join(", ").replaceAll("_", " ")}`);
+  // Its sizes share them, so they are written once, by the dish's name.
+  await expect(page.getByRole("listitem").filter({ has: dish(page, listed.id) })).toContainText(`Contains ${listed.allergens.join(", ").replaceAll("_", " ")}`);
 
   await page.getByRole("switch", { name: "Only show what I can eat" }).click();
   await expect(dish(page, id)).toContainText(/peanut/i);
@@ -176,7 +212,7 @@ test("a far restaurant and an allergy nobody can check are pointed out, on the m
   expect(warnings.map((m) => m.content).join(" ")).toMatch(/Pune, \d+ km away.*sesame/);
 
   await page.goto(`/restaurants/${far}`);
-  await expect(page.getByText(`in ${menu.restaurant.city}, rated`)).toBeVisible();
+  await expect(page.getByText(`${menu.restaurant.cuisine} in ${menu.restaurant.city}`, { exact: true })).toBeVisible();
   for (const w of warnings) await expect(page.getByText(w.content)).toBeVisible();
 
   const id = (menu.dishes as { id: string; compatible: boolean }[]).find((d) => d.compatible)?.id;

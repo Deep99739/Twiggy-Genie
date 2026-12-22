@@ -5,7 +5,7 @@ import { SkipLink } from "../components/app-layout";
 import { RuleList } from "../components/rule-list";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
-import { dishPhoto, dishPhotoSet } from "../lib/dishes";
+import { platePhoto, platePhotoSet } from "../lib/dishes";
 import { formatRupees } from "../lib/profile";
 import { SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, allergenFact, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
@@ -88,7 +88,7 @@ export function HomePage() {
               <div className="home-picks" role="group" aria-label="Choose a plate">
                 {SHOWCASE.map((d, i) => (
                   <button key={d.name} type="button" aria-pressed={i === now} aria-label={`Show ${d.name}`} onClick={() => show(i)}>
-                    <img src={dishPhoto(d.name)} alt="" width={56} height={56} />
+                    <img src={platePhoto(d.name)} alt="" width={56} height={56} />
                   </button>
                 ))}
               </div>
@@ -103,7 +103,7 @@ export function HomePage() {
                   <img
                     key={d.name}
                     className={i === now ? "in" : i === was ? "out" : undefined}
-                    src={dishPhoto(d.name, "large")}
+                    src={platePhoto(d.name, "large")}
                     alt={i === now ? d.name : ""}
                     aria-hidden={i !== now}
                     fetchPriority={i === 0 ? "high" : "low"}
@@ -129,7 +129,7 @@ export function HomePage() {
             </div>
             <div className="home-ticket">
               <div className="home-land" ref={landing}>
-                <img src={dishPhoto(dish.name, "large")} srcSet={dishPhotoSet(dish.name)} sizes="15rem" alt="" width={240} height={240} />
+                <img src={platePhoto(dish.name, "large")} srcSet={platePhotoSet(dish.name)} sizes="15rem" alt="" width={240} height={240} />
               </div>
               <h3>
                 <span>{dish.name}</span>
@@ -167,9 +167,9 @@ export function HomePage() {
         <div className="home-wide">
           <p>This is a demo. Restaurants are sample data and no real food is delivered.</p>
           <p>
-            Photos from Unsplash by @noshcaterers, @zoshuacolah, @vathikulam, @kalakriti_productions, @magictype,
+            Plates on this page from Unsplash by @noshcaterers, @zoshuacolah, @vathikulam, @kalakriti_productions, @magictype,
             @rimshaj123, @mekalluakella, @dischef, @itworkonline, @chetanya_designs, @sillynickdobie and
-            @servetphotograph.
+            @servetphotograph. <Link to="/photos">All photo credits</Link>
           </p>
         </div>
       </footer>
@@ -241,8 +241,8 @@ function RulesSection() {
             return (
               <li key={d.name} data-blocked={problem !== null || undefined}>
                 <img
-                  src={dishPhoto(d.name, "large")}
-                  srcSet={dishPhotoSet(d.name)}
+                  src={platePhoto(d.name, "large")}
+                  srcSet={platePhotoSet(d.name)}
                   sizes="11.25rem"
                   alt=""
                   width={180}

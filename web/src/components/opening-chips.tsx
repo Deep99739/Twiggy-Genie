@@ -1,7 +1,7 @@
 import type { OpeningChip } from "../lib/opening-chips";
-import { Plate } from "./ui/plate";
+import { DishPhoto } from "./ui/dish-photo";
 
-/** Ways to start an empty chat, each on a plate; clicking one sends its message. */
+/** Ways to start an empty chat, each a photo and what it asks for; clicking one sends it. */
 export function OpeningChips({
   chips,
   disabled,
@@ -13,22 +13,23 @@ export function OpeningChips({
 }) {
   if (chips.length === 0) return null;
   return (
-    <div role="group" aria-label="Ways to start" className={`grid gap-x-4 gap-y-7 nav:flex nav:justify-center nav:gap-6 ${chips.length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
+    <div role="group" aria-label="Ways to start" className="grid grid-cols-2 gap-3 sm:flex sm:gap-4">
       {chips.map((chip) => (
         <button
           key={chip.key}
           type="button"
           disabled={disabled}
           onClick={() => onPick(chip.message)}
-          className="group flex min-w-0 flex-col items-center gap-3 rounded-card pb-2 text-center title-row disabled:cursor-wait nav:w-48"
+          className="group flex min-w-0 flex-col overflow-clip rounded-2xl border border-line bg-canvas text-left transition-[transform,border-color,box-shadow] duration-200 ease-out-strong hover:border-line-strong hover:shadow-lift active:scale-[.98] max-sm:last:odd:col-span-2 disabled:cursor-wait sm:max-w-64 sm:flex-1"
         >
-          <Plate
-            name={chip.dish}
-            size="large"
-            sizes="11rem"
-            className="aspect-square h-auto w-full max-w-44 transition-transform duration-300 ease-out-strong group-active:scale-[.97] [@media(hover:hover)_and_(pointer:fine)]:group-enabled:group-hover:rotate-12"
-          />
-          {chip.label}
+          <span className="block w-full overflow-clip">
+            <DishPhoto
+              name={chip.dish}
+              size="large"
+              className="aspect-[4/3] w-full max-sm:group-last:group-odd:aspect-[8/3] transition-transform duration-500 ease-out-strong [@media(hover:hover)_and_(pointer:fine)]:group-enabled:group-hover:scale-[1.03]"
+            />
+          </span>
+          <span className="title-row p-3.5">{chip.label}</span>
         </button>
       ))}
     </div>

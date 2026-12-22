@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import type { Envelope } from "../../lib/genie-types";
 import { type TraceState, toolLabel } from "./labels";
 
@@ -17,9 +17,16 @@ export function ToolTrace({ call }: { call: TraceCall }) {
   return (
     <details data-testid="tool-trace" className="group min-w-0">
       <summary
-        className={`inline-flex items-center gap-1.5 select-none [&::-webkit-details-marker]:hidden ${state === "error" ? "text-danger" : "text-muted"}`}
+        className={`inline-flex min-h-8 items-center gap-2 rounded-lg text-[0.9375rem] select-none [&::-webkit-details-marker]:hidden ${state === "error" ? "text-danger" : "text-muted"}`}
         aria-busy={state === "running" || undefined}
       >
+        {state === "running" ? (
+          <span aria-hidden="true" className="mx-px size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent" />
+        ) : state === "done" ? (
+          <Check aria-hidden="true" size={16} strokeWidth={2.25} className="shrink-0 text-ok" />
+        ) : (
+          <X aria-hidden="true" size={16} strokeWidth={2.25} className="shrink-0" />
+        )}
         {label}
         <ChevronDown
           aria-hidden="true"

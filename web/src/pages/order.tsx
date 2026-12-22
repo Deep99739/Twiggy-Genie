@@ -1,11 +1,12 @@
-import { useParams } from "react-router";
+import { ArrowLeft } from "lucide-react";
+import { Link, useParams } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { BillLines, BillTotal } from "../components/bill";
 import { CancelOrder } from "../components/cancel-order";
 import { OrderSteps } from "../components/order-steps";
 import { ButtonLink } from "../components/ui/button";
+import { DishPhoto } from "../components/ui/dish-photo";
 import { LoadError } from "../components/ui/notice";
-import { Plate } from "../components/ui/plate";
 import { pictured } from "../lib/dishes";
 import type { Order } from "../lib/genie-types";
 import { orderHeading, useMinutesLeft, useOrderPage } from "../lib/order-page";
@@ -22,7 +23,11 @@ export function OrderPage() {
 function OrderView({ id }: { id: string }) {
   const { order, missing, error, reload, cancel } = useOrderPage(id);
   return (
-    <div className="wrap pt-8 pb-24 nav:pt-14">
+    <div className="wrap pt-4 pb-20 nav:pt-6">
+      <Link to="/orders" className="mb-3 inline-flex min-h-11 items-center gap-2 font-medium text-muted transition-colors duration-150 hover:text-ink">
+        <ArrowLeft aria-hidden="true" size={18} strokeWidth={1.75} />
+        All orders
+      </Link>
       {missing && (
         <>
           <PageHeading title="Order not found" lede="It may belong to another account, or the link may be mistyped." />
@@ -50,29 +55,31 @@ function Tracked({ order, cancel }: { order: Order; cancel: CancelFlow }) {
   const { deliver_to: to, bill } = order;
 
   return (
-    <div className="grid gap-30 nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start nav:gap-20">
-      <div>
+    <div className="grid gap-5 nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start">
+      <div className="card nav:p-8">
         <h1 aria-live="polite" className="title-page">
           {heading}
         </h1>
-        <p className="mt-3 text-muted">{whatNow(order, left)}</p>
+        <p className="mt-2 text-muted">{whatNow(order, left)}</p>
         {order.status !== "CANCELLED" && (
-          <div className="mt-10">
+          <div className="mt-6 border-t border-line pt-5">
             <OrderSteps order={order} roomy />
           </div>
         )}
-        <CancelOrder order={order} cancel={cancel} className="mt-8" />
+        <CancelOrder order={order} cancel={cancel} className="mt-6 border-t border-line pt-6" />
       </div>
-      <aside aria-label="Order summary" className="card flex flex-col gap-5 nav:mt-19">
-        <div>
-          <Plate name={pictured(order.lines.map((l) => l.name))} size="large" sizes="13rem" className="plate-served" />
-          <h2 className="title-section">Order summary</h2>
-          <p className="text-muted">
-            {order.restaurant.name} to {to.label}, {to.line}
-          </p>
+      <aside aria-label="Order summary" className="panel overflow-clip">
+        <DishPhoto name={pictured(order.lines.map((l) => l.name))} size="large" className="aspect-[2/1] w-full" />
+        <div className="flex flex-col gap-5 p-5 nav:p-6">
+          <div>
+            <h2 className="title-section">Order summary</h2>
+            <p className="mt-1 text-muted">
+              {order.restaurant.name} to {to.label}, {to.line}
+            </p>
+          </div>
+          <BillLines lines={order.lines} />
+          <BillTotal delivery={bill.delivery_fee} total={bill.total} />
         </div>
-        <BillLines lines={order.lines} />
-        <BillTotal delivery={bill.delivery_fee} total={bill.total} />
       </aside>
     </div>
   );

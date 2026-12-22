@@ -25,10 +25,19 @@ export function matchesHere(found: SearchResult): RestaurantHit[] {
   return wordsDropped || found.scope === "other_cities" ? [] : (found.restaurants ?? []);
 }
 
+/** The cuisines these restaurants cook, the most common first. */
+export function cuisinesOf(restaurants: readonly { cuisine: string }[]): string[] {
+  const counts = new Map<string, number>();
+  for (const { cuisine } of restaurants) counts.set(cuisine, (counts.get(cuisine) ?? 0) + 1);
+  return [...counts].sort(([a, m], [b, n]) => n - m || a.localeCompare(b)).map(([cuisine]) => cuisine);
+}
+
 export interface RestaurantSearch {
   /** null until the first answer. */
   restaurants: RestaurantHit[] | null;
   city: string | null;
+  /** What the city's restaurants cook, from the last list that was not searched. */
+  cuisines: string[];
   /** The words the shown list answers. */
   answered: string;
   error: string | null;
@@ -38,6 +47,7 @@ export interface RestaurantSearch {
 export function useRestaurants(query: string, openOnly: boolean): RestaurantSearch {
   const [shown, setShown] = useState<{ restaurants: RestaurantHit[]; query: string } | null>(null);
   const [city, setCity] = useState<string | null>(null);
+  const [cuisines, setCuisines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const words = query.trim();
@@ -51,7 +61,9 @@ export function useRestaurants(query: string, openOnly: boolean): RestaurantSear
         try {
           const found = await api<SearchResult>(`/api/v1/restaurants?${params}`);
           if (!current) return;
-          setShown({ restaurants: matchesHere(found), query: words });
+          const here = matchesHere(found);
+          setShown({ restaurants: here, query: words });
+          if (!words) setCuisines(cuisinesOf(here));
           setCity((known) => found.applied?.city ?? known);
           setError(null);
         } catch (e) {
@@ -67,7 +79,7 @@ export function useRestaurants(query: string, openOnly: boolean): RestaurantSear
   }, [words, openOnly, attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { restaurants: shown?.restaurants ?? null, city, answered: shown?.query ?? "", error, retry };
+  return { restaurants: shown?.restaurants ?? null, city, cuisines, answered: shown?.query ?? "", error, retry };
 }
 
 export interface RestaurantInfo {

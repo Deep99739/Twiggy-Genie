@@ -1,9 +1,11 @@
+import { SquarePen } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { CartPanel } from "../components/cart-panel";
 import { TurnView } from "../components/chat/message";
 import { Composer } from "../components/composer";
 import { OpeningChips } from "../components/opening-chips";
+import { Mark } from "../components/ui/brand";
 import { Button } from "../components/ui/button";
 import { FormError, LoadError } from "../components/ui/notice";
 import { takeAsk } from "../lib/ask";
@@ -64,95 +66,92 @@ export function ChatPage() {
   const lastIndex = chat.turns.length - 1;
   const started = chat.turns.length > 0;
   const starting = !started && !chat.loading && !chat.loadError;
-  const beside = started || (live.cart !== null && live.cart.lines.length > 0);
 
   /** Status lines sit after the turns there were when they arrived. */
   const linesAfter = (count: number) =>
     status.lines
       .filter((l) => Math.min(l.after, chat.turns.length) === count)
       .map((l) => (
-        <li key={`${l.order_id}-${l.status}`} data-testid="status-line" className="text-muted">
+        <li key={`${l.order_id}-${l.status}`} data-testid="status-line" className="rounded-control bg-soft px-4 py-2.5 text-[0.9375rem]">
           {l.text}
         </li>
       ));
 
   return (
-    <div
-      className={`wrap flex flex-1 flex-col ${beside ? "nav:grid nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start nav:gap-10" : ""}`}
-    >
-      <h1 className="sr-only">Chat with Genie</h1>
-      <div
-        className={
-          started
-            ? "max-nav:contents nav:flex nav:min-h-[calc(100dvh-4.5rem)] nav:flex-col"
-            : "mx-auto flex w-full max-w-[52rem] flex-col gap-8 pt-8 pb-10 nav:pt-[9vh] nav:pb-16"
-        }
-      >
-        {starting && (
-          <h2 className="text-center text-4xl leading-[1.1] font-[650] tracking-[-0.03em] nav:text-5xl">
-            What do you feel like eating?
-          </h2>
-        )}
-        {started && (
-          <div className="flex justify-end pt-3">
+    <div className="wrap flex flex-1 flex-col max-nav:bg-canvas nav:grid nav:h-[calc(100dvh-4rem-1px)] nav:min-h-[36rem] nav:flex-none nav:grid-cols-[minmax(0,1fr)_23rem] nav:gap-5 nav:py-5">
+      {/* On wide screens the conversation scrolls inside its panel, with the message box
+          always at the foot. On a phone the page scrolls, and the cart comes after it. */}
+      <div className="max-nav:contents nav:flex nav:min-h-0 nav:flex-col nav:overflow-clip nav:rounded-card nav:border nav:border-line nav:bg-canvas nav:shadow-panel">
+        <div className="flex min-h-14 shrink-0 items-center justify-between gap-3 nav:border-b nav:border-line nav:px-5">
+          <h1 className="flex items-center gap-2.5 font-semibold">
+            <Mark size={24} className="nav:hidden" />
+            Chat with Genie
+          </h1>
+          {started && (
             <Button variant="quiet" className="-mr-3" onClick={newChat.reset} busy={newChat.resetting} disabled={blocked}>
+              {!newChat.resetting && <SquarePen aria-hidden="true" size={18} strokeWidth={1.75} />}
               New chat
             </Button>
-          </div>
-        )}
-        {newChat.error && <FormError>{newChat.error}</FormError>}
-        {chat.loadError && <LoadError onRetry={chat.reload}>{chat.loadError}</LoadError>}
-        {chat.loading && <p className="text-muted">Loading the conversation…</p>}
-
-        <ol
-          role="log"
-          aria-label="Conversation"
-          aria-live="polite"
-          onClickCapture={composer.interrupt}
-          className={started ? "flex flex-col gap-10 pt-2 pb-8 nav:flex-1" : "sr-only"}
-        >
-          {linesAfter(0)}
-          {chat.turns.map((turn, i) => (
-            <Fragment key={turn.key}>
-              <TurnView
-                turn={turn}
-                latest={i === lastIndex}
-                live={streaming && i === lastIndex}
-                streaming={streaming}
-                previews={previews}
-                onSend={composer.submit}
-                onPlaced={onPlaced}
-              />
-              {linesAfter(i + 1)}
-            </Fragment>
-          ))}
-          <li ref={end} aria-hidden="true" className="-mt-10 h-px scroll-mb-44" />
-        </ol>
-
-        <div
-          className={
-            started
-              ? "z-10 bg-canvas pt-1 pb-3 max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto nav:sticky nav:bottom-0 nav:pb-7"
-              : "mx-auto w-full max-w-[44rem]"
-          }
-        >
-          <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} />
+          )}
         </div>
 
-        {starting && (
-          <>
-            <OpeningChips chips={opening} disabled={blocked} onPick={composer.submit} />
-            <div className="grid gap-1 text-center text-muted">
-              <p>Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
-              <p>
+        <div className="max-nav:contents nav:flex nav:min-h-0 nav:flex-1 nav:flex-col nav:overflow-y-auto nav:overscroll-contain nav:px-5">
+          {newChat.error && (
+            <div className="py-3">
+              <FormError>{newChat.error}</FormError>
+            </div>
+          )}
+          {chat.loadError && (
+            <div className="py-5">
+              <LoadError onRetry={chat.reload}>{chat.loadError}</LoadError>
+            </div>
+          )}
+          {chat.loading && <p className="py-6 text-muted">Loading the conversation…</p>}
+          {starting && (
+            <div className="my-auto flex flex-col gap-7 py-8">
+              <div>
+                <h2 className="text-[2rem] leading-[1.1] font-[650] tracking-[-0.03em] nav:text-[2.5rem]">What do you feel like eating?</h2>
+                <p className="mt-3 text-muted">Try “a light veg dinner under ₹300” or “my usual dosa”.</p>
+              </div>
+              <OpeningChips chips={opening} disabled={blocked} onPick={composer.submit} />
+              <p className="text-muted">
                 Ordering with friends?{" "}
                 <button type="button" className="link min-h-11 text-ink" onClick={() => composer.submit(START_GROUP)}>
                   {START_GROUP}
                 </button>
               </p>
             </div>
-          </>
-        )}
+          )}
+
+          <ol
+            role="log"
+            aria-label="Conversation"
+            aria-live="polite"
+            onClickCapture={composer.interrupt}
+            className={started ? "flex flex-col gap-9 pt-6 pb-8" : "sr-only"}
+          >
+            {linesAfter(0)}
+            {chat.turns.map((turn, i) => (
+              <Fragment key={turn.key}>
+                <TurnView
+                  turn={turn}
+                  latest={i === lastIndex}
+                  live={streaming && i === lastIndex}
+                  streaming={streaming}
+                  previews={previews}
+                  onSend={composer.submit}
+                  onPlaced={onPlaced}
+                />
+                {linesAfter(i + 1)}
+              </Fragment>
+            ))}
+            <li ref={end} aria-hidden="true" className="-mt-9 h-px max-nav:scroll-mb-44" />
+          </ol>
+        </div>
+
+        <div className="z-10 bg-canvas max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto max-nav:pt-1 max-nav:pb-3 nav:shrink-0 nav:px-5 nav:pt-1 nav:pb-5">
+          <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} />
+        </div>
       </div>
       <CartPanel
         cart={live.cart}
@@ -163,11 +162,7 @@ export function ChatPage() {
         waiting={streaming}
         onCart={live.offerCart}
         onPlaced={onCartPlaced}
-        className={
-          beside
-            ? "max-nav:order-1 max-nav:mb-6 max-nav:has-[.plate-served]:mt-28 nav:sticky nav:top-6 nav:mt-16 nav:has-[.plate-served]:mt-32"
-            : "mx-auto w-full max-w-[24rem] pb-12"
-        }
+        className="max-nav:order-1 max-nav:mb-6 nav:min-h-0"
       />
     </div>
   );

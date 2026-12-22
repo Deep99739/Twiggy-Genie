@@ -2,7 +2,7 @@ import { useNavigate } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { ProfileForm } from "../components/profile-form";
 import { LoadError } from "../components/ui/notice";
-import { Plate } from "../components/ui/plate";
+import { DishPhoto } from "../components/ui/dish-photo";
 import { useAuth } from "../lib/auth";
 import { fitProblem, splitDishName } from "../lib/dishes";
 import { SAMPLE_DISHES } from "../lib/showcase";
@@ -15,7 +15,7 @@ export function OnboardingPage() {
   const { profile, error, reload } = useProfile();
 
   return (
-    <div className="wrap pt-6 pb-20 nav:pt-10 nav:pb-28">
+    <div className="wrap pt-8 pb-20 nav:pt-10">
       <PageHeading title="What can you eat?" lede="Twiggy follows this on every order. You can change it later in Settings." />
       {error && <LoadError onRetry={reload}>{error}</LoadError>}
       {profile && (
@@ -36,7 +36,7 @@ export function OnboardingPage() {
 /** Six real dishes checked against the choices as they are made. */
 function WhatThisChanges({ diet, allergens }: { diet: Diet | null; allergens: ReadonlySet<Allergen> }) {
   return (
-    <aside aria-labelledby="fit-title" className="rounded-card bg-soft p-6 nav:sticky nav:top-6 nav:p-7">
+    <aside aria-labelledby="fit-title" className="card nav:sticky nav:top-6">
       <h2 id="fit-title" className="title-section mb-6">
         What this changes
       </h2>
@@ -47,9 +47,9 @@ function WhatThisChanges({ diet, allergens }: { diet: Diet | null; allergens: Re
           const verdict = problem ?? (diet === null ? "\u00a0" : "Fits you");
           return (
             <li key={dish.dish_id} className="flex flex-col items-center text-center">
-              <Plate
+              <DishPhoto
                 name={dish.name}
-                className={`mb-3 size-28 transition-[opacity,scale,filter] duration-250 ease-out-strong ${problem ? "scale-[.82] opacity-32 grayscale" : ""}`}
+                className={`mb-3 size-28 rounded-2xl transition-[opacity,scale,filter] duration-250 ease-out-strong ${problem ? "scale-[.9] opacity-40 grayscale" : ""}`}
               />
               <span className="font-semibold">{splitDishName(dish.name).base}</span>
               <span className={problem ? "text-danger" : "text-ok"}>{verdict}</span>

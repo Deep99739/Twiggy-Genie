@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type SearchResult, hoursText, matchesHere } from "./restaurants";
+import { type SearchResult, cuisinesOf, hoursText, matchesHere } from "./restaurants";
 
 describe("matchesHere", () => {
   const hit = { id: "R001" } as NonNullable<SearchResult["restaurants"]>[number];
@@ -14,6 +14,14 @@ describe("matchesHere", () => {
     expect(matchesHere(found({ messages: [{ code: "ignored_words", severity: "requires_buyer_review" }] }))).toEqual([]);
     expect(matchesHere(found({ scope: "other_cities" }))).toEqual([]);
     expect(matchesHere(found({ restaurants: null }))).toEqual([]);
+  });
+});
+
+describe("cuisinesOf", () => {
+  it("names each cuisine once, the most common first", () => {
+    const of = (...all: string[]) => cuisinesOf(all.map((cuisine) => ({ cuisine })));
+    expect(of("Desserts", "Chinese", "Desserts", "Biryani")).toEqual(["Desserts", "Biryani", "Chinese"]);
+    expect(of()).toEqual([]);
   });
 });
 

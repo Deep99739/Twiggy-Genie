@@ -51,7 +51,7 @@ describe("suggestionChips", () => {
   });
 
   it("pictures the first dish there is a photo of, ignoring anything malformed", () => {
-    const dishes = [null, 7, {}, { name: 3 }, { name: "Lemon Rice" }, { name: "Idli Sambar (Special)" }];
+    const dishes = [null, 7, {}, { name: 3 }, { name: "Pizza" }, { name: "Idli Sambar (Special)" }];
     expect(suggestionChips([{ headline: "Quick lunch", reason: "r", dishes }])[0]?.dish).toBe("Idli Sambar (Special)");
   });
 

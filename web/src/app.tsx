@@ -15,6 +15,7 @@ import { NotFoundPage } from "./pages/not-found";
 import { OnboardingPage } from "./pages/onboarding";
 import { OrderPage } from "./pages/order";
 import { OrdersPage } from "./pages/orders";
+import { PhotosPage } from "./pages/photos";
 import { RestaurantPage } from "./pages/restaurant";
 import { RestaurantsPage } from "./pages/restaurants";
 import { SafetyPage } from "./pages/safety";
@@ -105,6 +106,14 @@ export function App() {
         element={
           <BareLayout>
             <GuestGroupPage />
+          </BareLayout>
+        }
+      />
+      <Route
+        path="/photos"
+        element={
+          <BareLayout>
+            <PhotosPage />
           </BareLayout>
         }
       />

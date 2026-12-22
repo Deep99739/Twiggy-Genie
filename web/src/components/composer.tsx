@@ -52,7 +52,7 @@ export function Composer({ composer, blocked, streaming, inputRef }: ComposerPro
         </button>
       </div>
       {composer.mic && (
-        <p role="status" className="min-h-6 px-5 text-muted">
+        <p role="status" className="min-h-6 px-5 text-muted nav:-mb-4">
           {composer.status}
         </p>
       )}
