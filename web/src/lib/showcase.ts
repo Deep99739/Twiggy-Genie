@@ -16,7 +16,7 @@ export interface ShowcaseDish {
   minutes: number;
   veg: boolean;
   allergens: readonly Allergen[];
-  /** What somebody might type to find it. */
+  /** What somebody might type to find it: short, as it is typed out in the search box. */
   ask: string;
   /** What the request asked for and the dish meets, in the order card. */
   checks: readonly string[];
@@ -34,7 +34,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 12,
     veg: false,
     allergens: [],
-    ask: "Chicken biryani for dinner, under ₹250",
+    ask: "Chicken biryani under ₹250",
     checks: ["Under ₹250"],
     disc: "tomato",
   },
@@ -47,7 +47,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 12,
     veg: true,
     allergens: [],
-    ask: "Something spicy and vegetarian under ₹300",
+    ask: "Spicy veg dosa under ₹300",
     checks: ["Vegetarian", "Under ₹300"],
     disc: "gold",
   },
@@ -60,7 +60,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 10,
     veg: true,
     allergens: [],
-    ask: "A light breakfast that isn't spicy",
+    ask: "Light breakfast, not spicy",
     checks: ["Vegetarian", "Not spicy"],
     disc: "rose",
   },
@@ -73,7 +73,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 12,
     veg: true,
     allergens: [],
-    ask: "A crisp vegetarian snack",
+    ask: "Crisp vegetarian snack",
     checks: ["Vegetarian", "Cooks in 12 minutes"],
     disc: "tomato",
   },
@@ -86,7 +86,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 20,
     veg: true,
     allergens: ["dairy", "gluten"],
-    ask: "Something sweet under ₹150",
+    ask: "Dessert under ₹150",
     checks: ["Vegetarian", "Under ₹150"],
     disc: "pink",
   },
@@ -99,7 +99,7 @@ export const SHOWCASE: readonly ShowcaseDish[] = [
     minutes: 20,
     veg: true,
     allergens: ["dairy", "gluten"],
-    ask: "A filling vegetarian breakfast",
+    ask: "Filling veg breakfast",
     checks: ["Vegetarian"],
     disc: "gold",
   },

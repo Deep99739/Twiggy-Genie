@@ -43,9 +43,21 @@ test("plates change on their own until paused, and never with reduced motion", a
   await page.goto("/");
   const first = page.getByRole("button", { name: "Show Hyderabadi Chicken Biryani" });
   await expect(first).toHaveAttribute("aria-pressed", "true");
-  await page.clock.runFor(5100);
+  // Its request is typed out in the box, as an example: the box itself stays empty. The
+  // typing starts once the photo has loaded, which the clock here does not hurry.
+  await expect(page.locator(".home-example")).toContainText("Ch");
+  await page.clock.runFor(3000);
+  await expect(page.getByText("Chicken biryani under ₹250").first()).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "What do you feel like eating?" })).toHaveValue("");
+  await page.clock.runFor(3500);
   await expect(page.getByRole("button", { name: "Show Mysore Masala Dosa" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Pause motion" }).click();
+  await page.clock.runFor(20_000);
+  await expect(page.getByRole("button", { name: "Show Mysore Masala Dosa" })).toHaveAttribute("aria-pressed", "true");
+
+  // Playing goes on to the next, until somebody uses the box.
+  await page.getByRole("button", { name: "Play motion" }).click();
+  await page.getByRole("textbox", { name: "What do you feel like eating?" }).focus();
   await page.clock.runFor(20_000);
   await expect(page.getByRole("button", { name: "Show Mysore Masala Dosa" })).toHaveAttribute("aria-pressed", "true");
 

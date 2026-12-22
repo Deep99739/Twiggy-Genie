@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { AccountMenu } from "../components/account-menu";
 import { SkipLink } from "../components/app-layout";
+import { PhoneScene } from "../components/phone-scene";
 import { RuleList } from "../components/rule-list";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
@@ -10,26 +11,22 @@ import { platePhoto, platePhotoSet } from "../lib/dishes";
 import { formatRupees } from "../lib/profile";
 import { SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, allergenFact, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
-import { usePlateTravel } from "../lib/use-plate-travel";
+import { prefersStill, useDishes, useOpening, usePhoneChat } from "../lib/use-home-show";
 import "./home.css";
-
-const PLATE_SECONDS = 5;
-
-function prefersStill(): boolean {
-  return matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 /** The public home page. Typing a request here opens the chat with it, after signing in. */
 export function HomePage() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
-  const { now, was, show, paused, togglePaused } = usePlates();
+  const { now, paused, picked, pick, next, togglePaused } = useDishes(SHOWCASE.length);
   const [text, setText] = useState("");
+  const [writing, setWriting] = useState(false);
   const box = useRef<HTMLInputElement>(null);
-  const plate = useRef<HTMLDivElement>(null);
-  const landing = useRef<HTMLDivElement>(null);
-  usePlateTravel(plate, landing);
   const dish = SHOWCASE[now] ?? SHOWCASE[0];
+  // Somebody using the box has it to themselves: the examples stop.
+  const inUse = writing || text !== "";
+  const opening = useOpening({ request: dish?.ask ?? "", now, paused, picked, stay: picked || inUse, next });
+  const phone = usePhoneChat({ now, paused, picked, next });
   if (!dish) return null;
 
   function ask(request: string) {
@@ -71,27 +68,36 @@ export function HomePage() {
       </header>
 
       <main id="main" tabIndex={-1} className="outline-none">
-        <section className="home-open">
+        <section className="home-open" ref={opening.section}>
           <div className="home-wide">
             <div className="home-words">
               <h1>Order food by asking</h1>
               <p className="home-lede">Twiggy finds food that fits you, and orders only when you say yes.</p>
               <form className="home-find" onSubmit={onFind}>
-                <input
-                  ref={box}
-                  aria-label="What do you feel like eating?"
-                  placeholder="Spicy, veg, under ₹300"
-                  maxLength={MAX_ASK_CHARS}
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                />
+                <div className="home-box" data-example={!inUse || undefined}>
+                  <input
+                    ref={box}
+                    aria-label="What do you feel like eating?"
+                    placeholder="Spicy, veg, under ₹300"
+                    maxLength={MAX_ASK_CHARS}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    onFocus={() => setWriting(true)}
+                    onBlur={() => setWriting(false)}
+                  />
+                  {/* An example being typed. The box itself is empty until somebody writes in it. */}
+                  <span className="home-example" aria-hidden="true">
+                    <span className="home-caret" />
+                    <span ref={opening.words} />
+                  </span>
+                </div>
                 <button type="submit" className="home-cta" data-tone="gold">
                   Find food
                 </button>
               </form>
               <div className="home-picks" role="group" aria-label="Choose a plate">
                 {SHOWCASE.map((d, i) => (
-                  <button key={d.name} type="button" aria-pressed={i === now} aria-label={`Show ${d.name}`} onClick={() => show(i)}>
+                  <button key={d.name} type="button" aria-pressed={i === now} aria-label={`Show ${d.name}`} onClick={() => pick(i)}>
                     <img src={platePhoto(d.name)} alt="" width={56} height={56} />
                   </button>
                 ))}
@@ -102,11 +108,12 @@ export function HomePage() {
             </div>
             <div className="home-pic">
               <div className="home-disc" data-tone={dish.disc} />
-              <div className="home-stage" ref={plate}>
+              <div className="home-stage" ref={opening.stage}>
+                <canvas ref={opening.canvas} aria-hidden="true" />
                 {SHOWCASE.map((d, i) => (
                   <img
                     key={d.name}
-                    className={i === now ? "in" : i === was ? "out" : undefined}
+                    data-on={i === now || undefined}
                     src={platePhoto(d.name, "large")}
                     alt={i === now ? d.name : ""}
                     aria-hidden={i !== now}
@@ -122,27 +129,16 @@ export function HomePage() {
 
         <section className="home-once">
           <div className="home-wide">
-            <div>
-              <h2>Ask once. Get one good answer.</h2>
-              <div className="home-lines">
-                <p className="home-mine">{dish.ask}</p>
-                <p>
-                  {dish.restaurant} has {dish.name} for {formatRupees(dish.price)}. It takes {dish.minutes} minutes to cook.
-                </p>
-              </div>
-            </div>
-            <div className="home-ticket">
-              <div className="home-land" ref={landing}>
-                <img src={platePhoto(dish.name, "large")} srcSet={platePhotoSet(dish.name)} sizes="15rem" alt="" width={240} height={240} />
-              </div>
+            <h2>Ask once. Get one good answer.</h2>
+            <PhoneScene dish={dish} step={phone.step} ref={phone.scene} />
+            <div className="home-answer" key={dish.name}>
               <h3>
-                <span>{dish.name}</span>
-                <span className="tabular">{formatRupees(dish.price)}</span>
+                {dish.name} <span className="tabular">{formatRupees(dish.price)}</span>
               </h3>
               <p>
                 {dish.restaurant}, {dish.city}. {allergenFact(dish.allergens)}.
               </p>
-              <RuleList className="my-5" rules={dish.checks.map((text) => ({ ok: true, text }))} />
+              <RuleList className="my-6" rules={dish.checks.map((text) => ({ ok: true, text }))} />
               <button type="button" className="home-cta" onClick={() => ask(dish.ask)}>
                 Order this
               </button>
@@ -179,34 +175,6 @@ export function HomePage() {
       </footer>
     </div>
   );
-}
-
-/** Which plate is showing. Plates change on their own until somebody picks one, pauses, or
- * starts reading down the page. */
-function usePlates() {
-  const [{ now, was }, set] = useState({ now: 0, was: -1 });
-  const [paused, setPaused] = useState(prefersStill);
-  const [picked, setPicked] = useState(false);
-
-  useEffect(() => {
-    if (paused || picked) return;
-    const timer = setInterval(() => {
-      if (document.hidden || scrollY >= 80) return;
-      set((s) => ({ now: (s.now + 1) % SHOWCASE.length, was: s.now }));
-    }, PLATE_SECONDS * 1000);
-    return () => clearInterval(timer);
-  }, [paused, picked]);
-
-  return {
-    now,
-    was,
-    paused,
-    togglePaused: () => setPaused((p) => !p),
-    show(i: number) {
-      setPicked(true);
-      set((s) => (i === s.now ? s : { now: i, was: s.now }));
-    },
-  };
 }
 
 /** Try the rules on the six plates: what Twiggy does with every order. */
