@@ -170,12 +170,19 @@ export function useHostGroup(initial: GroupView): { group: GroupView; current: b
 export type CopyState = "idle" | "copied" | "failed";
 
 /** Copy text to the clipboard, saying whether it worked. */
+const COPIED_MS = 2000;
+
+/** Copy text, saying for a moment that it worked, or that it did not. */
 export function useCopy(): { state: CopyState; copy(text: string): Promise<void> } {
   const [state, setState] = useState<CopyState>("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const copy = useCallback(async (text: string) => {
+    clearTimeout(timer.current);
     try {
       await navigator.clipboard.writeText(text);
       setState("copied");
+      timer.current = setTimeout(() => setState("idle"), COPIED_MS);
     } catch {
       setState("failed");
     }

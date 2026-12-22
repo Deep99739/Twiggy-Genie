@@ -140,11 +140,6 @@ export function timeLeft(group: GroupView, now: number): string {
   return minutes < 1 ? "Closes in under a minute" : `Closes in ${minutes} min`;
 }
 
-/** A dish's allergens in words for a menu row: " · contains tree nut, dairy", or "". */
-export function allergenText(allergens: readonly string[]): string {
-  return allergens.length > 0 ? ` · contains ${allergens.join(", ").replaceAll("_", " ")}` : "";
-}
-
 /** The group in a start_group_order or get_group_order result, if it has one. */
 export function groupFromResult(result: Envelope): GroupView | null {
   const group = result.ok ? result.group : null;
