@@ -39,7 +39,10 @@ _CEILING = (
     r"|spend(?:ing)?(?:\s+(?:only|just))?"
     r"|(?:less|lower|cheaper|fewer)\s+than|under|below|within|up\s?to|at\s+most|max(?:imum)?(?:\s+of)?"
     r"|(?:(?:my|a|the|our)\s+)?(?:budget|limit)(?:\s*[:=]|\s+(?:of|is|only|just|around|about|under"
-    r"|strictly)){0,4}|around|about|roughly)"
+    r"|strictly)){0,4}|around|about|roughly"
+    r"|approx(?:\.|imately)?|close\s+to|nearly|cap(?:ped)?(?:\s+(?:at|of))?(?:\s*[:=])?"
+    r"|(?:max(?:imum)?|top|highest)\s+(?:price|cost|total|spend|budget|amount)(?:\s*[:=]|\s+(?:of|is))?"
+    r"|(?:price|cost|total)\s*(?:[:=]|\s+(?:of|is)\b|(?=\s*\d)))"
 )
 _FLOOR = re.compile(
     rf"\b(?:at\s*least|kam\s+se\s+kam|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?",
@@ -52,7 +55,7 @@ _NOT_LESS = re.compile(
 _CEILING_WORDS = re.compile(rf"\b{_CEILING}\s*{_AMOUNT}\s*{_MONEY}?{_NOT_MONEY}", re.I)
 _BETWEEN = re.compile(rf"\bbetween\s*{_AMOUNT}\s*(?:and|to|-)\s*{_AMOUNT}\s*{_MONEY}?", re.I)
 _AFTER = re.compile(
-    rf"{_AMOUNT}\s*{_MONEY}?\s*(?:or\s+(?:less|under|below|cheaper)|max(?:imum)?\b|tops\b|budget\b"
+    rf"{_AMOUNT}\s*{_MONEY}?\s*(?:(?:or|and)\s+(?:less|under|below|cheaper)|at\s+(?:the\s+)?most\b|total\b|in\s+all\b|max(?:imum)?\b|tops\b|budget\b"
     r"|(?:ke|se)\s+(?:andar|under|kam|neeche|niche)\b|tak\b"
     r"|each\b|apiece\b|per\s+(?:head|person|plate|dish|piece|item)\b)",
     re.I,
@@ -78,8 +81,9 @@ _BARE_TIME = re.compile(
     r"\b(?:arriv\w*|deliver\w*|reach\w*)\s+(?:in|within|under)\s+(\d{1,3})\b", re.I
 )
 _RATING = re.compile(
-    r"\b(?:rated|rating)\s*(?:of|above|over|at\s+least|is)?\s*([1-5](?:\.\d)?)\b\+?"
-    r"|\b([1-5](?:\.\d)?)\s*\+?\s*-?\s*stars?\b(?:\s+(?:and|or)\s+(?:above|up|more))?",
+    r"\b(?:min(?:imum)?\s+)?(?:rated|rating|ratings)\s*(?:(?:of|above|over|at\s+least|is|min(?:imum)?|under"
+    r"|:|=|>=|>|\u2265)\s*){0,3}([1-5](?:\.\d)?)\b(?:\s*\+|\s+(?:or|and)\s+(?:above|up|more|higher))?"
+    r"|\b([1-5](?:\.\d)?)\s*\+?\s*-?\s*(?:stars?|rat(?:ed|ing))\b(?:\s+(?:and|or)\s+(?:above|up|more))?",
     re.I,
 )
 _NOT_SPICY = re.compile(
@@ -103,20 +107,69 @@ _TENS = {
 }
 _HINDI_UNITS = {
     **{"ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6},
-    **{"chah": 6, "saat": 7, "aath": 8, "nau": 9, "dedh": 1.5, "dhai": 2.5, "adhai": 2.5},
+    **{
+        "chah": 6,
+        "saat": 7,
+        "aath": 8,
+        "nau": 9,
+        "dedh": 1.5,
+        "derh": 1.5,
+        "dhai": 2.5,
+        "adhai": 2.5,
+    },
 }
-_HINDI_AMOUNT = re.compile(rf"\b(?:({'|'.join(_HINDI_UNITS)})\s+)?(sau|hazaar|hazar)\b(?=\s)", re.I)
+_HINDI_AMOUNT = re.compile(
+    rf"\b(?:(sava|sawa|sadhe|saadhe|paune|pone)\s+)?(?:(\d{{1,2}}|{'|'.join(_HINDI_UNITS)})\s+)?(sau|hazaar|hazar)\b",
+    re.I,
+)
 _FIGURE_AMOUNT = re.compile(r"\b(\d{1,2})\s+(hundred|thousand)\b", re.I)
 _SPICE_LEVEL = re.compile(
-    r"\bspic(?:e|y)\s*level\s*(?:(?:of|is|:|max|at\s+most|(at\s+least|min(?:imum)?|above|over))\s*)?"
+    r"\b(?:max(?:imum)?\s+)?spic(?:e|y|iness)(?:\s*level)?\s*(?:(?:of|is|:|max|at\s+most|(at\s+least|min(?:imum)?|above|over))\s*)?"
     r"([1-5])\b(?:\s*(?:/\s*5|out\s+of\s+5))?"
     r"(?:\s*(?:(or\s+(?:more|above|higher)|\+)|or\s+(?:less|below|lower|under)|max(?:imum)?))?",
+    re.I,
+)
+# "<= 250", "@250", "~250"
+_AT_MOST_SIGN = re.compile(r"(?:<=|=<|[<\u2264~\u2248@])\s*(?=(?:₹|rs\b|inr\b)?\s*\d)", re.I)
+_MEASURES = re.compile(
+    r"\b(?:(?:under|below|within|max|about|around|less\s+than)\s+)?\d[\d,.]*\s*"
+    r"(?:k?cals?|calories|calorie|grams?|gms?|g|kgs?|ml|litres?|liters?|protein)\b",
+    re.I,
+)
+_RUPEE_RANGE = re.compile(
+    r"(?:₹|\brs\.?)\s*\d[\d,]*\s*(?:-|\u2013|to)\s*(?:₹|rs\.?)\s*(\d[\d,]*)", re.I
+)
+_TOO_MUCH = re.compile(
+    r"\b(?:over|above|more\s+than|anything\s+over)\s+((?:₹|rs\.?)?\s*\d[\d,]*)\s+(?:is|would\s+be)\s+(?:too|a\s+bit)\b",
+    re.I,
+)
+_WITHIN_THE_HOUR = re.compile(r"\b(?:with)?in\s+(?:the|an)\s+hour\b", re.I)
+_PLACE_BEFORE = "".join(
+    rf"(?<!\b{word}\s)"
+    for word in ("cafe", "chaat", "co", "company", "corner", "darbar", "express", "grill", "hub")
+    + ("junction", "kitchen", "palace", "point", "room", "restaurant", "tadka", "tiffin", "street")
+)
+# A number of 100 or more that counts nothing, and is no address and no restaurant's, is money.
+_BARE_AMOUNT = re.compile(
+    r"(?<![\w.,#-])(?<!\bno\.\s)(?<!\bflat\s)(?<!\bgate\s)(?<!\broom\s)(?<!\bsector\s)(?<!\bhouse\s)"
+    rf"(?<!\border\s)(?<!\bnumber\s)(?<!\bpin\s)(?<!\bcode\s){_PLACE_BEFORE}(\d{{3,5}}|\d,\d{{3}})(?![\w,.]*\d)"
+    r"(?=\s*(?:$|[,;.!?)]|\b(?:mein|me|max|only|please|pls|left|is|a\s+(?:plate|head|person|piece)"
+    r"|per|for|or|and|on|to|should|will|works|with|total|tops|ka|ki|ke|wala|wali)\b))",
     re.I,
 )
 MAX_DIGITS = 9  # a longer number is no amount of money
 _WORD_AMOUNT = re.compile(
     rf"\b({'|'.join(_UNITS)})\s+(hundred|thousand)(?:\s+(?:and\s+)?({'|'.join(_TENS)}))?\b", re.I
 )
+# "under one fifty"
+_SHORT_HUNDREDS = re.compile(
+    rf"\b({'|'.join(u for u in _UNITS if u != 'a')})\s+({'|'.join(_TENS)})\b", re.I
+)
+_TWELVE_HUNDRED = re.compile(
+    r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|eighteen)\s+hundred\b", re.I
+)
+_TEENS = {"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15}
+_TEENS |= {"sixteen": 16, "eighteen": 18}
 _WORD_TENS = re.compile(rf"\b({'|'.join(_TENS)})(?=\s+(?:min|rupees?|rs\b|bucks))", re.I)
 _HALF_HOUR = re.compile(r"\bhalf\s+(?:an?\s+)?hour\b|\baadh[ae]\s+ghant[ae]\b", re.I)
 _AN_HOUR = re.compile(r"\b(?:an|one|ek)\s+(?:hour|ghant[ae])\b", re.I)
@@ -149,7 +202,10 @@ def _digits(text: str) -> str:
         return str(_UNITS[m[1].lower()] * scale + (_TENS[m[3].lower()] if m[3] else 0))
 
     def hindi(m: re.Match[str]) -> str:
-        return str(round(_HINDI_UNITS[(m[1] or "ek").lower()] * (100 if m[2][0] in "sS" else 1000)))
+        count = float(m[2]) if (m[2] or "").isdigit() else _HINDI_UNITS[(m[2] or "ek").lower()]
+        extra = {"dhe": 0.5, "une": -0.25, "one": -0.25}.get((m[1] or "").lower()[-3:], 0.25)
+        extra = extra if m[1] else 0
+        return str(round((count + extra) * (100 if m[3][0] in "sS" else 1000)))
 
     text = _HINDI_AMOUNT.sub(hindi, text)
     text = _FIGURE_AMOUNT.sub(
@@ -157,7 +213,11 @@ def _digits(text: str) -> str:
     )
     text = _HALF_HOUR.sub("30 minutes", text)
     text = _AN_HOUR.sub("60 minutes", text)
+    text = _TWELVE_HUNDRED.sub(lambda m: str(_TEENS[m[1].lower()] * 100), text)
     text = _WORD_AMOUNT.sub(amount, text)
+    text = _SHORT_HUNDREDS.sub(
+        lambda m: str(_UNITS[m[1].lower()] * 100 + _TENS[m[2].lower()]), text
+    )
     return _WORD_TENS.sub(lambda m: str(_TENS[m[1].lower()]), text)
 
 
@@ -206,7 +266,10 @@ def read_limits(query: str | None) -> QueryLimits:
     # One space between words: two patterns that can each take a run of spaces try every way
     # to share it, which takes minutes on a long one.
     text = " ".join((query or "").split())
+    text = _MEASURES.sub(" ", _AT_MOST_SIGN.sub(" under ", text))
     text = re.sub(rf"\d{{{MAX_DIGITS + 1},}}", " ", text)
+    text = _TOO_MUCH.sub(r"under \1", text)
+    text = _RUPEE_RANGE.sub(r"under ₹\1", text)
     text = _SPICE_LEVEL.sub(_spice_words, _digits(text))
     prices: list[int] = []
     etas: list[int] = []
@@ -237,7 +300,7 @@ def read_limits(query: str | None) -> QueryLimits:
         ratings.append(float(m[1] or m[2]))
         return " "
 
-    text = _TIME.sub(time, text)
+    text = _TIME.sub(time, _WITHIN_THE_HOUR.sub("in 60 minutes", text))
     text = _BARE_TIME.sub(bare_time, text)
     text = _RATING.sub(rating, text)
     text = _NOT_LESS.sub(floor, _BETWEEN.sub(price, text))
@@ -246,6 +309,8 @@ def read_limits(query: str | None) -> QueryLimits:
     text = _AFTER.sub(price, text)
     text = _FLOOR.sub(floor, text)
     text = _PRICED.sub(price, text)
+    if not prices:
+        text = _BARE_AMOUNT.sub(price, text)
     if _NOT_SPICY.search(text):
         # First in the sentence, where no negated list can swallow it.
         text = "mild " + _NOT_SPICY.sub(lambda m: _after_not_spicy(m, text), text)
@@ -354,6 +419,7 @@ REQUEST_WORDS = frozenset(
         *("son", "daughter", "brother", "sister", "mother", "father", "friend", "friends"),
         *(
             "severe",
+            *("up", "given", "gave", "out", "off", "back", "end"),
             "serious",
             "feast",
             "spread",

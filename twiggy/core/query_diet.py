@@ -62,6 +62,8 @@ _WEAK_CLAUSE_STARTS = frozenset(
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/+;]")
+# Before a food word that is wanted, whatever is being left out around it (`mentions`).
+WANTED = "0want0"
 _STOP = ";"  # the end of a sentence, and of any list in it
 _JOINERS = frozenset({",", "&", "/", "+", "and", "or"})
 # Inside a marker run only: "cheese n egg free". Elsewhere they are words ("mac n cheese").
@@ -72,16 +74,16 @@ _COMMA_LIST_ITEMS = 3  # "cheese, butter, egg free" is a list; "cheese, egg free
 # Inside a negated list: "no egg n nuts", "no egg nor nuts" exclude both.
 _NEGATED_JOINERS = _RUN_JOINERS | {"nor"}
 _ALLERGY_WORDS = frozenset({"allergic", "allergy", "allergies", "intolerant", "intolerance"})
-_NEGATIONS = _ALLERGY_WORDS | {
+NEGATIONS = _ALLERGY_WORDS | {
     *("no", "without", "not", "neither", "never", "cannot", "cant", "dont", "avoid", "avoiding"),
     *("exclude", "excluding", "except", "skip", "minus", "hate", "dislike"),
 }
 _MARKERS = frozenset({"free", "less"}) | _ALLERGY_WORDS  # "nut free", "I have a nut allergy"
 # Between a negation and what it negates: "don't want anything with", "can't eat".
-_NEGATED_FILLER = FILLER_WORDS | {
+NEGATED_FILLER = FILLER_WORDS | {
     *("to", "want", "wanting", "anything", "eat", "eating", "have", "having", "add", "adding"),
     *("include", "includes", "including", "contain", "contains", "containing", "put", "use"),
-    *("bad", "severe", "serious", "terrible", "certain", "other"),
+    *("fan", "bad", "severe", "serious", "terrible", "certain", "other"),
     *(
         "tolerate",
         "digest",
@@ -107,10 +109,156 @@ DISH_HEADS = frozenset(
         *("pav", "puri", "rasmalai", "rice", "rogan", "roll", "salad", "sambar", "thali", "tikka"),
         *("upma", "vada", "burger", "pizza", "pasta", "sandwich", "soup", "naan", "roti", "kebab"),
         *("cake", "coffee", "tea", "chai", "juice", "lassi", "momos", "dessert", "snack", "food"),
-        *("lunch", "dinner", "breakfast", "starter", "chinese", "indian", "street", "meal"),
+        *(
+            "lunch",
+            "dinner",
+            "breakfast",
+            "starter",
+            "chinese",
+            "indian",
+            "street",
+            "meal",
+            "healthy",
+            "north",
+            "south",
+        ),
     }
 )
 _BEFORE_NAME = frozenset({"a", "an", "some", "the", "one", "something", "anything", "any"})
+# Every word in a dish, cuisine or restaurant name (tested against the dataset).
+MENU_WORDS = frozenset(
+    {
+        *(
+            "aloo",
+            "bhaji",
+            "bhature",
+            "bhel",
+            "biryani",
+            "bowl",
+            "brownie",
+            "butter",
+            "cafe",
+        ),
+        *(
+            "chaat",
+            "chettinad",
+            "chicken",
+            "chikki",
+            "chilli",
+            "chinese",
+            "chocolate",
+            "chole",
+        ),
+        *(
+            "co",
+            "coastal",
+            "combo",
+            "corner",
+            "crab",
+            "curry",
+            "custard",
+            "dabeli",
+            "dal",
+        ),
+        *(
+            "darbar",
+            "desi",
+            "desserts",
+            "dosa",
+            "dragon",
+            "dum",
+            "egg",
+            "express",
+            "fish",
+        ),
+        *(
+            "food",
+            "fried",
+            "fruit",
+            "fry",
+            "green",
+            "grill",
+            "grilled",
+            "gulab",
+            "hakka",
+        ),
+        *(
+            "healthy",
+            "house",
+            "hub",
+            "hyderabadi",
+            "idli",
+            "indian",
+            "jamun",
+            "jeera",
+            "josh",
+        ),
+        *(
+            "junction",
+            "kadai",
+            "kathi",
+            "khichdi",
+            "kitchen",
+            "kung",
+            "large",
+            "lemon",
+        ),
+        *(
+            "makhani",
+            "manchurian",
+            "masala",
+            "medu",
+            "millet",
+            "mutton",
+            "mysore",
+            "noodles",
+        ),
+        *(
+            "north",
+            "paneer",
+            "pani",
+            "pao",
+            "paratha",
+            "pav",
+            "peanut",
+            "point",
+            "prawn",
+        ),
+        *(
+            "puri",
+            "quinoa",
+            "rasmalai",
+            "rava",
+            "regular",
+            "rice",
+            "rogan",
+            "roll",
+            "royal",
+        ),
+        *(
+            "salad",
+            "sambar",
+            "schezwan",
+            "seafood",
+            "south",
+            "special",
+            "spice",
+            "sprouts",
+        ),
+        *(
+            "street",
+            "sweet",
+            "tadka",
+            "thali",
+            "tiffin",
+            "tikka",
+            "upma",
+            "urban",
+            "vada",
+        ),
+        *("veg",),
+    }
+)
 _ENDS_NAME = (_RUN_JOINERS | FILLER_WORDS | {_STOP}) - {"food", "meal"}
 # "butter chicken", "chilli paneer": dishes named by two words that could each be an item.
 _DISH_PAIRS = frozenset(
@@ -118,6 +266,41 @@ _DISH_PAIRS = frozenset(
     | {("pao", "chicken"), ("grilled", "chicken"), ("kung", "pao")}
 )
 _MEAT_WORDS = frozenset({"chicken", "mutton", "fish", "prawn", "prawns", "crab", "lamb"})
+# What people ask to have left out that no menu lists. Of these, and of what is on the menu, the
+# caller is told that it could not be done; "no cutlery" and "no rush" are not about food.
+INGREDIENTS = frozenset(
+    {
+        *("onion", "garlic", "ginger", "tomato", "potato", "aloo", "mushroom", "capsicum", "corn"),
+        *(
+            "coriander",
+            "cilantro",
+            "dhania",
+            "mint",
+            "pudina",
+            "chilli",
+            "chili",
+            "mirchi",
+            "mirch",
+        ),
+        *("pepper", "salt", "sugar", "oil", "msg", "ajinomoto", "vinegar", "mustard", "sesame"),
+        *("til", "coconut", "nariyal", "olive", "pickle", "achar", "chutney", "sauce", "ketchup"),
+        *("mayo", "mayonnaise", "gravy", "cheez", "beef", "pork", "ham", "bacon", "meat", "lamb"),
+        *("mutton", "chicken", "fish", "tuna", "salmon", "squid", "octopus", "duck", "turkey"),
+        *("gelatin", "alcohol", "wine", "beans", "bean", "rajma", "chickpea", "chana", "lentil"),
+        *("lentils", "dal", "peas", "matar", "spinach", "palak", "cabbage", "cauliflower", "gobi"),
+        *("carrot", "beetroot", "brinjal", "eggplant", "baingan", "okra", "bhindi", "cucumber"),
+        *("lemon", "lime", "orange", "banana", "mango", "pineapple", "apple", "strawberry", "kiwi"),
+        *("raisin", "raisins", "honey", "chocolate", "caffeine", "vanilla", "saffron", "turmeric"),
+        *("cumin", "jeera", "cardamom", "elaichi", "cinnamon", "clove", "cloves", "hing", "mango"),
+        *("asafoetida", "curry", "food", "coloring", "colour", "preservatives", "root", "roots"),
+        *("besan", "millet", "oats", "barley", "rye", "yeast", "corn", "maize", "tamarind", "imli"),
+        *("sprouts", "lettuce", "celery", "radish", "pumpkin", "gourd", "jackfruit", "drumstick"),
+    }
+)
+_PLACE_WORDS = frozenset(
+    {"co", "point", "special", "large", "regular", "combo", "express", "house"}
+)
+_JUST_MEAT = (["chicken"], ["mutton"], ["fish"], ["lamb"])
 _VEG_HERE = "\0veg"  # stands in the word lists where "veg" was, until the end
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 # "paneer less spicy" asks for milder food, not for no dairy.
@@ -190,7 +373,7 @@ def names_allergen(item: str, *, whole: bool) -> bool:
 
     With `whole`, a dish that starts with one ("egg curry") is food, not an allergen.
     """
-    tokens = [t for t in _TOKEN.findall(item.lower()) if t not in _NEGATED_FILLER]
+    tokens = [t for t in _TOKEN.findall(item.lower()) if t not in NEGATED_FILLER]
     found = _allergen(tokens, 0)
     return found is not None and (not whole or len(tokens) == found[1])
 
@@ -226,7 +409,7 @@ def _asks_for_meat(tokens: list[str], i: int, used: int) -> bool:
 
 def _negation(tokens: list[str], i: int) -> int:
     """How many words the negation at tokens[i] uses ("allergic to" is two), or 0."""
-    if tokens[i] not in _NEGATIONS:
+    if tokens[i] not in NEGATIONS:
         return 0
     return 2 if tokens[i] in _ALLERGY_WORDS and tokens[i + 1 : i + 2] == ["to"] else 1
 
@@ -288,6 +471,19 @@ def _marked_run(tokens: list[str], i: int) -> tuple[_Run | None, int]:
     return (_Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None), j
 
 
+def _is_food(word: str) -> bool:
+    known = {word, word.removesuffix("s"), word.removesuffix("es")}
+    return bool(known & (INGREDIENTS | MENU_WORDS | DISH_HEADS) - _PLACE_WORDS)
+
+
+def _names_a_dish(tokens: list[str], i: int) -> bool:
+    """After "no nuts and": whether "a chicken biryani" or "biryani for dinner" follows."""
+    article = tokens[i : i + 1] in (["a"], ["an"], ["one"], ["some"])
+    if article:
+        return _starts_a_dish(tokens, i)
+    return i < len(tokens) and tokens[i].removesuffix("s") in DISH_HEADS
+
+
 def _starts_a_dish(tokens: list[str], i: int) -> bool:
     """Whether the words from tokens[i] name a dish, rather than one more thing to leave out:
     after "no egg," the "chicken biryani" does, and "nuts" and "milk please" do not."""
@@ -299,6 +495,8 @@ def _starts_a_dish(tokens: list[str], i: int) -> bool:
         i += 1
     if len(run) > 2 and run[-2] in ("is", "are") and run[-1] in ("ok", "okay", "fine", "good"):
         return True  # "no beef, chicken is ok"
+    if run in _JUST_MEAT and (i >= len(tokens) or tokens[i] not in _RUN_JOINERS):
+        return True  # "no nuts, chicken please"
     named = {w.removesuffix("s") for w in run} | set(run)
     return bool(named & DISH_HEADS) or any(
         p in _DISH_PAIRS for p in zip(run, run[1:], strict=False)
@@ -349,14 +547,17 @@ def parse_query_diet(query: str | None) -> QueryDiet:
             state, i = _State.FOOD, i + 1
             groups.append([])
             continue
+        if state is not _State.FOOD and t.startswith(WANTED):
+            state = _State.FOOD
         if state is not _State.FOOD:
             if t in _NEGATED_JOINERS:
                 # A negation straight before a joiner negates nothing; the joiner is stray.
                 state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
                 i += 1
-                if t == "," and state is _State.JOINED and _starts_a_dish(tokens, i):
+                starts = _starts_a_dish if t == "," else _names_a_dish if t == "and" else None
+                if state is _State.JOINED and starts is not None and starts(tokens, i):
                     state = _State.FOOD
-            elif state is _State.NEGATED and t in _NEGATED_FILLER:
+            elif state is _State.NEGATED and t in NEGATED_FILLER:
                 i += 1
             elif state is not _State.NEGATED and _ends_list(tokens, i):
                 state = _State.FOOD
@@ -378,7 +579,8 @@ def parse_query_diet(query: str | None) -> QueryDiet:
                 exclude.update(found[0])
                 state, i = _State.ITEM, i + found[1]
             else:
-                not_applied.append(f"{negation} {t}")
+                if _is_food(t) or negation.startswith("allerg"):
+                    not_applied.append(f"{negation} {t}")
                 state, i = _State.ITEM, i + 1
             continue
 
@@ -418,7 +620,9 @@ def parse_query_diet(query: str | None) -> QueryDiet:
         dish_word = ()
 
     def said(found: list[str]) -> tuple[str, ...]:
-        return tuple(w for f in found for w in (dish_word if f == _VEG_HERE else (f,)))
+        return tuple(
+            w.removeprefix(WANTED) for f in found for w in (dish_word if f == _VEG_HERE else (f,))
+        )
 
     return QueryDiet(
         veg_only=veg,

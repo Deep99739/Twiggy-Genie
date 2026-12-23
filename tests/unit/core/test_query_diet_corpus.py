@@ -62,7 +62,7 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("paneer biryani without dairy", {"dairy"}, False, False, ["paneer", "biryani"], []),
     ("no egg nut free", {"egg", *NUTS}, False, False, [], []),
     # --- negated food cannot be filtered: reported, never matched -------------------------
-    ("without egg, chicken", {"egg"}, False, False, [], ["without chicken"]),
+    ("without egg, chicken", {"egg"}, False, False, ["chicken"], []),
     ("no egg or chicken", {"egg"}, False, False, [], ["no chicken"]),
     ("no egg or chicken biryani", {"egg"}, False, False, ["biryani"], ["no chicken"]),
     ("no chicken", set(), False, False, [], ["no chicken"]),

@@ -5,16 +5,15 @@ it", "w/o dairy" and "free of nuts" all come out as "allergic to ..." or "withou
 `lexicon` and `query_diet` know what to do with. Hindi written in Devanagari comes out in the
 Hinglish they read.
 
-A list of phrases is never complete, so `mentions_reaction` tells the caller when a sentence is
-about someone's body. If the parser then found nothing to leave out, the caller does not treat
-an allergen in it as food to look for (`catalog.read_request`).
+A list of phrases is never complete, so what no phrase here covers is read from the menu's side
+(`mentions`): an allergen that no dish is named by is only ever mentioned to be avoided.
 """
 
 import re
 from collections.abc import Iterable
-from difflib import get_close_matches
 
 from twiggy.core.policy import ALLERGEN_NAMES
+from twiggy.core.query_diet import MENU_WORDS
 
 
 def _any_of(names: Iterable[str]) -> str:
@@ -36,6 +35,10 @@ def _any_of(names: Iterable[str]) -> str:
 _A = rf"\b{_any_of(ALLERGEN_NAMES)}(?:es|s)?\b"
 # Never given back once read ("+"): what follows a list does not start inside it.
 _LIST = rf"{_A}(?:(?:\s*[,&/+]\s*|\s+(?:and|or|nor|n|aur|ya)\s+){_A}){{0,8}}+"
+# In what is denied a comma starts something new: "no problem with egg, egg biryani".
+_LIST_AND = rf"{_A}(?:\s+(?:and|or)\s+{_A}){{0,4}}+"
+# "There was a problem with egg biryani yesterday" is about a dish.
+_NOT_A_DISH = r"(?!\s+(?:biryani|fried|chicken|curry|masala|chikki|butter|tikka|order))"
 _WHO = r"(?:me|us|him|her|them|(?:my|our)\s+\w+)"
 _ILL = (
     r"(?:sick|ill|unwell|nauseous|hives|rash(?:es)?|itchy|itching|bloated|bloating|cramps|gas"
@@ -54,17 +57,32 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\bdiary\b(?!\s*milk\s*bar)", "dairy"),
         # How many will eat is not what to eat, nor a restaurant's number.
         (
-            r"\b(?:for|of|feeds?|feeding|serves?)\s+(?:about\s+|around\s+|all\s+)?\d{1,2}\b"
-            r"(?!\s*(?:rupees|rs\b|/-|min|hour|km|star|%))(?:\s+(?:people|persons?|guests|friends"
-            r"|pax|adults|kids|of\s+us))?",
+            r"\b(?:for|(?:party|table|group|family|team)\s+of|feeds?|feeding|serves?)\s+(?:about\s+|around\s+"
+            r"|all\s+)?\d{1,2}(?![\d,.]*\d)\b(?!\s*(?:hundred|thousand|sau|rupees|bucks|rs\b|/-|min|hour|km|star|%|k\b))"
+            r"(?:\s+(?:people|persons?|guests|friends|pax|adults|kids|of\s+us))?",
             " ",
         ),
-        (r"\b\d{1,3}\s+(?:people|persons?|guests|pax|adults|kids|of\s+us)\b", " "),
+        (
+            r"(?<![\w,.])(?<!\b[A-Z][a-z]\s)\d{1,3}\s+(?:people|persons?|guests|pax|adults|kids|of\s+us)\b"
+            r"(?!\s+(?:say|says|want|wants|said))",
+            " ",
+        ),
+        (r"\b(coconut|oat)\s+milk\b", r"\1"),
         # Whole diets.
+        (
+            r"\b(?:veg|vegetarian)\b[^.;,]{0,12}?\b(?:but|and|who|though)\b[^.;,]{0,12}?\b(?:eats?|have|has"
+            r"|ok\s+with|fine\s+with|includ\w+)\s+eggs?\b",
+            "eggetarian",
+        ),
+        (r"\b(?:nothing|not|no)\s+(?:too\s+)?eggy\b", "no egg"),
+        (r"\b(?:nothing|not|no)\s+(?:too\s+)?nutty\b", "no nuts"),
+        (r"\b(?:nothing|not|no)\s+(?:too\s+)?(?:milky|cheesy|creamy|buttery)\b", "no dairy"),
+        (r"\bdevoid\s+of\b", "without"),
+        (r"\bmore\s+(\w+)[\s,]+less\s+\w+\b", r"\1"),
         (r"\bmeat[\s-]*(?:less|free)\b|\bveggie\b", "vegetarian"),
         (r"\bplant[\s-]*based\b", "vegan"),
         (
-            r"\b(?:no|without|avoid|bina)\s+onions?(?:\s*(?:,|&|/|\+|and|or|nor|no|without))*\s*garlic\b",
+            r"\b(?:no|without|avoid|bina)\s+(?:onions?|pyaa?z)(?:\s*(?:,|&|/|\+|and|or|nor|no|without))*\s*(?:garlic|lehsun|lahsun)\b",
             " jain ",
         ),
         # "nothing with egg", "nothing at all that contains nuts"
@@ -79,7 +97,21 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             r"\b(?:stay(?:ing)?|keep(?:ing)?|steer(?:ing)?)\s+(?:away|clear)\s+(?:from|of)\b",
             "avoid",
         ),
-        (r"\b(?:leave|leaving|keep)\s+out\b|\b(?:omit|remove|ditch|sans|hold)\b", "without"),
+        (r"\b(?:leave|leaving|keep|take|taking|filter)\s+out\b|\b(?:omit|ditch|sans)\b", "without"),
+        (
+            rf"\b(?:hold|remove|exclude|excluding|minus)\s+(?:the\s+|any\s+|all\s+)?(?={_A}\s*(?:$|[.,;!?]|and\b|or\b))",
+            "without ",
+        ),
+        # Symbols, and "key: value" as assistants write it.
+        (rf"(?:(?<=\s)|^)[-!\u2212](?={_A})", " ; no "),
+        (
+            rf"({_LIST})\s*[:=]\s*(?:no|none|false|0|avoid|excluded?|not\s+allowed)\b",
+            r"; without \1 ;",
+        ),
+        (r"\bw(?:ith)?\s?/?\s?out\b|\bwitho?u\b|\bwo\b", "without"),
+        (r"\ballergic\s+2\s+", "allergic to "),
+        (rf"\b0\s+(?={_A})", "no "),
+        (rf"\b(?:any|every)thing\s+other\s+than\s+(?={_A})", "without "),
         (rf"\b(?:zero|non)[\s-]*(?={_A})", "no "),
         # "react badly to", "an allergic reaction to", "sensitive to"
         (r"\breact(?:s|ed|ing)?(?:\s+\w+){0,2}?\s+to\b", "allergic to"),
@@ -89,7 +121,7 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "allergic to",
         ),
         (
-            rf"\b(?:trouble|problems?|issues?)\s+(?:with|eating|digesting)\s+(?={_A})",
+            rf"\b(?:trouble|problems?|issues?)\s+(?:with|eating|digesting)\s+(?={_A}{_NOT_A_DISH})",
             "allergic to ",
         ),
         # "my allergy is only peanuts", "allergies: dairy", "I have an allergy, shellfish"
@@ -101,7 +133,7 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         # "sick if I eat prawns", "hives from cashews"
         (
             rf"\b{_ILL}\s+(?:if|when|whenever|after|from|with)\s+(?:(?:i|we|he|she|they)\s+)?"
-            rf"(?:(?:eat|ate|have|had|eats|has|eating|having|touch)\s+)?(?={_A})",
+            rf"(?:(?:eat|ate|have|had|eats|has|eating|having|touch)\s+)?(?={_A}{_NOT_A_DISH})",
             "allergic to ",
         ),
         # "whenever I have prawns", when a reaction follows
@@ -119,7 +151,7 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
         (
             rf"({_LIST})\s+(?:(?:will|would|can|could|might|may)\s+)?(?:kill|upset|trigger|hurt"
-            rf"|affect|bother)s?\s+{_WHO}(?:\s+(?:stomach|tummy))?",
+            rf"|affect|bother)s?\s+{_WHO}(?:['’]s)?(?:\s+(?:stomach|tummy))?",
             r", allergic to \1 ,",
         ),
         (
@@ -141,15 +173,55 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
         # Hinglish: "moongfali se dikkat hai", "anda mana hai"
         (
-            rf"({_LIST})\s+se\s+(?:mujhe\s+|hume\s+|humein\s+)?(?:dikkat|diqqat|problem|pareshani"
+            rf"({_LIST})\s+(?:khan[ea]\s+|kha\s+ke\s+|peen[ea]\s+)?se\s+(?:mujhe\s+|hume\s+|humein\s+)?(?:dikkat|diqqat|problem|pareshani"
             r"|takleef|taklif|reaction|allergy|allergic)(?:\s+(?:hai|hain|hoti|hota)){0,2}",
             r", allergic to \1 ,",
+        ),
+        (
+            rf"({_LIST})\s+(?:ko\s+)?(?:chhod\w*|chod\s?ke|chodkar|hata\s?\w*|nikaal\w*|nikal\w*"
+            r"|ke\s+(?:alawa|siva\w*|bagair|bagher))\b",
+            r", without \1 ;",
         ),
         (rf"({_LIST})\s+(?:mana|band)\s+(?:hai|hain)\b", r", without \1 ,"),
         # Coeliac is a condition, not a food.
         (r"\bc(?:o?e|e)liacs?(?:\s+(?:disease|friendly|safe))?\b", ", allergic to gluten . "),
     )
 )
+# Nothing to leave out, though it sounds like it.
+_ANY_ALLERGEN = rf"(?:(?:any|to|with|the|{_LIST})\s+){{0,3}}"
+_DENIALS = re.compile(
+    rf"\b(?:(?:i|we|he|she|they|none\s+of\s+us|nobody|no\s+one)(?:['\u2019]?(?:m|re|s))?\s+)?"
+    rf"(?:(?:am|are|is|have|has|do|does)\s*)?(?:not|n['\u2019]?t|no\s+longer|never)\s+"
+    rf"(?:been\s+)?allergic\s+to\s+(?:{_LIST_AND}|anything)"
+    rf"|\b(?:they|we|he|she)\s*(?:are|is)\s*n['\u2019]t\s+allergic(?:\s+to\s+(?:{_LIST_AND}|anything))?"
+    rf"|\b(?:no|without(?:\s+any)?|zero)\s+(?:known\s+|food\s+|other\s+)?(?:{_LIST_AND}\s+)?allerg(?:y|ies)\b"
+    r"(?!\s+to\b)"
+    r"|\b(?:none\s+of\s+us|nobody|no\s+one)(?:\s+here)?\s+(?:has|have|is|with)\s+"
+    r"(?:any\s+)?(?:an\s+)?allerg(?:y|ies|ic)\b"
+    r"|\b(?:sick|tired|bored|fed\s+up)\s+(?:of|with)\s+(?:the\s+)?[a-z]+(?:\s+(?!and\b|so\b|but\b)[a-z]+){0,2}(?=\s*[,.;])"
+    r"|\bno\s+(?:dietary\s+)?restrictions?\b"
+    r"|\b(?:exclude|avoid|allergens?[\s_]to[\s_]avoid|exclude[\s_]allergens)\s*[:=]\s*(?:none|no|nil|n/a|na|\[\s*\])(?!\w)"
+    r"|\ballerg(?:y|ies|ens?)\s*[:=]\s*(?:none|no|nil|n/a|na)\b"
+    r"|\bdo\s*n['\u2019]?o?t\s+have\s+(?:any\s+)?allergies\b"
+    rf"|\bno\s+(?:problems?|issues?)\s+with\s+{_LIST_AND}"
+    rf"|{_LIST_AND}\s+(?:is|are)\s*(?:not|n['\u2019]t)\s+(?:a\s+|an\s+)?(?:problem|issue)s?\b"
+    rf"|(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
+    rf"|\b(?:do|does)(?:\s+not|n['\u2019]?t)\s+mind\s+{_LIST_AND}"
+    rf"|{_LIST_AND}\s+se\s+(?:koi\s+)?(?:dikkat|problem|allergy|pareshani)\s+(?:nahi|nahin|nhi)(?:\s+hai)?"
+    r"|\b(?:food\s+)?allerg(?:y|ies|ens?)\s*[-\u2013]?\s*none\b"
+    r"|\bwhy\s+(?:is|are|was|were)(?:\s+not|n['\u2019]?t)\b|^\s*(?:is|are|was|were)n['\u2019]t\b"
+    r"|\bnothing\s+special\b|\bnot\s+(?:large|regular|combo|small|big)\b"
+    rf"|\bless\s+(?!than\b|spic|spice|of\b)(?!{_A})(?=[a-z])(?:rice|masala|gravy|oil|salt|sugar|sauce)\b"
+    rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
+    rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
+    rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
+    r"|\bcan(?:\s*not|['\u2019]?t)\s+(?:live|do|go|survive)\s+without\b"
+    r"|\bwhy\s+(?:not|do\s*n['\u2019]?t\s+we)\b|\bif\s+(?:there\s+is\s+|there['\u2019]s\s+)?no\b|\bif\s+(?:you|they)\s+do\s*n['\u2019]?o?t\s+have\b"
+    r"|\bno\s+(?:rush|hurry|worries|need|problem|issues?|doubt|idea|matter|special\s+\w+)\b"
+    r"|\b(?:do\s*n['\u2019]?o?t|never)\s+(?:forget|wait|worry|hesitate|mind)\b|\bwithout\s+(?:waiting|delay)\b",
+    re.IGNORECASE,
+)
+
 # "allergic to gluten, another to dairy", "... and my daughter to dairy"
 _ANOTHER_PERSON = re.compile(
     rf"(\ballergic\s+to\s+{_LIST})\s*(?:,|and|&|,\s*and|but)\s*(?:the\s+|my\s+|our\s+)?"
@@ -158,11 +230,9 @@ _ANOTHER_PERSON = re.compile(
 )
 _ELISION = re.compile(rf"({_A})free\b", re.IGNORECASE)
 
-# Words that say a sentence is about somebody's body, whatever else it says.
-_REACTION = re.compile(
-    r"\b(?:allerg\w*|anaphyla\w*|epipen|intoleran\w*|hives|rash(?:es)?|react(?:s|ion|ions)?"
-    r"|throat|swell\w*|hospital\w*|sick(?!\s+of)|vomit\w*|dikkat|takleef|kills?)\b",
-    re.IGNORECASE,
+# Words that say a sentence is about an allergy, and those that say there is none.
+_ALLERGY = re.compile(
+    r"\b(?:allerg\w*|anaphyla\w*|epipen|intoleran\w*|(?:bad|severe)\s+reaction)\b", re.IGNORECASE
 )
 
 # Hindi in Devanagari, for the words a food request is made of.
@@ -208,8 +278,15 @@ _DEVANAGARI: dict[str, str] = {
     **dict.fromkeys(("तक",), "tak"),
     **dict.fromkeys(("रुपये", "रुपए", "रूपये"), "rupaye"),
     **dict.fromkeys(("सस्ता", "सस्ती"), "sasta"),
-    **dict.fromkeys(("मुझे", "मुझको", "चाहिए", "कुछ", "एक", "दो", "में", "को", "कोई"), " "),
-    **dict.fromkeys(("खाना", "भेजो", "मंगवा", "मँगवा", "दीजिए", "कृपया", "हम", "मेरे", "लिए"), " "),
+    **dict.fromkeys(("मुझे", "मुझको", "चाहिए", "कुछ", "में", "को", "कोई"), " "),
+    **{"एक": "ek", "दो": "do", "तीन": "teen", "चार": "char", "पांच": "paanch", "पाँच": "paanch"},
+    **{"सौ": "sau", "हज़ार": "hazaar", "हजार": "hazaar", "ढाई": "dhai", "डेढ़": "dedh"},
+    **dict.fromkeys(("खाने", "खाना"), "khane"),
+    **dict.fromkeys(("गला", "गले"), "throat"),
+    **dict.fromkeys(("सूज", "सूजन"), "swell"),
+    **dict.fromkeys(("प्याज", "प्याज़"), "onion"),
+    **dict.fromkeys(("लहसुन",), "garlic"),
+    **dict.fromkeys(("भेजो", "मंगवा", "मँगवा", "दीजिए", "कृपया", "हम", "मेरे", "लिए"), " "),
 }
 _HINDI_WORD = re.compile(r"[\u0900-\u097F]+")
 
@@ -224,12 +301,48 @@ def _from_hindi(text: str) -> str:
 
 
 _LEAVING_OUT = re.compile(
-    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|except|skip|hate|bina|nahi|dikkat|sick|kills?"
+    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|except|skip|hate|cant|dont|cannot|algy|bina|nahi|dikkat|sick|kills?"
     r"|hives|reaction|react)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
-_LONG_NAMES = sorted(n for n in ALLERGEN_NAMES if len(n) >= 5 and " " not in n)
-_NOT_MISSPELT = frozenset({"creamy", "cheesy", "buttery", "nutty", "better", "wheel", "cheers"})
+# Names no other word is one slip away from, but for the few words below. The Hindi ones are
+# short and close to common words ("andar" is "under", "ande" is "eggs"): not corrected here.
+_LONG_NAMES = (
+    *("peanut", "cashew", "almond", "walnut", "pistachio", "hazelnut", "groundnut", "macadamia"),
+    *("dairy", "lactose", "gluten", "wheat", "shellfish", "seafood", "shrimp", "prawn", "lobster"),
+    *("soybean", "coeliac", "yogurt"),
+)
+_SHORT_SLIPS = {
+    **dict.fromkeys(("egs", "eggz", "eg", "eegs", "eggg"), "eggs"),
+    **dict.fromkeys(("mlik", "milkk", "mik", "miilk"), "milk"),
+    **dict.fromkeys(("dary", "diary", "dairi", "dariy", "dairly"), "dairy"),
+    **dict.fromkeys(("nutz", "nutts", "nuuts"), "nuts"),
+    **dict.fromkeys(("algy", "alergy", "alrgy", "allgy"), "allergy"),
+    **dict.fromkeys(("cashewnut", "cashewnuts"), "cashew"),
+}
+_NOT_MISSPELT = MENU_WORDS | {
+    *("daily", "daisy", "fairy", "hairy", "cheat", "wheaty", "wheel", "drawn", "brawn", "lactase"),
+    *("mobster", "celia", "scrimp", "prawny"),
+}
+
+
+def _one_slip(a: str, b: str) -> bool:
+    """Whether one letter added, dropped, changed or swapped with the next turns `a` into `b`."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    i = next((k for k, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    rest_a, rest_b = a[i:], b[i:]
+    return (
+        rest_a[1:] == rest_b
+        or rest_a == rest_b[1:]
+        or rest_a[1:] == rest_b[1:]
+        or (rest_a[:2] == rest_b[1::-1] and rest_a[2:] == rest_b[2:])
+    )
+
+
+_QUOTES = re.compile(r"[\"\u201c\u201d\u2018*`]|(?<!\w)'|'(?!\w)")
+_OPENING = re.compile(r"[\[({]")
+_CLOSING = re.compile(r"[\])}]")
 
 
 def _spell_allergens(text: str) -> str:
@@ -242,20 +355,24 @@ def _spell_allergens(text: str) -> str:
         single = word.removesuffix("s")
         if word in _NOT_MISSPELT or {word, single} & ALLERGEN_NAMES:
             return m[0]
-        close = get_close_matches(single, _LONG_NAMES, n=1, cutoff=0.86)
-        return close[0] if close else m[0]
+        if word in _SHORT_SLIPS:
+            return _SHORT_SLIPS[word]
+        if len(single) < 5:
+            return m[0]
+        return next((name for name in _LONG_NAMES if _one_slip(single, name)), m[0])
 
-    return re.sub(r"[A-Za-z]{5,14}", spelt, text)
+    return re.sub(r"[A-Za-z]{2,14}", spelt, text)
 
 
-def mentions_reaction(text: str) -> bool:
-    return _REACTION.search(_from_hindi(text)) is not None
+def mentions_allergy(text: str) -> bool:
+    return _ALLERGY.search(_DENIALS.sub(" ", _from_hindi(text))) is not None
 
 
 def plain_wording(text: str) -> str:
     """The sentence with everything to leave out said as "allergic to" or "without"."""
     text = _from_hindi(text).replace("\u0964", ". ").replace("\n", " . ")
-    text = _spell_allergens(text)
+    text = _QUOTES.sub(" ", _OPENING.sub(" ", _CLOSING.sub(" ; ", text))).replace("_", " ")
+    text = _DENIALS.sub(" ", _spell_allergens(text))
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
     text = _ELISION.sub(r"\1 free", text)
