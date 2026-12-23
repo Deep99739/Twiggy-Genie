@@ -12,6 +12,8 @@ from tests.conftest import MakeUser
 from tests.support import catalog_patch
 from tests.unit.core.test_query_diet_corpus import CORPUS
 from twiggy.core.catalog import (
+    MenuResult,
+    SearchResult,
     clear_catalog_cache,
     get_menu,
     read_request,
@@ -233,7 +235,7 @@ async def test_an_agent_is_told_what_to_offer_for_an_unknown_restaurant(veg: Ctx
     assert "'spice house 7'" in note.content.lower()
     assert "Dosa Junction 7 (R007)" in note.content and "get_menu" in note.content
     # The closest name is closed: offer the next one that is open.
-    out = await search_restaurants(veg, query="Spicy Junction 13")
+    out = await search_restaurants(veg, query="Spice Place 13")
     note = next(m for m in out.messages if m.code == "no_such_restaurant")
     assert "R013" not in note.content
     # Genie's own instructions cover this, and a found restaurant needs none of it.
@@ -246,7 +248,7 @@ async def test_an_agent_is_told_what_to_offer_for_an_unknown_restaurant(veg: Ctx
 
 
 async def test_did_you_mean_shows_closed_restaurants(veg: Ctx):
-    out = await search_restaurants(veg, query="Spicy Junction 13")
+    out = await search_restaurants(veg, query="Spice Place 13")
     assert out.did_you_mean is not None
     first = out.did_you_mean[0]
     assert (first.id, first.is_open) == ("R013", False)
@@ -671,9 +673,10 @@ async def test_veg_words_set_veg_only(make_user: MakeUser):
     assert "ignored_words" not in _codes(out)
     out = await search_restaurants(hyd, query="vegetarian biryani", limit=20)
     assert out.restaurants and all(d.veg_type == "veg" for d in _all_dishes(out))
-    out = await search_restaurants(hyd, query="non veg biryani", limit=20)
+    # About the person, not the dish: nothing is left out.
+    out = await search_restaurants(hyd, query="I am non veg, get me a biryani", limit=20)
     assert "query_filters_applied" not in _codes(out)
-    assert any(d.veg_type == "nonveg" for d in _all_dishes(out))
+    assert {d.veg_type for d in _all_dishes(out)} > {"nonveg"}
 
 
 async def test_query_diet_words_never_relax_the_profile(veg: Ctx):
@@ -737,11 +740,11 @@ async def test_every_allergen_in_a_list_is_excluded(
     "query",
     ["non vegetarian biryani", "non-vegetarian biryani", "non veg biryani", "nonveg biryani"],
 )
-async def test_non_veg_words_set_no_diet_filter(make_user: MakeUser, query: str):
+async def test_a_non_veg_dish_is_not_answered_with_a_veg_one(make_user: MakeUser, query: str):
     hyd = await make_user(diet="nonveg", city="Hyderabad")
     out = await search_restaurants(hyd, query=query, limit=20)
-    assert "query_filters_applied" not in _codes(out) and "ignored_words" not in _codes(out)
-    assert any(d.veg_type == "nonveg" for d in _all_dishes(out))
+    assert "ignored_words" not in _codes(out) and "non-vegetarian only" in _applied(out)
+    assert out.restaurants and all(d.veg_type == "nonveg" for d in _all_dishes(out))
     assert all(r.cuisine == "Biryani" for r in out.restaurants)
 
 
@@ -1048,3 +1051,158 @@ async def test_a_search_with_no_words_asks_for_them(veg: Ctx):
     assert "search_had_no_words" in _codes(await search_restaurants(veg))
     assert "search_had_no_words" not in _codes(await search_restaurants(veg, max_price=200))
     assert "search_had_no_words" not in _codes(await search_restaurants(veg, cuisine="Chinese"))
+
+
+# --- requests a stranger's assistant passes on word for word ------------------------------------
+
+
+def _message(out: SearchResult | MenuResult, code: str) -> str:
+    return next(m.content for m in out.messages if m.code == code)
+
+
+async def test_healthy_is_a_cuisine_here(make_user: MakeUser):
+    mumbai = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(mumbai, query="something healthy", limit=20)
+    assert {r.cuisine for r in out.restaurants} == {"Healthy"} and out.scope == "city"
+    # Of a dish no healthy restaurant has, it is only a hope.
+    out = await search_restaurants(mumbai, query="a healthy biryani", limit=20)
+    assert out.scope == "city" and all("Biryani" in d.name for d in _all_dishes(out))
+    assert "healthy" in _message(out, "filter_not_applied")
+
+
+@pytest.mark.parametrize(
+    ("query", "restaurant_id", "word"),
+    [("a dessert from Dosa Junction 7", "R007", "dessert"), ("chinese", "R019", "chinese")],
+)
+async def test_a_cuisine_is_understood_at_one_restaurant(
+    make_user: MakeUser, query: str, restaurant_id: str, word: str
+):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
+    menu = await get_menu(ctx, restaurant_id=restaurant_id, query=word)
+    assert menu.dishes and "no_dish_match" not in _codes(menu)
+    if "from" in query:
+        out = await search_restaurants(ctx, query=query, include_closed=True)
+        assert [r.id for r in out.restaurants] == [restaurant_id]
+        assert "no_dish_match" not in _codes(out)
+
+
+async def test_words_no_menu_has_do_not_empty_one(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
+    menu = await get_menu(ctx, restaurant_id="R001", query="spicy vegetarian options")
+    assert menu.dishes and all(d.spice_level >= 3 for d in menu.dishes)
+    menu = await get_menu(ctx, restaurant_id="R001", query="lobster thermidor")
+    assert menu.dishes == [] and "no_dish_match" in _codes(menu)
+
+
+@pytest.mark.parametrize(
+    ("query", "wanted"),
+    [
+        ("2 masala dosas and 1 medu vada", ("Masala Dosa", "Medu Vada")),
+        ("dosa or idli", ("Dosa", "Idli")),
+        ("a masala dosa with medu vada", ("Masala Dosa", "Medu Vada")),
+    ],
+)
+async def test_several_dishes_are_found_together(
+    make_user: MakeUser, query: str, wanted: tuple[str, str]
+):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
+    out = await search_restaurants(ctx, query=query)
+    names = [d.name for d in out.restaurants[0].matching_dishes]
+    assert all(any(w in n for n in names) for w in wanted)
+    assert "no_such_restaurant" not in _codes(out)
+    assert "dish for each of them" in _message(out, "several_dishes")
+
+
+async def test_two_sizes_of_one_dish_are_one_dish(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
+    out = await search_restaurants(ctx, query="one large and one regular masala dosa")
+    assert out.restaurants and all("Masala Dosa" in d.name for d in _all_dishes(out))
+
+
+async def test_veg_in_one_dish_does_not_rule_the_other(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(ctx, query="one veg thali and one chicken biryani", limit=20)
+    names = {d.name.split(" (")[0] for d in _all_dishes(out)}
+    assert "query_filters_applied" not in _codes(out) and "Hyderabadi Chicken Biryani" in names
+    # Said of the person, it does.
+    out = await search_restaurants(ctx, query="I'm vegetarian, no chicken. a biryani", limit=20)
+    assert all(d.veg_type == "veg" for d in _all_dishes(out))
+
+
+@pytest.mark.parametrize(
+    "filters", [{"min_rating": 5.0}, {"cuisine": "Italian"}, {"cuisine": "Desserts"}]
+)
+async def test_a_filter_on_restaurants_is_named_as_the_cause(
+    make_user: MakeUser, filters: dict[str, Any]
+):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
+    out = await search_restaurants(ctx, query="masala dosa", **filters)
+    assert out.restaurants == [] and "no_such_restaurant" not in _codes(out)
+    content = _message(out, "no_restaurant_with_filters")
+    assert next(iter(filters)) in content and "South Indian" in content
+
+
+async def test_what_they_cannot_eat_is_never_the_filter_to_relax(make_user: MakeUser):
+    """Every veg biryani in Mumbai has nuts: the way out is not a biryani with meat."""
+    ctx = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(ctx, query="I have a nut allergy, a veg biryani please")
+    assert out.restaurants == []
+    content = _message(out, "no_match_with_filters")
+    assert "nut" in content and "different kind of dish" in content and "Relax" not in content
+
+
+@pytest.mark.parametrize(
+    ("query", "missing"),
+    [("chicken burger", "burger"), ("masala chai", "chai"), ("egg sandwich", "sandwich")],
+)
+async def test_a_dish_nobody_sells_is_not_swapped_in_silence(
+    make_user: MakeUser, query: str, missing: str
+):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    out = await search_restaurants(ctx, query=query)
+    message = next(m for m in out.messages if m.code == "dish_not_sold")
+    assert message.severity == "requires_buyer_review" and missing in message.content
+
+
+async def test_an_allergy_that_cannot_be_read_is_asked_about(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    out = await search_restaurants(ctx, query="I have a bad allergy, get me a biryani")
+    message = next(m for m in out.messages if m.code == "allergy_unclear")
+    assert message.severity == "requires_buyer_input"
+    out = await search_restaurants(ctx, query="எனக்கு வேர்க்கடலை ஒவ்வாமை, biryani")
+    assert "words_not_read" in _codes(out)
+
+
+async def test_eggetarian_in_a_search_leaves_out_meat_only(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(ctx, query="I am eggetarian, a biryani please", limit=20)
+    assert out.restaurants and {d.veg_type for d in _all_dishes(out)} <= {"veg", "egg"}
+
+
+async def test_no_chicken_leaves_out_what_is_called_chicken(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    out = await search_restaurants(ctx, query="a biryani, no chicken", limit=20)
+    names = [d.name for d in _all_dishes(out)]
+    assert names and not any("Chicken" in n for n in names)
+    assert "ingredients" in _message(out, "filter_not_applied")
+
+
+async def test_the_fastest_comes_first(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(ctx, query="the fastest biryani", limit=20)
+    etas = [r.matching_dishes[0].eta_minutes for r in out.restaurants]
+    assert len(etas) > 1 and etas == sorted(etas)
+    assert etas == [r.eta_minutes for r in out.restaurants]
+
+
+@pytest.mark.parametrize(
+    "query", ["a feast for 10 people in Mumbai", "food for 12", "a dosa for 10 of us in mumbai"]
+)
+async def test_head_counts_and_the_users_own_city_are_not_food(make_user: MakeUser, query: str):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Mumbai")
+    out = await search_restaurants(ctx, query=query)
+    assert out.restaurants and out.scope == "city"
+    assert not {"no_such_restaurant", "ignored_words", "city_not_searched"} & set(_codes(out))
+    out = await search_restaurants(ctx, query="a dosa in Pune")
+    assert "Mumbai" in _message(out, "city_not_searched")
+    assert "Pune" in _message(out, "city_not_searched")

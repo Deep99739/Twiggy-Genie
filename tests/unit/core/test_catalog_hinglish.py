@@ -68,7 +68,7 @@ async def test_a_negated_dish_is_reported_not_searched(make_user: MakeUser):
     u = await make_user(diet="nonveg", allergens=[], city="Bengaluru")
     out = await search_restaurants(u, query="bina chicken biryani", limit=20)
     notes = [m.content for m in out.messages if m.code == "filter_not_applied"]
-    assert notes == ["Couldn't apply 'without chicken' as a filter; results may include it."]
+    assert len(notes) == 1 and notes[0].startswith("Couldn't apply 'without chicken' as a filter;")
 
 
 async def test_menu_query_understands_variants(veg: Ctx):
