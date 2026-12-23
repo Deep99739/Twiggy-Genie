@@ -2,7 +2,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 
 from twiggy.config import get_settings
@@ -33,9 +33,16 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+# Any number, as long as nothing else in this database locks on it.
+MIGRATION_LOCK = 7_894_411_206
+
+
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        # Two servers starting together both migrate. The second waits here, then finds nothing
+        # left to do. Held by the transaction, so it works through a connection pooler too.
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
         context.run_migrations()
 
 
