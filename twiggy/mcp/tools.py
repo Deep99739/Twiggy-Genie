@@ -572,7 +572,10 @@ TOOLS: list[ToolDef] = [
         name="view_cart",
         title="View cart",
         description="Show the user's cart: restaurant, lines, bill and estimated delivery "
-        "time. Messages flag lines that no longer fit the user's diet or allergens.",
+        "time. Messages flag lines that no longer fit the user's diet or allergens. For when "
+        "they ask about their cart. If a first message points at something you have not "
+        "discussed ('make it two', 'I'll take those'), do not look here for it: ask them, "
+        "before calling any tool, what they would like.",
         input=NoInput,
         output=ViewCartOutput,
         annotations=_hints(True, False, True),
@@ -628,7 +631,8 @@ TOOLS: list[ToolDef] = [
         title="List orders",
         description="List the user's recent orders, newest first, with status and total, "
         "and `usual`: the basket they have ordered at least twice (null if none, or if the "
-        "user turned memory off). Use track_order for one order's full details.",
+        "user turned memory off). For when they mention a past order or their usual. Use "
+        "track_order for one order's full details.",
         input=ListOrdersInput,
         output=ListOrdersOutput,
         annotations=_hints(True, False, True),
@@ -649,8 +653,10 @@ TOOLS: list[ToolDef] = [
         name="get_suggestions",
         title="Get suggestions",
         description="Suggest dishes for right now, based on the time of day and the weather "
-        "in the user's city. Already filtered to the user's diet and allergens. Use it when "
-        "the user asks for ideas, not to choose for them: suggest, then let them pick.",
+        "in the user's city. Already filtered to the user's diet and allergens. Only for a "
+        "user who asks you for ideas or suggestions: offer them, then let the user pick. An "
+        "order that does not say what ('something nice', 'I'm hungry') is not that: ask one "
+        "short question before calling any tool.",
         input=NoInput,
         output=GetSuggestionsOutput,
         # Open world: it asks an outside weather service.

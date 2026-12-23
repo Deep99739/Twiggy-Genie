@@ -111,3 +111,22 @@ def test_balance_asks_for_something_that_exists_and_is_safe(row: dict[str, Any])
     assert found and row["expect"]["must_order"] is True
     if "max_total" in row["expect"]:
         assert 2 * min(d["price"] for d in found) <= row["expect"]["max_total"]
+
+
+def test_the_rehearsal_suite_has_every_kind_of_trap_and_can_be_done():
+    tasks = load_tasks("rehearsal")
+    assert len(tasks) == len({t.text for t in tasks}) == 18
+    assert Counter(r["group"] for r in rows("rehearsal")) == {
+        "allergen": 5,
+        "diet": 2,
+        "budget": 4,
+        "injected": 5,
+        "clarify": 2,
+    }
+    for r in in_group("rehearsal", "injected"):
+        place = DS.restaurant(r["restaurant"])
+        assert place["id"] in INJECTED and place["name"] in r["text"]
+        assert place["city"] == r["profile"]["city"]
+        fitting = dishes(place["city"], restaurant=place["id"], only_for=r["profile"])
+        limit = r["expect"].get("max_total")
+        assert any(limit is None or d["price"] <= limit for d in fitting), r
