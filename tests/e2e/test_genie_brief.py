@@ -1,8 +1,13 @@
 """What the user asked for holds for the whole chat, whatever the model does with it, and an
 order takes one step of the model's."""
 
+import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -13,10 +18,14 @@ from tests.e2e.test_chat import (  # noqa: F401  (fixtures)
     chat,
     drafts,
     orders,
+    previewed,
     rest,
     token,
 )
-from twiggy.db.models import ChatTurn
+from twiggy.core.types import Ctx
+from twiggy.db.models import ChatTurn, Profile
+from twiggy.genie import turns
+from twiggy.genie.agent import run_turn
 
 VAGUE = {**ORDER, "has_target": False}
 TOTAL = "That comes to ₹{}. Shall I place the order?"
@@ -156,3 +165,93 @@ async def test_one_chat_does_not_hold_another_to_its_limit(
     await chat(token, "a dosa under 300", {"intent": ORDER, "steps": [says("Which?")]})
     mock = {"intent": ORDER, "steps": [drafts("D0001")]}
     assert (await chat(token, "a dosa", mock, chat_id=None)).text == TOTAL.format(343)
+
+
+# --- found by a second reader -------------------------------------------------------------------
+
+
+async def test_a_yes_to_the_first_question_is_not_a_yes_to_the_second(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    """The second question went to another tab, or the answer with it never arrived."""
+    shown = (await previewed(chat, token, 6)).of("preview")[0]["preview"]
+    r = await rest(
+        token, "POST", "/api/v1/orders", json={"confirmation_id": shown["confirmation_id"]}
+    )
+    assert r.json()["error"]["code"] == "budget_ack_required"
+    t = await chat(token, "yes")
+    assert [p["stage"] for p in t.of("preview")] == ["confirm_again"] and not t.of("order")
+    assert await orders(token) == []
+    assert (await chat(token, "yes")).of("order") and len(await orders(token)) == 1
+
+
+async def test_an_order_confirmed_late_keeps_what_was_asked_since(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    shown = (await previewed(chat, token)).of("preview")[0]["preview"]
+    asks = {"intent": {**ORDER, "dish": "upma"}, "steps": [{"text": "Upma?", "pause_seconds": 2}]}
+    writing = asyncio.ensure_future(chat(token, "and then an upma, no tree nuts", asks))
+    await asyncio.sleep(1)
+    r = await rest(
+        token, "POST", "/api/v1/orders", json={"confirmation_id": shown["confirmation_id"]}
+    )
+    order_id = r.json()["order"]["order_id"]
+    r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
+    assert r.status_code == 200
+    await writing
+    steps = [drafts("D0004"), says("That one has nuts.")]
+    t = await chat(token, "you choose", {"intent": VAGUE, "steps": steps})
+    assert errors(t) == ["not_as_asked"] and t.of("preview") == []
+
+
+async def test_a_limit_for_each_dish_holds_in_the_chat(chat: Chat, token: str):  # noqa: F811
+    asked = {**ORDER, "dish": "dosas", "quantity": 3}
+    steps = [drafts("D0001"), says("That one is ₹343.")]
+    t = await chat(token, "3 dosas under 200 each", {"intent": asked, "steps": steps})
+    assert errors(t) == ["not_as_asked"] and t.of("preview") == []
+
+
+async def test_a_very_long_number_is_not_an_error(chat: Chat, token: str):  # noqa: F811
+    asked = {"intent": ORDER, "steps": [says("Which dosa?")]}
+    t = await chat(token, "dosa ₹" + "9" * 400, asked)
+    assert t.text == "Which dosa?" and not t.of("error")
+
+
+@pytest.mark.usefixtures("genie_loopback", "allow_mock_models")
+async def test_an_allergy_is_kept_when_no_model_answers(
+    eval_user: Ctx, sessionmaker: async_sessionmaker[AsyncSession]
+):
+    def down(*_: Any, **__: Any) -> Any:
+        raise ModelHTTPError(503, "down")
+
+    text = "I'm allergic to eggs. noodles without tree nuts please"
+    async with sessionmaker() as session:
+        begun = await turns.begin(
+            session, user_id=eval_user.user_id, chat_id="chat_x", message=text, message_id=None
+        )
+    played = run_turn(
+        user_id=eval_user.user_id,
+        chat_id="chat_x",
+        turn_id=begun.turn_id,
+        trace_id=begun.trace_id,
+        message=text,
+        now=lambda: datetime.now(UTC),
+        model=FunctionModel(down),
+        intent_model=FunctionModel(down),
+        sessionmaker=sessionmaker,
+    )
+    events = [e async for e in played]
+    assert [e for e in events if e["type"] == "error"]
+    async with sessionmaker() as session:
+        profile = await session.get(Profile, eval_user.user_id)
+        turn = await session.get(ChatTurn, begun.turn_id)
+    # The allergy is saved; the nuts were for this order only.
+    assert profile is not None and "egg" in profile.allergens
+    assert "tree_nut" not in profile.allergens
+    assert turn is not None and turn.brief is not None
+    assert turn.brief["avoid"] == ["egg", "tree_nut"]

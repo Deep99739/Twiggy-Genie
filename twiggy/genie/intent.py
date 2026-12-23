@@ -13,6 +13,7 @@ them.
 """
 
 import logging
+import re
 from typing import Literal
 
 from pydantic import BaseModel
@@ -22,7 +23,10 @@ from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
+from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import normalize_allergens
+from twiggy.core.query_diet import parse_query_diet
+from twiggy.core.wording import plain_wording
 
 logger = logging.getLogger(__name__)
 
@@ -106,16 +110,30 @@ _agent = Agent(
 
 
 def stated_allergens(text: str) -> list[str]:
-    """The allergen tags a message states, read by keyword, for a fallback intent.
+    """The allergen tags a message states, read by code, for a fallback intent.
 
-    Only a message that says "allergic" or "allergy" counts ("peanut chikki" names an
-    allergen but states none). Only tracked tags are returned, never the sentence: it may
-    over-read ("allergic to peanuts, love paneer" adds dairy too), which fails closed.
+    Only a sentence that says "allergic" or "allergy" counts ("peanut chikki" names an
+    allergen but states none, and "without nuts" is for one order). It is read as a search
+    would read it; if nothing is found that way, every tracked name in it counts, which
+    fails closed. Only tags are returned, never the sentence.
     """
-    if "allerg" not in text.lower():
-        return []
-    tags, _ = normalize_allergens([text])
-    return list(tags)
+    found: set[str] = set()
+    for sentence in re.split(r"(?<=[.!?;\n])\s", text):
+        plain = plain_wording(sentence)
+        if "allerg" not in plain.lower():
+            continue
+        words = re.sub(r"[^\w\s,&/-]", " ", sentence)
+        found.update(
+            parse_query_diet(normalize_query(plain)).exclude or normalize_allergens([words])[0]
+        )
+    return sorted(found)
+
+
+def unlabelled(text: str) -> Intent:
+    """The intent of a message no model could label: act on it, and keep what code can read."""
+    return FALLBACK_INTENT.model_copy(
+        update={"declared_allergens": stated_allergens(text)}, deep=True
+    )
 
 
 def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str, standing: str) -> str:
@@ -137,7 +155,7 @@ async def parse_intent(
     standing: str = "",
     usage: RunUsage | None = None,
 ) -> Intent:
-    """The intent of `text`, or `FALLBACK_INTENT` if the model's output does not validate.
+    """The intent of `text`, or `unlabelled(text)` if the model's output does not validate.
 
     `standing` says what earlier messages asked for (`Brief`), so `drops` can name it. `usage`,
     if given, is the caller's counter: this call's requests and tokens are added
@@ -162,7 +180,5 @@ async def parse_intent(
         # Invalid output, a content filter or a token limit. The class name says which; the
         # message is the user's text, so it is never logged.
         logger.info("intent parse fell back to act (%s)", type(e).__name__)
-        return FALLBACK_INTENT.model_copy(
-            update={"declared_allergens": stated_allergens(text)}, deep=True
-        )
+        return unlabelled(text)
     return result.output

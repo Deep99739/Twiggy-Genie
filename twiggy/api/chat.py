@@ -68,7 +68,7 @@ from twiggy.core.quotes import get_quote_outcome
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
 from twiggy.core.tokens import new_id
 from twiggy.core.types import Ctx
-from twiggy.db.models import ChatTurn
+from twiggy.db.models import ChatTurn, Order
 from twiggy.genie import turns
 from twiggy.genie.agent import run_turn
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
@@ -481,11 +481,18 @@ async def add_order_part(request: Request, user_id: UserDep, clock: ClockDep) ->
 
     async with maker() as session:
         chat_id = await _find_chat(session, user_id, wanted)
-        # The chat's latest turn, locked: two requests for one order append it once.
+        # The turn that showed its preview, or else the chat's latest: one the user sent since
+        # is about the next order. Locked: two requests for one order append it once.
+        quote_id = await session.scalar(
+            select(Order.quote_id).where(Order.id == order_id, Order.user_id == user_id)
+        )
+        shown_in = ChatTurn.parts.contains(
+            [{"type": "preview", "preview": {"confirmation_id": quote_id}}]
+        )
         turn = await session.scalar(
             select(ChatTurn)
             .where(ChatTurn.user_id == user_id, ChatTurn.chat_id == chat_id)
-            .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
+            .order_by(shown_in.desc(), ChatTurn.created_at.desc(), ChatTurn.id.desc())
             .limit(1)
             .with_for_update()
         )

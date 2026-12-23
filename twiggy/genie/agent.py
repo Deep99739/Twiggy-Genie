@@ -104,7 +104,7 @@ from twiggy.genie.brief import Brief, merge, note, standing
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
-from twiggy.genie.intent import Intent, parse_intent
+from twiggy.genie.intent import Intent, parse_intent, unlabelled
 from twiggy.genie.mcp_client import TwiggyConnection, connect_twiggy
 from twiggy.genie.models import (
     TracedModel,
@@ -356,6 +356,12 @@ class _Previous:
         return value if isinstance(value, str) else None
 
     @property
+    def asked_again(self) -> bool:
+        """The second question an order above a limit needs was the last thing shown."""
+        previews = [p for p in self.parts if p.get("type") == "preview"]
+        return bool(previews) and previews[-1].get("stage") == "confirm_again"
+
+    @property
     def assistant_text(self) -> str:
         return "".join(p["text"] for p in self.parts if p.get("type") == "text")
 
@@ -594,14 +600,19 @@ class _Turn:
         else:
             intent_model = self.intent_model or genie_intent_model()
             self.use_model(intent_model)
-            intent = await parse_intent(
-                TracedModel(intent_model),
-                self.message,
-                cart_item_count=int(snap.cart.get("item_count") or 0),
-                last_assistant_text=prev.assistant_text,
-                standing=standing(prev.brief),
-                usage=self.usage,
-            )
+            try:
+                intent = await parse_intent(
+                    TracedModel(intent_model),
+                    self.message,
+                    cart_item_count=int(snap.cart.get("item_count") or 0),
+                    last_assistant_text=prev.assistant_text,
+                    standing=standing(prev.brief),
+                    usage=self.usage,
+                )
+            except ModelAPIError as error:
+                # Go on: an allergy in the message must be kept even if the reply fails too.
+                logger.warning("no intent model answered (%s)", type(error).__name__)
+                intent = unlabelled(self.message)
             brief = await self._merge(prev, intent)
             if intent.declared_allergens:
                 added, profile = await self._add_allergens(intent.declared_allergens)
@@ -644,6 +655,7 @@ class _Turn:
     async def _merge(self, prev: _Previous, intent: Intent) -> Brief:
         """The chat's brief with this message in it, stored."""
         asked = prev.assistant_text if prev.asked else ""
+        asked = "" if asked == NOT_ORDERED else asked  # an open question: a new order may follow
         brief = merge(prev.brief, self.message, intent, await self._restaurants(), asked=asked)
         async with self.maker() as session:
             await turns.note_brief(session, self.turn_id, brief.stored())
@@ -678,6 +690,14 @@ class _Turn:
         """Place the shown, still-pending quote: the server's call, never the model's."""
         args: dict[str, Any] = {"confirmation_id": pending.confirmation_id}
         if pending.ack_challenged:
+            if not prev.asked_again and prev.preview is not None:
+                # Asked elsewhere: in another tab, or in an answer that never arrived. This yes
+                # was to the first question, so the second is asked here too.
+                yield self._ask_again(snap, prev.preview, pending.ack_reasons)
+                yield ev.text(
+                    over_limit_text(pending.total, pending.ack_reasons, snap.profile.get("budget"))
+                )
+                return
             args["acknowledged_total"] = pending.total
         call_id = new_id("srv")
         start = ev.tool_start(call_id, turns.PLACE_ORDER, args)
@@ -714,12 +734,17 @@ class _Turn:
             reasons = details.get("reasons")
             if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)):
                 reasons = pending.ack_reasons
-            budget = snap.profile.get("budget")
-            limit = {"reasons": list(reasons), "budget": budget}
-            yield ev.preview("confirm_again", prev.preview, limit=limit)
-            yield ev.text(over_limit_text(total, reasons, budget))
+            yield self._ask_again(snap, prev.preview, reasons)
+            yield ev.text(over_limit_text(total, reasons, snap.profile.get("budget")))
             return
         yield ev.notice(str(error.get("code") or "order_failed"), place_failure_text(error))
+
+    @staticmethod
+    def _ask_again(
+        snap: _Snapshot, preview: dict[str, Any], reasons: Sequence[str]
+    ) -> dict[str, Any]:
+        limit = {"reasons": list(reasons), "budget": snap.profile.get("budget")}
+        return ev.preview("confirm_again", preview, limit=limit)
 
     async def _call_place_order(self, tw: TwiggyConnection, args: dict[str, Any]) -> dict[str, Any]:
         """The call itself. No answer, for any reason, is a result too: the order may exist."""
