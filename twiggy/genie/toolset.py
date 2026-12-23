@@ -88,12 +88,30 @@ OVER_LIMIT = (
 )
 
 
+SPICE_WORDS = ("not spicy", "mild", "medium", "spicy", "very spicy", "very spicy")
+
+
+def _in_words(value: Any) -> Any:
+    """`value` with each dish's spice level in words too: given only a 2, a model has told
+    someone who cannot eat spicy food that the dish is mild."""
+    if isinstance(value, list):
+        return [_in_words(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    said = {k: _in_words(v) for k, v in value.items()}
+    level = value.get("spice_level")
+    if isinstance(level, int) and 0 <= level < len(SPICE_WORDS):
+        said["spice"] = SPICE_WORDS[level]
+    return said
+
+
 def for_model(name: str, result: Envelope) -> Envelope:
     """What the model is shown of a tool result: a preview without its confirmation id.
 
     The model cannot place orders, so it has no use for the id, and the next_step that
     tells a client to call place_order is replaced. Everything else is passed as is.
     """
+    result = _in_words(result)
     if name != PREVIEW:
         return result
     if result.get("ok") is not True:
@@ -203,6 +221,7 @@ class Progress:
     previewed: Envelope | None = None  # the preview on screen, if nothing has changed since
     note: str = ""  # the model's own words to go with it
     done: Done = field(default_factory=Done)
+    tracked: Envelope | None = None  # the order as track_order last read it
     first_search: tuple[dict[str, Any], Envelope] | None = None  # as the model asked for it
 
 
@@ -262,6 +281,8 @@ class GenieTools(WrapperToolset[Any]):
         if name == SEARCH and self.progress.first_search is None:
             self.progress.first_search = (asked, result)
         if result.get("ok") is True:
+            if name == "track_order":
+                self.progress.tracked = result.get("order")
             done = self.progress.done
             self.progress.done = dataclasses.replace(
                 done,
@@ -374,6 +395,41 @@ def closing_line(
         said.append(late.format(eta=eta))
     said.append(total.format(total=f"{order['bill']['total']:,}"))
     return " ".join(said)
+
+
+_STATUS = {
+    "PLACED": (
+        "is placed, and {place} has yet to accept it",
+        "place ho gaya hai, {place} ne abhi accept nahi kiya",
+    ),
+    "ACCEPTED": ("has been accepted by {place}", "{place} ne accept kar liya hai"),
+    "PREPARING": ("is being prepared at {place}", "{place} mein ban raha hai"),
+    "OUT_FOR_DELIVERY": ("from {place} is on its way", "{place} se nikal chuka hai"),
+    "DELIVERED": ("from {place} has been delivered", "{place} se deliver ho chuka hai"),
+    "CANCELLED": ("from {place} was cancelled", "cancel ho chuka hai"),
+}
+
+
+def status_line(order: Envelope, now: datetime, language: str | None) -> str | None:
+    """Where an order has got to, as the server has it. A model reads the steps still to come
+    as if they had happened."""
+    words = _STATUS.get(str(order.get("status")))
+    if words is None:
+        return None
+    place = (order.get("restaurant") or {}).get("name") or "the restaurant"
+    hinglish = language == "hinglish"
+    said = words[hinglish].format(place=place)
+    said = f"Aapka order {said}." if hinglish else f"Your order {said}."
+    if order["status"] in {"DELIVERED", "CANCELLED"}:
+        return said
+    try:
+        due = datetime.fromisoformat(str(order.get("estimated_delivery_at")))
+        left = max(1, round((due - now).total_seconds() / 60))
+    except (TypeError, ValueError):
+        return said
+    if hinglish:
+        return f"{said} Lagbhag {left} minute aur."
+    return f"{said} About {left} minute{'' if left == 1 else 's'} to go."
 
 
 def _said(messages: Sequence[ModelMessage]) -> str:

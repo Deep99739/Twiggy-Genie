@@ -147,6 +147,7 @@ from twiggy.genie.toolset import (
     Step,
     closing_line,
     genie_tools,
+    status_line,
 )
 from twiggy.genie.tracing import Trace, log_as
 from twiggy.genie.tracing import ms_since as _ms_since
@@ -946,7 +947,9 @@ class _Turn:
         def last_line(said: str) -> str | None:
             done = tools.progress
             if done.previewed is None:
-                return None
+                if done.tracked is None or intent is None or intent.kind != "track":
+                    return None
+                return status_line(done.tracked, self.now(), language)
             owed = swap_note(done.first_search, f"{said} {done.note}", city=city)
             return closing_line(done.previewed, [owed or "", done.note], brief, language)
 

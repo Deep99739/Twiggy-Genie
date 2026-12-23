@@ -1,12 +1,13 @@
 """What `Held` checks is what the server will act on, however the model wrote the call."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from twiggy.db.models import Dish
 from twiggy.genie.brief import Brief, Place
-from twiggy.genie.toolset import Held
+from twiggy.genie.toolset import Held, for_model, status_line
 
 RICE = Dish(
     id="D0010",
@@ -71,3 +72,37 @@ async def test_what_the_tool_does_not_take_is_still_sent():
     """The server says it ignored it, which is how the model learns that it did not apply."""
     sent = {"query": "dosa", "allergens": ["peanut"]}
     assert (await Held().check(no_call, "search_restaurants", sent))[0] == sent
+
+
+def test_the_model_reads_spice_in_words():
+    menu = {"ok": True, "dishes": [{"name": "Dabeli", "spice_level": 2}, {"name": "Bhel Puri"}]}
+    seen = for_model("get_menu", menu)["dishes"]
+    assert seen[0]["spice"] == "medium" and "spice" not in seen[1]
+    assert "spice" not in menu["dishes"][0]  # the user's cards get the server's own data
+
+
+@pytest.mark.parametrize(
+    ("status", "language", "want"),
+    [
+        (
+            "PLACED",
+            None,
+            "Your order is placed, and Chaat Hub 1 has yet to accept it. About 20 minutes to go.",
+        ),
+        (
+            "PREPARING",
+            "hinglish",
+            "Aapka order Chaat Hub 1 mein ban raha hai. Lagbhag 20 minute aur.",
+        ),
+        ("DELIVERED", None, "Your order from Chaat Hub 1 has been delivered."),
+        ("LOST", None, None),
+    ],
+)
+def test_where_an_order_is(status: str, language: str | None, want: str | None):
+    now = datetime(2026, 12, 23, 12, tzinfo=UTC)
+    order = {
+        "status": status,
+        "restaurant": {"name": "Chaat Hub 1"},
+        "estimated_delivery_at": (now + timedelta(minutes=20)).isoformat(),
+    }
+    assert status_line(order, now, language) == want

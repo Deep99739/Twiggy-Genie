@@ -204,13 +204,18 @@ async def test_when_no_model_answers_at_all_it_is_still_an_error(chat: Chat, tok
     assert len(t.of("error")) == 1
 
 
-async def test_where_an_order_has_got_to_is_not_a_question_about_the_cart(
+async def test_where_an_order_has_got_to_is_what_the_server_says(
     chat: Chat,  # noqa: F811
     token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
 ):
     await dosa(chat, token)
     await chat(token, "yes")
     asks = {**ORDER, "kind": "track", "has_target": False, "refers_to_previous": True}
-    steps = [says("Your order is on its way, about 20 minutes.")]
+    order_id = (await orders(token))[0]["order_id"]
+    # The model takes the steps still to come for done ones. Code says where it is.
+    steps = [calls("track_order", order_id=order_id), says("It is out for delivery!")]
+    asks["language"] = "hinglish"
     t = await chat(token, "kaha pahucha mera order", {"intent": asks, "steps": steps})
-    assert t.text == steps[0]["text"]
+    assert t.tool_calls == ["track_order"] and "out for delivery" not in t.text
+    assert t.text.startswith("Aapka order place ho gaya hai, ") and "minute aur" in t.text
