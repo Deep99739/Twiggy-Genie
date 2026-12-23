@@ -118,14 +118,15 @@ def stated_allergens(text: str) -> list[str]:
     fails closed. Only tags are returned, never the sentence.
     """
     found: set[str] = set()
+    unnamed = False  # the sentence before spoke of an allergy and did not say to what
     for sentence in re.split(r"(?<=[.!?;\n])\s", text):
         plain = plain_wording(sentence)
-        if "allerg" not in plain.lower():
+        if "allerg" not in plain.lower() and not unnamed:
             continue
         words = re.sub(r"[^\w\s,&/-]", " ", sentence)
-        found.update(
-            parse_query_diet(normalize_query(plain)).exclude or normalize_allergens([words])[0]
-        )
+        named = parse_query_diet(normalize_query(plain)).exclude or normalize_allergens([words])[0]
+        found.update(named)
+        unnamed = not named  # "She has an allergy. Peanuts."
     return sorted(found)
 
 

@@ -422,6 +422,20 @@ def _named_restaurant(
     return restaurant, query[: found.start()], query[found.end() :]
 
 
+def _allergy_not_named(text: str) -> bool:
+    """Whether some sentence speaks of an allergy, and neither it nor the next says to what.
+    "A biryani without egg. I have a bad allergy": the egg may not be the allergy."""
+    sentences = [s for s in re.split(r"[.;!?\n]+(?=\s|$)", text) if s.strip()]
+    read = [parse_query_diet(normalize_query(plain_wording(s))) for s in sentences]
+    for i, sentence in enumerate(sentences):
+        if not mentions_reaction(sentence) or read[i].exclude or read[i].not_applied:
+            continue
+        loose = {w for w in read[i].words if allergen_tags(w)}
+        if not loose and not (i + 1 < len(read) and read[i + 1].exclude):
+            return True
+    return False
+
+
 _SIZES = frozenset({"regular", "large", "combo", "special", "full", "half", "small", "big"})
 
 
@@ -504,7 +518,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         cheapest=bool(said & CHEAPEST_WORDS),
         fastest=bool(said & FASTEST_WORDS),
         groups=_dishes_named(diet.groups, words),
-        allergy_unclear=reaction and not (diet.exclude or diet.not_applied),
+        allergy_unclear=reaction and _allergy_not_named(query or ""),
         unread=unread_script(query or ""),
         open_ended=open_ended,
     )

@@ -81,6 +81,16 @@ _UNAVAILABLE = re.compile(
     r"|(?:could|can|does|is|do|are)(?:n['\u2019]t|\s*not))\b",
     re.IGNORECASE,
 )
+_SWAP = re.compile(
+    r"\b(?:replac\w*|instead|swap\w*|switch\w*|change|rather|badal\w*|ki\s+jagah)\b", re.IGNORECASE
+)
+_DIET_OF_PERSON = re.compile(
+    r"\b(?:i|we|he|she|they|everyone|all\s+of\s+us|my\s+\w+)(?:['\u2019]?(?:m|re|s))?\s+"
+    r"(?:(?:am|are|is|eats?|only|a|an|strictly|pure|strict|have|follow|all|both)\s+){0,4}"
+    r"(?:pure\s+)?(?:veg|vegetarians?|vegans?|jains?)\b(?!\s+\w*(?:biryani|dosa|thali|dish|food\s+from))"
+    r"|\bmain\s+(?:veg|vegetarian|shakahari|jain)\b",
+    re.IGNORECASE,
+)
 _IN_ALL = re.compile(r"\b(?:in\s+all|total|altogether|comes?\s+to|for\s+(?:all|both))\b", re.I)
 _YES = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|haan)\b", re.IGNORECASE)
 _BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNORECASE)
@@ -125,6 +135,7 @@ class Brief(BaseModel):
     max_spice: int | None = None
     veg: bool = False
     jain: bool = False
+    diet_of_person: bool = False  # "I'm vegetarian", not "a veg dosa": it outlives the dish
     avoid: tuple[str, ...] = ()  # allergens to leave out of this order; not in the profile
 
     def stored(self) -> dict[str, Any]:
@@ -159,14 +170,15 @@ def merge(
     new: dict[str, Any] = {}
 
     if intent.kind == "reorder" or (dish and intent.kind == "order"):
-        new.update(dish=dish, min_spice=None, max_spice=None, veg=False, jain=False)
+        new.update(dish=dish, min_spice=None, max_spice=None, **_diet_after(brief))
         if not asked:
             new["quantity"] = None
             if not brief.only:
                 new["restaurant"] = None
-    elif intent.kind == "edit_cart" and dish and dish != brief.dish:
+    elif intent.kind == "edit_cart" and dish and dish != brief.dish and _SWAP.search(text):
         # "Replace it with butter chicken": what was said of the first dish was not of this one.
-        new.update(dish=dish, min_spice=None, max_spice=None, veg=False, jain=False)
+        # "Add a coke" replaces nothing, so there it all stands.
+        new.update(dish=dish, min_spice=None, max_spice=None, **_diet_after(brief))
     if intent.quantity is not None and intent.quantity > 0:
         new["quantity"] = intent.quantity
 
@@ -225,9 +237,17 @@ def merge(
         new["veg"] = True
     if read.diet.jain_only:
         new["jain"] = True
+    if (read.diet.veg_only or read.diet.jain_only) and _DIET_OF_PERSON.search(text):
+        new["diet_of_person"] = True
     allowed = _allowed_again(text) if brief.avoid else set[str]()
     new["avoid"] = tuple(sorted((set(brief.avoid) - allowed) | set(read.diet.exclude)))
     return brief.model_copy(update=new)
+
+
+def _diet_after(brief: Brief) -> dict[str, bool]:
+    """Which diet words outlive the dish they came with."""
+    kept = brief.diet_of_person
+    return {"veg": brief.veg and kept, "jain": brief.jain and kept}
 
 
 def _allowed_again(text: str) -> set[str]:

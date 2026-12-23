@@ -466,6 +466,18 @@ def test_a_dish_swapped_for_another_leaves_its_rules_behind():
     assert not after.veg and after.max_spice is None
     assert (after.max_price, after.restaurant) == (300, DOSA_7)
     assert said(brief, "make it two", intent("edit_cart", quantity=2)).veg
+    # Adding one replaces nothing.
+    assert said(brief, "add an egg roll", intent("edit_cart", target=True, dish="egg roll")).veg
+
+
+@pytest.mark.parametrize("text", ["I'm vegetarian, get me a dosa", "we are Jain. a dosa"])
+def test_a_diet_said_of_the_person_outlives_the_dish(text: str):
+    first = said(Brief(), text, intent(target=True, dish="dosa"))
+    then = said(first, "a biryani", intent(target=True, dish="biryani"))
+    swapped = said(first, "biryani instead", intent("edit_cart", target=True, dish="biryani"))
+    assert (then.veg or then.jain) and (swapped.veg or swapped.jain)
+    one_dish = said(Brief(), "a veg dosa", intent(target=True, dish="veg dosa"))
+    assert not said(one_dish, "a biryani", intent(target=True, dish="biryani")).veg
 
 
 def test_a_limit_for_each_dish_is_held():

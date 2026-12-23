@@ -121,7 +121,9 @@ def test_an_allergy_in_words_nobody_thought_of_still_leaves_the_food_out():
     assert out.diet.exclude == ("shellfish",) and out.words[-1] == "curry"
     # Two allergies, one of them unreadable, is said rather than guessed.
     assert read("I have a bad allergy, get me a biryani").allergy_unclear
-    assert not read("allergic to peanuts, biryani").allergy_unclear
+    assert read("a biryani without egg. I have a bad allergy").allergy_unclear
+    for clear in ("allergic to peanuts, biryani", "I have an allergy. no nuts please. a dosa"):
+        assert not read(clear).allergy_unclear
 
 
 def test_dish_heads_are_never_allergens():

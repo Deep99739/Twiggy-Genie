@@ -20,7 +20,13 @@ from pydantic_ai.usage import RunUsage
 
 from twiggy.config import get_settings
 from twiggy.genie import intent as intent_module
-from twiggy.genie.intent import FALLBACK_INTENT, INTENT_INSTRUCTIONS, Intent, parse_intent
+from twiggy.genie.intent import (
+    FALLBACK_INTENT,
+    INTENT_INSTRUCTIONS,
+    Intent,
+    parse_intent,
+    stated_allergens,
+)
 from twiggy.genie.models import MockStep, mock_model, with_fallback
 
 FALLBACK = Intent(kind="question", has_target=True, has_constraints=False, refers_to_previous=False)
@@ -267,3 +273,17 @@ async def test_a_good_parse_is_not_second_guessed_by_the_backstop(allow_mocks: N
     model = mock_model([MockStep(text=json.dumps(args))])
     intent = await _parse(model, "I'm allergic to sesame, a dosa please")
     assert intent.declared_allergens == ["sesame"]
+
+
+@pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        ("I'm allergic to eggs. noodles without tree nuts please", ["egg"]),
+        ("My daughter has an allergy. Peanuts. A dosa for her", ["peanut"]),
+        ("prawns give me an allergy, a curry", ["shellfish"]),
+        ("peanut chikki please", []),
+        ("I have an allergy", []),
+    ],
+)
+def test_allergies_read_without_a_model(text: str, tags: list[str]):
+    assert stated_allergens(text) == tags
