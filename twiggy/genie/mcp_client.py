@@ -10,8 +10,12 @@ The model gets `toolset`, which filters `place_order` and `cancel_order` out on 
 side: the model is never offered them and cannot call them, whatever the prompt says.
 Placing an order is the server's job once the user has confirmed, through `call`, which
 reaches any tool and returns its envelope as is (failures included).
+
+With a `Trace`, every request names it (TRACE_HEADER), so what the server records of a call
+can be matched to the turn that made it, and every call is noted in it.
 """
 
+import time
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -26,6 +30,7 @@ from pydantic_ai.toolsets import AbstractToolset
 
 from twiggy.config import get_settings
 from twiggy.core.tokens import mint_internal_token
+from twiggy.genie.tracing import TRACE_HEADER, Trace, ms_since
 
 MODEL_HIDDEN_TOOLS = frozenset({"place_order", "cancel_order"})
 MCP_PATH = "/mcp"
@@ -55,13 +60,28 @@ class TwiggyConnection:
     toolset: AbstractToolset[Any]
     tool_names: list[str]  # what the model can see
     _mcp: MCPToolset[Any] = field(repr=False)
+    _trace: Trace | None = field(default=None, repr=False)
 
     async def call(self, name: str, /, **args: Any) -> dict[str, Any]:
         """Call any Twiggy tool and return its envelope (`ok` false on failure)."""
-        result = await self._mcp.client.call_tool_mcp(name, args)
-        if result.structured_content is None:
-            raise RuntimeError(f"Twiggy tool {name!r} returned no structured content")
-        return dict(result.structured_content)
+        started = time.perf_counter()
+        code = "no_answer"
+        try:
+            result = await self._mcp.client.call_tool_mcp(name, args)
+            if result.structured_content is None:
+                raise RuntimeError(f"Twiggy tool {name!r} returned no structured content")
+            envelope = dict(result.structured_content)
+            code = _result_code(envelope)
+            return envelope
+        finally:
+            if self._trace is not None:
+                self._trace.tool(name, ms_since(started), code)
+
+
+def _result_code(envelope: dict[str, Any]) -> str:
+    if envelope.get("ok") is True:
+        return "ok"
+    return str((envelope.get("error") or {}).get("code") or "error")
 
 
 def mcp_url() -> str:
@@ -72,7 +92,7 @@ def mcp_url() -> str:
 
 @asynccontextmanager
 async def connect_twiggy(
-    user_id: str, now: Callable[[], datetime]
+    user_id: str, now: Callable[[], datetime], trace: Trace | None = None
 ) -> AsyncIterator[TwiggyConnection]:
     """`async with connect_twiggy(user_id, clock) as tw:` an MCP session as `user_id`.
 
@@ -80,11 +100,19 @@ async def connect_twiggy(
     user (one that does not exist, say).
     """
     mint_internal_token(user_id, now())  # fail before connecting if there is no secret
-    mcp: MCPToolset[Any] = MCPToolset(mcp_url(), id="twiggy", auth=InternalTokenAuth(user_id, now))
+    mcp: MCPToolset[Any] = MCPToolset(
+        mcp_url(),
+        id="twiggy",
+        auth=InternalTokenAuth(user_id, now),
+        headers={TRACE_HEADER: trace.id} if trace is not None else None,
+    )
     async with mcp:
         names = [tool.name for tool in await mcp.list_tools()]
+        if trace is not None:
+            trace.tools = frozenset(names)
         yield TwiggyConnection(
             toolset=mcp.filtered(model_may_see),
             tool_names=[name for name in names if name not in MODEL_HIDDEN_TOOLS],
             _mcp=mcp,
+            _trace=trace,
         )

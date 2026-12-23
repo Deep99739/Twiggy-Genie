@@ -56,11 +56,13 @@ from twiggy.genie.models import (
     MockToolCall,
     PooledTransport,
     PooledTransport2,
+    TracedModel,
     build_model,
     clear_model_cache,
     genie_intent_model,
     genie_model,
     mock_model,
+    model_calls_into,
     resolve_model,
     resolve_with_fallback,
     served_models,
@@ -1442,3 +1444,56 @@ async def test_the_suite_refuses_real_provider_calls():
     async with httpx.AsyncClient() as client:
         with pytest.raises(ProviderCallRefused):
             await client.get("https://api.open-meteo.com/v1/forecast")
+
+
+# --- what a turn's trace notes of its model calls ---------------------------------------------
+
+
+async def _run_either_way(agent: Agent[None, str], streamed: bool) -> None:
+    if streamed:
+        async with agent.run_stream_events("my secret words") as run:
+            async for _ in run:
+                pass
+    else:
+        await agent.run("my secret words")
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_traced_chain_notes_every_attempt(streamed: bool):
+    chain = with_fallback(_failing(503, []), _serving([]))
+    agent, _ = _ping_agent(TracedModel(chain))
+    noted: list[dict[str, Any]] = []
+    with model_calls_into(noted), served_models() as served:
+        await _run_either_way(agent, streamed)
+    failed, served_call = ("primary", "ModelHTTPError 503"), ("fallback", None)
+    assert [(c["model"], c["failure"]) for c in noted] == [failed, served_call] * 2
+    assert served == ["fallback", "fallback"]  # tracing hides nothing from the rest
+    assert all(c["ms"] >= 0 for c in noted)
+    assert noted[1]["output_tokens"] > 0 and noted[0]["output_tokens"] == 0
+    assert "secret" not in str(noted) and "unavailable" not in str(noted)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_traced_chain_that_fails_notes_every_round(pauses: list[float], streamed: bool):
+    chain = with_fallback(_failing(503, []), _failing(502, []))
+    agent, _ = _ping_agent(TracedModel(chain))
+    noted: list[dict[str, Any]] = []
+    with model_calls_into(noted), pytest.raises(FallbackExceptionGroup):
+        await _run_either_way(agent, streamed)
+    round_ = ["ModelHTTPError 503", "ModelHTTPError 502"]
+    assert [c["failure"] for c in noted] == round_ * (1 + len(ROUND_PAUSES))
+
+
+@pytest.mark.parametrize("breaks_off", [True, False])
+async def test_a_traced_single_model_notes_its_failure(allow_mocks: None, breaks_off: bool):
+    steps = [MockStep(text="Your order", breaks_off=True)] if breaks_off else []
+    noted: list[dict[str, Any]] = []
+    with model_calls_into(noted), pytest.raises(Exception):  # noqa: B017, PT011
+        await _run_either_way(Agent(TracedModel(mock_model(steps))), True)
+    (call,) = noted
+    assert call["failure"] == ("ModelHTTPError 503" if breaks_off else "RuntimeError")
+
+
+async def test_a_traced_model_outside_a_turn_notes_nothing():
+    agent, _ = _ping_agent(TracedModel(_serving([])))
+    assert (await agent.run("hi")).output == "pong, from the fallback"

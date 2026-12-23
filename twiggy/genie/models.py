@@ -27,7 +27,8 @@ streamed requests too: a stream is handed to the agent only once it has produced
 event, so a failure before then (an error status, a timeout, no first event within
 FIRST_EVENT_TIMEOUT_SECONDS) moves on to the fallback before anything reaches the user. A
 failure after the first event is not retried. `served_models` collects, per turn, the
-names of the models that actually answered.
+names of the models that actually answered, and a `TracedModel` notes every request it
+makes, the failed attempts of a chain included.
 
 `mock_model` plays scripted steps instead of calling a provider. It refuses to exist
 unless ALLOW_MOCK_MODELS is set, which production refuses at startup.
@@ -37,6 +38,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -66,6 +68,7 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.messages import (
     ModelMessage,
+    ModelRequestAttempt,
     ModelResponse,
     ModelResponsePart,
     TextPart,
@@ -81,11 +84,14 @@ from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.groq import GroqModel
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.groq import GroqProvider
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage
 
 from twiggy.config import get_settings, model_spec_list
+from twiggy.genie.tracing import ms_since
 
 logger = logging.getLogger(__name__)
 
@@ -733,7 +739,8 @@ def _may_pass(group: FallbackExceptionGroup) -> bool:
 
 
 async def _in_rounds[T](ask: Callable[[], Awaitable[T]]) -> T:
-    """`ask()` a whole chain, again after each of ROUND_PAUSES while all of it fails."""
+    """`ask()` a whole chain, again after each of ROUND_PAUSES while all of it fails. The
+    failures of a round that is followed by another are noted here (see `TracedModel`)."""
     started = time.monotonic()
     for pause in ROUND_PAUSES:
         try:
@@ -741,6 +748,7 @@ async def _in_rounds[T](ask: Callable[[], Awaitable[T]]) -> T:
         except FallbackExceptionGroup as group:
             if not _may_pass(group) or time.monotonic() - started > ROUNDS_SECONDS:
                 raise
+            _note_attempts(group.attempts)
         logger.warning("every model failed; asking them again in %.0f s", pause)
         await _pause(pause)
     return await ask()
@@ -824,6 +832,122 @@ def with_fallback(primary: Model, *fallbacks: Model | None) -> Model:
     return ServedFallbackModel(*chain)
 
 
+# ---------------------------------------------------------------- what a turn's trace notes
+
+_calls: ContextVar[list[dict[str, Any]] | None] = ContextVar("genie_model_calls", default=None)
+_STATUS = re.compile(r"status_code: (\d{3})")
+
+
+def failure_kind(error: BaseException) -> str:
+    """An error as a trace names it: its class, and the HTTP status if there is one. Never its
+    message, which may quote the conversation."""
+    if isinstance(error, ModelHTTPError):
+        return f"{type(error).__name__} {error.status_code}"
+    return type(error).__name__
+
+
+def _attempt_kind(attempt: ModelRequestAttempt) -> str:
+    """`failure_kind`, read from the `ExceptionType: message` a chain records."""
+    if attempt.error is None:
+        return attempt.outcome
+    status = _STATUS.search(attempt.error)
+    name = attempt.error.partition(":")[0]
+    return f"{name} {status.group(1)}" if status else name
+
+
+def _note_call(model: str | None, ms: int, usage: RequestUsage | None, failure: str | None) -> None:
+    calls = _calls.get()
+    if calls is None:
+        return
+    usage = usage or RequestUsage()
+    calls.append(
+        {
+            "model": model,
+            "ms": ms,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cached_input_tokens": usage.cache_read_tokens,
+            "failure": failure,
+        }
+    )
+
+
+def _note_attempts(attempts: Sequence[ModelRequestAttempt] | None) -> int:
+    """Note a chain's failed attempts; the milliseconds they took."""
+    took = 0
+    for attempt in attempts or ():
+        ms = round(attempt.duration.total_seconds() * 1000)
+        _note_call(attempt.model_name, ms, attempt.usage, _attempt_kind(attempt))
+        took += ms
+    return took
+
+
+class TracedModel(WrapperModel):
+    """Notes each request of the model it wraps, with every attempt a chain made for it."""
+
+    def _note_failure(self, error: BaseException, started: float) -> None:
+        if isinstance(error, FallbackExceptionGroup):
+            _note_attempts(error.attempts)
+        else:
+            _note_call(self.model_name, ms_since(started), None, failure_kind(error))
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        started = time.perf_counter()
+        try:
+            response = await super().request(messages, model_settings, model_request_parameters)
+        except BaseException as error:
+            self._note_failure(error, started)
+            raise
+        before = _note_attempts(response.failed_attempts)
+        name = response.model_name or self.model_name
+        _note_call(name, max(0, ms_since(started) - before), response.usage, None)
+        return response
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        started = time.perf_counter()
+        stream: StreamedResponse | None = None
+        failure: str | None = None
+        try:
+            async with super().request_stream(
+                messages, model_settings, model_request_parameters, run_context
+            ) as stream:
+                yield stream
+        except BaseException as error:
+            if stream is None:
+                self._note_failure(error, started)
+                raise
+            failure = failure_kind(error)
+            raise
+        finally:
+            if stream is not None:
+                before = _note_attempts(stream.failed_attempts)
+                name = stream.model_name or self.model_name
+                _note_call(name, max(0, ms_since(started) - before), stream.usage, failure)
+
+
+@contextmanager
+def model_calls_into(calls: list[dict[str, Any]]) -> Iterator[None]:
+    """`with model_calls_into(trace.model_calls):` one entry per request a `TracedModel`
+    makes in this block, tasks it starts included."""
+    token = _calls.set(calls)
+    try:
+        yield
+    finally:
+        _calls.reset(token)
+
+
 # ---------------------------------------------------------------- mock models
 
 
@@ -837,13 +961,15 @@ class MockStep(BaseModel):
 
     With `primary_fails_with`, the mock is a fallback chain whose first model fails this
     call with that HTTP status; the fallback mock answers it (if the status falls back).
-    With `breaks_off`, a streamed answer fails with a 503 after its text.
+    With `breaks_off`, a streamed answer fails with a 503 after its text. With `pause_seconds`,
+    the answer takes that long to come, after its text if it has any.
     """
 
     text: str | None = None
     tool_calls: list[MockToolCall] = Field(default_factory=list)
     primary_fails_with: int | None = Field(default=None, ge=400, le=599)
     breaks_off: bool = False
+    pause_seconds: float = Field(default=0, ge=0, le=600)
 
     @model_validator(mode="after")
     def _says_something(self) -> "MockStep":
@@ -895,6 +1021,7 @@ class _Script:
 
     async def respond(self, name: str) -> ModelResponse:
         number, step = self._next()
+        await asyncio.sleep(step.pause_seconds)
         parts: list[ModelResponsePart] = []
         if step.text is not None:
             parts.append(TextPart(step.text))
@@ -908,6 +1035,7 @@ class _Script:
         number, step = self._next()
         if step.text is not None:
             yield step.text
+        await asyncio.sleep(step.pause_seconds)
         if step.breaks_off:
             raise ModelHTTPError(503, "mock", body={"error": {"message": "scripted break"}})
         if step.tool_calls:
