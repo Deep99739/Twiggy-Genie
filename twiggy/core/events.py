@@ -4,19 +4,20 @@ recent orders, what changed between two snapshots, and the server views to send 
 The snapshot is three small reads: the active cart's id and version, its item count, and
 the status of each order placed in the last six hours (computed from the clock, like
 every order read). A change is a new cart id or version, or an order whose status is new
-or different. The events carry the same `CartView` and `OrderView` the tools return, so
+or different. The snapshot also says when the next status is due, so the stream can sleep
+until then. The events carry the same `CartView` and `OrderView` the tools return, so
 whatever shows them shows server data. Reads only; nothing here writes or commits.
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 
 from twiggy.core.cart import view_cart
 from twiggy.core.errors import DomainError
-from twiggy.core.lifecycle import status_at
+from twiggy.core.lifecycle import next_change_at, status_at
 from twiggy.core.orders import track_order
 from twiggy.core.types import Ctx, OrderStatus
 from twiggy.db.models import Cart, CartLine, Order
@@ -34,6 +35,8 @@ class LiveSnapshot:
     cart_version: int
     cart_item_count: int
     orders: list[tuple[str, OrderStatus]]  # (order_id, status), newest first
+    # When the first of those statuses changes by itself; None if none will.
+    next_change: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -62,17 +65,21 @@ async def live_snapshot(ctx: Ctx) -> LiveSnapshot:
             )
             or 0
         )
-    rows = await ctx.session.execute(
-        select(Order.id, Order.schedule, Order.cancelled_at)
-        .where(Order.user_id == ctx.user_id, Order.placed_at > now - RECENT_ORDERS)
-        .order_by(Order.placed_at.desc(), Order.id.desc())
-        .limit(MAX_RECENT_ORDERS)
-    )
+    rows = (
+        await ctx.session.execute(
+            select(Order.id, Order.schedule, Order.cancelled_at)
+            .where(Order.user_id == ctx.user_id, Order.placed_at > now - RECENT_ORDERS)
+            .order_by(Order.placed_at.desc(), Order.id.desc())
+            .limit(MAX_RECENT_ORDERS)
+        )
+    ).all()
+    changes = [next_change_at(row.schedule, row.cancelled_at, now) for row in rows]
     return LiveSnapshot(
         cart_id=cart.id if cart is not None else None,
         cart_version=cart.version if cart is not None else 0,
         cart_item_count=int(count),
         orders=[(row.id, status_at(row.schedule, row.cancelled_at, now)) for row in rows],
+        next_change=min((at for at in changes if at is not None), default=None),
     )
 
 

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from twiggy.core.lifecycle import STATUSES, build_schedule, status_at, timeline
+from twiggy.core.lifecycle import STATUSES, build_schedule, next_change_at, status_at, timeline
 
 T0 = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
 
@@ -107,3 +107,17 @@ def test_timeline_stops_at_cancellation():
     # Cancelled exactly as a status was reached: that status counts as reached.
     entries = timeline(s, T0 + timedelta(seconds=3), T0 + timedelta(hours=1))
     assert [e.reached for e in entries] == [True, True, False, False, False]
+
+
+def test_next_change_is_the_next_status_still_to_come():
+    s = build_schedule(T0, 10, 22, 3)
+    assert next_change_at(s, None, T0) == T0 + timedelta(seconds=3)
+    # Exactly when a status is reached, the one after it is next.
+    assert next_change_at(s, None, T0 + timedelta(seconds=3)) == T0 + timedelta(seconds=6)
+    assert next_change_at(s, None, T0 + timedelta(seconds=40)) == T0 + timedelta(seconds=96)
+
+
+def test_a_delivered_or_cancelled_order_has_no_next_change():
+    s = build_schedule(T0, 10, 22, 3)
+    assert next_change_at(s, None, T0 + timedelta(seconds=96)) is None
+    assert next_change_at(s, T0 + timedelta(seconds=4), T0 + timedelta(seconds=5)) is None

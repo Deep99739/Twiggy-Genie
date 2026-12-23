@@ -63,6 +63,16 @@ def status_at(
     return current
 
 
+def next_change_at(
+    schedule: dict[str, str], cancelled_at: datetime | None, now: datetime
+) -> datetime | None:
+    """When the status next changes by the clock alone; None once delivered or cancelled."""
+    if cancelled_at is not None:
+        return None
+    times = (datetime.fromisoformat(schedule[status]) for status in STATUSES)
+    return min((at for at in times if at > now), default=None)
+
+
 def timeline(
     schedule: dict[str, str], cancelled_at: datetime | None, now: datetime
 ) -> list[TimelineEntry]:

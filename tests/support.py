@@ -3,13 +3,13 @@
 Kept out of conftest.py so test modules can import them as a normal module.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import event, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.util import identity_key
 
 from twiggy.core.policy import check_dish
@@ -28,6 +28,28 @@ class Clock:
 
     def advance(self, seconds: int) -> None:
         self._now += timedelta(seconds=seconds)
+
+
+@contextmanager
+def sql_statements(sessionmaker: async_sessionmaker[AsyncSession]) -> Iterator[list[str]]:
+    """Every SQL statement run on `sessionmaker`'s engine during the block, and every
+    connection taken from its pool (a pooled connection is pinged before it is used)."""
+    engine = sessionmaker.kw["bind"].sync_engine
+    seen: list[str] = []
+
+    def on_statement(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        seen.append(statement)
+
+    def on_checkout(*_: Any) -> None:
+        seen.append("(connection checkout)")
+
+    event.listen(engine, "before_cursor_execute", on_statement)
+    event.listen(engine, "checkout", on_checkout)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", on_statement)
+        event.remove(engine, "checkout", on_checkout)
 
 
 async def count_orders(db: AsyncSession) -> int:

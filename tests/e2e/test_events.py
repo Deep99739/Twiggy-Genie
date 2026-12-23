@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from tests.e2e.conftest import MintToken, sign_up, wait_until
+from tests.e2e.conftest import McpFactory, MintToken, call, sign_up, wait_until
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
 STATUS_ORDER = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
@@ -94,6 +94,17 @@ async def test_stream_sends_cart_then_updates(base_url: str, mint_token: MintTok
         assert cart["restaurant"]["name"] and cart["bill"]["total"] >= 343
 
 
+async def test_stream_hears_of_a_change_made_through_mcp(
+    base_url: str, mint_token: MintToken, mcp: McpFactory
+) -> None:
+    token = await mint_token(**VEG)
+    async with open_stream(base_url, token) as stream, mcp(token) as assistant:
+        assert (await stream.next())[0] == "cart"
+        assert (await call(assistant, "add_to_cart", dish_id="D0001"))["ok"] is True
+        cart = await stream.until("cart", lambda c: len(c["lines"]) == 1, within=3)
+        assert cart["lines"][0]["dish_id"] == "D0001"
+
+
 async def test_stream_sends_order_status_changes(base_url: str, mint_token: MintToken) -> None:
     token = await mint_token(**VEG)
     async with httpx.AsyncClient(base_url=base_url, headers=bearer(token), timeout=30) as http:
@@ -169,8 +180,7 @@ async def test_closing_a_stream_frees_it(base_url: str, mint_token: MintToken) -
 
 
 async def test_revoked_token_or_logout_ends_the_stream(base_url: str) -> None:
-    """Who is calling is checked again every 15 s, so revoking the token or logging out
-    ends an open stream within about that long."""
+    """Revoking the token or logging out ends the streams opened with it at once."""
     async with httpx.AsyncClient(base_url=base_url, timeout=30) as browser:
         email = f"events-{secrets.token_hex(6)}@example.in"
         account = {"email": email, "password": "correct horse 1", "name": "A"}
@@ -196,5 +206,5 @@ async def test_revoked_token_or_logout_ends_the_stream(base_url: str) -> None:
             logged_out = await browser.post("/api/auth/logout", json={})
             assert logged_out.status_code == 200, logged_out.text
 
-            ended = await asyncio.gather(by_token.ended(within=20), by_cookie.ended(within=20))
+            ended = await asyncio.gather(by_token.ended(within=5), by_cookie.ended(within=5))
             assert ended == [True, True]
