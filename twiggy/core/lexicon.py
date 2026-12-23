@@ -160,6 +160,9 @@ def _read(tokens: list[str]) -> list[_Token]:
         if after is not None and (phrase := _PHRASES.get((t, after))):
             out += phrase
             i += 2
+            if t == "bina" and i < len(tokens) and tokens[i] in _LIST_JOINERS | {",", "aur", "ya"}:
+                out.append(_Leading("without"))  # "bina mirchi ya gosht": the list goes on
+                i += 1
             continue
         if t in ("ke", "ki", "ka") and after == "bina":
             out.append(_Trailing("without"))

@@ -389,3 +389,28 @@ def test_hinglish_words_for_spicy(text: str, low: int | None, high: int | None):
 )
 def test_hinglish_words_that_name_no_food(text: str):
     assert read(text).words == []
+
+
+@pytest.mark.parametrize(
+    ("text", "avoid", "refused"),
+    [
+        ("dosa, no cheez", {"dairy"}, ()),
+        ("bina cheez dosa", {"dairy"}, ()),
+        ("dosa cheez nahi", {"dairy"}, ()),
+        ("bina mirchi ya anda, biryani", {"egg"}, ()),
+        ("bina mirchi, moongfali", {"peanut"}, ()),
+        ("biryani bina mirchi ya chicken", set(), ("chicken",)),
+        ("biryani bina masala aur gosht", set(), ("mutton",)),
+    ],
+)
+def test_hinglish_refusals_reach_past_the_spice(
+    text: str, avoid: set[str], refused: tuple[str, ...]
+):
+    out = read(text)
+    assert set(out.diet.exclude) == avoid
+    assert tuple(p.split()[-1] for p in out.diet.not_applied) == refused
+    assert not set(refused) & set(out.words)
+
+
+def test_no_meat_after_no_chilli_is_vegetarian():
+    assert read("bina mirchi ya meat, biryani").diet.veg_only

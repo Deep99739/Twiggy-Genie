@@ -55,6 +55,13 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(?<!\w)w/o\b\.?", "without"),
         (r"\bpea\s+nut", "peanut"),
         (r"\bdiary\b(?!\s*milk\s*bar)", "dairy"),
+        # "Cheez" is cheese where it is refused, and "thing" in "doodh wali cheez nahi".
+        (r"\b(no|without|avoid|bina)\s+cheez\b", r"\1 cheese"),
+        (
+            r"(?<!\bwali\s)(?<!\bbani\s)(?<!\bkoi\s)(?<!\baisi\s)\bcheez\s+(?=(?:nahi|nahin|nhi|mat|free"
+            r"|ke\s+bina)\b)",
+            "cheese ",
+        ),
         # How many will eat is not what to eat, nor a restaurant's number.
         (
             r"\b(?:for|(?:party|table|group|family|team)\s+of|feeds?|feeding|serves?)\s+(?:about\s+|around\s+"
