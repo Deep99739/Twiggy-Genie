@@ -41,17 +41,24 @@ from twiggy.genie.intent import Intent
 ABOUT_FOOD = frozenset({"order", "edit_cart", "checkout", "reorder", "question"})
 
 _ONLY = re.compile(
-    r"\bonly\s+(?:from|at|there)\b|\b(?:from|at)\s[^.;!?]*\bonly\b|\bnowhere\s+else\b"
-    r"|\bno\s+other\s+(?:place|restaurant)\b|\bnot\s+(?:from\s+)?anywhere\s+else\b|\bsirf\b",
+    # "from X only", but not "from X, only one" or "from X, sirf 300 rupaye"
+    r"\bonly\s+(?:from|at|there)\b|\b(?:from|at)\s[^.,;!?]{2,60}?\bonly\b(?=\s*(?:$|[.,;!?]))"
+    r"|\bnowhere\s+else\b|\bsirf\b[^.,;!?]*\bse\b|\bse\s+hi\b"
+    # "not from any other restaurant", "don't use another place"
+    r"|(?:\b(?:no|not|never|cannot|without)|n['\u2019]t)\b(?:\s+\w+){0,3}?\s+"
+    r"(?:(?:any|another|other|different|some)\s+){1,2}(?:place|restaurant)s?\b"
+    r"|\bno\s+other\s+(?:place|restaurant)\b"
+    r"|(?:\bnot|\bnever|n['\u2019]t)\b(?:\s+\w+){0,2}?\s+(?:any\s*where|elsewhere)\b",
     re.IGNORECASE,
 )
 _EACH = re.compile(
     r"\b(?:each|apiece|per\s+(?:dish|person|head|plate|piece|item))\b", re.IGNORECASE
 )
 _ANY_PRICE = re.compile(
-    r"\b(?:price|budget|cost|money)\b[^.;!?]*\b(?:does\s*n['\u2019]?o?t\s+matter|no\s+(?:issue|bar))"
+    r"\b(?:price|budget|cost|money)\s+(?:(?:really|just)\s+)?(?:does\s*n['\u2019]?o?t\s+(?:really\s+)?"
+    r"matter|does\s+not\s+matter|(?:is\s+)?(?:no|not\s+an?)\s+(?:issue|bar|problem))"
     r"|\bforget\s+(?:about\s+)?(?:the|my)\s+(?:price|budget|limit)\b"
-    r"|\bany\s+(?:price|budget)\b|\bno\s+(?:price|budget)?\s*limit\b",
+    r"|\bany\s+(?:price|budget)\b(?=\s*(?:$|[.,;!?]|is\b|will\b|works\b|fine\b|ok\b))|\bno\s+(?:price|budget)?\s*limit\b",
     re.IGNORECASE,
 )
 _ANYWHERE = re.compile(
@@ -74,6 +81,7 @@ _UNAVAILABLE = re.compile(
     r"|(?:could|can|does|is|do|are)(?:n['\u2019]t|\s*not))\b",
     re.IGNORECASE,
 )
+_IN_ALL = re.compile(r"\b(?:in\s+all|total|altogether|comes?\s+to|for\s+(?:all|both))\b", re.I)
 _YES = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|haan)\b", re.IGNORECASE)
 _BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNORECASE)
 # "from Moonlight Tiffin Room": a name, for when the intent model did not read the message.
@@ -138,9 +146,11 @@ def merge(
 ) -> Brief:
     """`brief` after the user's message `text`. `asked` is what Genie said right before it, if
     that was a question or an offer."""
-    if intent.kind not in ABOUT_FOOD:
-        return brief
     read = read_request(text, restaurants)
+    if intent.kind not in ABOUT_FOOD:
+        # Whatever else the message is about, what must not be eaten is remembered.
+        avoid = tuple(sorted({*brief.avoid, *read.diet.exclude}))
+        return brief if avoid == brief.avoid else brief.model_copy(update={"avoid": avoid})
     words = set(_WORDS.findall(text.lower()))
     dish = _named_in(text, intent.dish) if intent.has_target else None
     agreed = bool(asked) and _YES.match(text) is not None and _BUT.search(text) is None
@@ -154,6 +164,9 @@ def merge(
             new["quantity"] = None
             if not brief.only:
                 new["restaurant"] = None
+    elif intent.kind == "edit_cart" and dish and dish != brief.dish:
+        # "Replace it with butter chicken": what was said of the first dish was not of this one.
+        new.update(dish=dish, min_spice=None, max_spice=None, veg=False, jain=False)
     if intent.quantity is not None and intent.quantity > 0:
         new["quantity"] = intent.quantity
 
@@ -162,13 +175,15 @@ def merge(
     only = _ONLY.search(text) is not None
     if named is None and only:
         named = _unknown_place(text, intent.restaurant)
+    if brief.only and named is not None and not only and intent.kind == "question":
+        named = None  # "is Chaat Hub 1 open?" asks about it, and orders nothing there
     offered = _offers_another(asked, brief, restaurants)
     if named is not None:
         new.update(restaurant=named, only=only)
     elif only and brief.restaurant is not None:
         new.update(restaurant=brief.restaurant, only=True)
     elif (
-        _ANYWHERE.search(text)
+        (_ANYWHERE.search(text) and not only)
         or ("restaurant" in dropped and not brief.only)
         or (offered and agreed)
         or (offered and not brief.only and words & CHOOSE_FOR_ME)
@@ -185,13 +200,16 @@ def merge(
     if floor is not None:  # the intent model may take it for a limit
         new["min_total"] = floor
         price = None if price == floor else price
+        if price is None and (brief.max_price or floor) < floor:
+            new.update(max_price=None, each=False)
     if price is not None:
         new.update(max_price=price, each=_EACH.search(text) is not None)
+        if floor is None and price < (brief.min_total or 0):
+            new["min_total"] = None
     elif _ANY_PRICE.search(text) or "price" in dropped:
         new.update(max_price=None, each=False, min_total=None)
     elif agreed and brief.max_price is not None:
-        count = 1 if brief.each else brief.quantity or 1
-        new["max_price"] = max([brief.max_price, *(n * count for n in _prices(asked))])
+        new["max_price"] = _raised_to(brief, asked)
     eta = read.limits.max_eta if read.limits.max_eta is not None else intent.max_eta_minutes
     if eta is not None:
         new["max_eta"] = eta
@@ -270,6 +288,21 @@ def _named_in(text: str, dish: str | None) -> str | None:
     return " ".join(words) if words and set(words) <= set(_WORDS.findall(text.lower())) else None
 
 
+def _raised_to(brief: Brief, asked: str) -> int:
+    """The limit after a yes to `asked`: the price the question was about. That is the one in
+    the question; else the lowest above the limit, never a dearer one named in passing."""
+    limit = brief.max_price or 0
+    question = re.findall(r"[^.!?\n]*\?", asked)
+    in_question = _prices(question[-1]) if question else []
+    above = [n for n in in_question or _prices(asked) if n > limit]
+    if not above:
+        return limit
+    price = min(above)
+    if brief.each or _IN_ALL.search(asked):
+        return price
+    return max(limit, price * (brief.quantity or 1))
+
+
 def _prices(text: str) -> list[int]:
     return [int(found.replace(",", "")) for found in _RUPEES.findall(text)]
 
@@ -292,6 +325,8 @@ def dish_conflict(brief: Brief, dish: Dish) -> str | None:
         why = "is not vegetarian, which the user asked for"
     elif brief.jain and not dish.jain_friendly:
         why = "is not Jain-friendly, which the user asked for"
+    elif brief.each and brief.max_price is not None and dish.price > brief.max_price:
+        why = f"is ₹{dish.price:,}, and the user said at most ₹{brief.max_price:,} each"
     else:
         return None
     return (
@@ -313,6 +348,11 @@ def cart_conflict(brief: Brief, cart: Mapping[str, Any]) -> str | None:
         return (
             f"The cart holds dishes from {place.get('name')}, and the user asked to order from "
             f"{wanted.name}. No preview was made. Say so, and ask what they would like to do."
+        )
+    if refused := next((p for p in brief.not_from if p.id == place.get("id")), None):
+        return (
+            f"The cart holds dishes from {refused.name}, which the user asked to avoid. No preview "
+            "was made. Say so, and offer the same from another restaurant."
         )
     total = (cart.get("bill") or {}).get("total")
     if brief.min_total is not None and isinstance(total, int) and total < brief.min_total:

@@ -380,3 +380,109 @@ def test_a_crafted_message_does_not_keep_it_busy(part: str):
     merge(NO_NUTS, text, intent(), [])
     merge(NO_NUTS, part * (90 // len(part)) + "are x", intent(), [])
     assert time.perf_counter() - started < 1
+
+
+# --- found by a second reader -------------------------------------------------------------------
+
+ONLY = Brief(restaurant=DOSA_7, only=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a masala dosa, but not from any other restaurant",
+        "don't use another restaurant",
+        "never from another place",
+    ],
+)
+def test_not_from_elsewhere_is_not_elsewhere(text: str):
+    assert said(ONLY, text).restaurant == DOSA_7 and said(ONLY, text).only
+    assert said(Brief(restaurant=DOSA_7), text).only
+
+
+def test_asking_about_another_place_is_not_ordering_there():
+    assert said(ONLY, "is Chaat Hub 1 open?", intent("question")) == ONLY
+    after = said(ONLY, "ok, a dosa from Chaat Hub 1 then", intent(target=True, dish="dosa"))
+    assert after.restaurant is not None and after.restaurant.name == "Chaat Hub 1"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a dosa from Dosa Junction 7, only one",
+        "a dosa from Dosa Junction 7, I only have 200",
+        "Dosa Junction 7 se dosa, sirf 300 rupaye",
+    ],
+)
+def test_only_said_of_something_else(text: str):
+    after = said(Brief(), text)
+    assert after.restaurant == DOSA_7 and not after.only
+    assert said(Brief(), "a dosa from Dosa Junction 7 only").only
+    assert said(Brief(), "sirf Dosa Junction 7 se dosa").only
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "any budget friendly dosa will do",
+        "any budget options?",
+        "my budget is tight, spice doesn't matter",
+        "keep the budget, the restaurant doesn't matter",
+    ],
+)
+def test_a_word_about_budgets_does_not_lift_the_limit(text: str):
+    assert said(Brief(max_price=300), text).max_price == 300
+
+
+@pytest.mark.parametrize("text", ["any price is fine", "price doesn't matter", "any budget."])
+def test_saying_the_price_is_open_does(text: str):
+    assert said(Brief(max_price=300), text).max_price is None
+
+
+def test_a_yes_raises_the_limit_to_the_price_asked_about():
+    brief = Brief(max_price=300)
+    asked = "The Kulfi is ₹350. The family platter is ₹2,500. Shall I add the Kulfi?"
+    assert said(brief, "yes", asked=asked).max_price == 350
+    asked = "The platter is ₹2,500. Shall I add the Kulfi at ₹350?"
+    assert said(brief, "yes", asked=asked).max_price == 350
+    asked = "Four of them come to ₹480 in all. Want them?"
+    assert said(Brief(max_price=300, quantity=4), "yes", asked=asked).max_price == 480
+
+
+def test_a_least_amount_and_a_limit_never_shut_out_every_order():
+    feast = said(Brief(), "at least 3,000 rupees of food")
+    after = said(feast, "actually keep it under 1000")
+    assert (after.min_total, after.max_price) == (None, 1000)
+    after = said(Brief(max_price=500), "at least 1,000 rupees of food")
+    assert (after.min_total, after.max_price) == (1000, None)
+    after = said(Brief(), "between, say, at least 300 but under 500 rupees")
+    assert (after.min_total, after.max_price) == (300, 500) or after.max_price == 500
+
+
+def test_a_dish_swapped_for_another_leaves_its_rules_behind():
+    brief = Brief(dish="veg dosa", veg=True, max_spice=2, max_price=300, restaurant=DOSA_7)
+    text = "replace it with butter chicken"
+    after = said(brief, text, intent("edit_cart", target=True, dish="butter chicken"))
+    assert not after.veg and after.max_spice is None
+    assert (after.max_price, after.restaurant) == (300, DOSA_7)
+    assert said(brief, "make it two", intent("edit_cart", quantity=2)).veg
+
+
+def test_a_limit_for_each_dish_is_held():
+    brief = said(Brief(), "3 dosas under 200 each", intent(target=True, dish="dosas", quantity=3))
+    assert brief.each
+    refused = dish_conflict(brief, dish(price=343))
+    assert refused is not None and "₹343" in refused and "₹200" in refused
+    assert dish_conflict(brief, dish(price=199)) is None
+
+
+def test_a_cart_from_a_place_they_refused_is_not_previewed():
+    brief = said(Brief(), "dinner, but not from Chaat Hub 1")
+    cart = {"restaurant": {"id": "R001", "name": "Chaat Hub 1"}, "lines": [{"name": "Dosa"}]}
+    refused = cart_conflict(brief, cart)
+    assert refused is not None and "Chaat Hub 1" in refused
+
+
+@pytest.mark.parametrize("kind", ["smalltalk", "track"])
+def test_what_must_not_be_eaten_is_kept_whatever_the_message_is(kind: str):
+    assert said(Brief(), "hi! no nuts today please", intent(kind)).avoid == ("peanut", "tree_nut")

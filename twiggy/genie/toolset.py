@@ -150,7 +150,7 @@ class Held:
                 return args, _refused(conflict)
         elif name == PREVIEW:
             b = self.brief
-            if b.restaurant is not None or b.avoid or b.min_total is not None:
+            if b.restaurant is not None or b.not_from or b.avoid or b.min_total is not None:
                 seen = await call("view_cart")
                 cart = seen.get("cart")
                 if seen.get("ok") is not True or not isinstance(cart, dict):
