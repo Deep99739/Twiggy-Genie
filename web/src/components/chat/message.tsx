@@ -42,8 +42,8 @@ function shelfLabel(name: string, result: Envelope): string {
 
 /** What a search, a menu or suggestions found: the dishes themselves, or the restaurants
  * when no single dish was asked for. */
-function Found({ name, result, waiting }: { name: string; result: Envelope; waiting: boolean }) {
-  const dishes = foundDishes(name, result);
+function Found({ name, result, said, waiting }: { name: string; result: Envelope; said: string; waiting: boolean }) {
+  const dishes = foundDishes(name, result, said);
   if (name === "search_restaurants" && dishes.length === 0) {
     return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
   }
@@ -68,7 +68,7 @@ function Found({ name, result, waiting }: { name: string; result: Envelope; wait
  * alternatives, a group order and the server's warnings about it. */
 function resultCard(
   part: Extract<Part, { type: "tool_end" }>,
-  { found, streaming, onSend }: { found: boolean; streaming: boolean; onSend: (text: string) => void },
+  { found, said, streaming, onSend }: { found: boolean; said: string; streaming: boolean; onSend: (text: string) => void },
 ): ReactNode {
   const { name, result } = part;
   if (isTrimmed(result)) return null; // an old turn's result, cut to {ok, code}
@@ -85,7 +85,7 @@ function resultCard(
       </ChatNotice>
     ));
   }
-  if (found) return <Found key={part.id} name={name} result={result} waiting={streaming} />;
+  if (found) return <Found key={part.id} name={name} result={result} said={said} waiting={streaming} />;
   if (!result.ok && result.error?.details) {
     const alternatives = list<Dish>(result.error.details.safe_alternatives);
     if (alternatives.length > 0) return <DishShelf key={part.id} dishes={alternatives} label="Safe alternatives" waiting={streaming} />;
@@ -102,6 +102,8 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
   for (const part of turn.parts) if (part.type === "tool_end") ends.set(part.id, part);
 
   const found = lastFind(turn.parts);
+  // Once the reply is whole, so that the cards move once and not at every word.
+  const said = live ? "" : turn.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ");
 
   // Calls made one after another are drawn as one run of steps, until something else shows.
   const reply: ReactNode[] = [];
@@ -128,7 +130,7 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
       case "text":
         return part.text.trim() ? <ReplyText key={i} text={part.text} /> : null;
       case "tool_end":
-        return resultCard(part, { found: part.id === found, streaming, onSend });
+        return resultCard(part, { found: part.id === found, said, streaming, onSend });
       case "clarify":
         return latest && !live ? (
           <ClarifyChips key={i} chips={part.chips} disabled={streaming} onPick={onSend} />

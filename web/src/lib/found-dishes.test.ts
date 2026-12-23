@@ -78,3 +78,40 @@ describe("lastFind", () => {
     expect(lastFind([end("a", "search_restaurants"), preview])).toBeNull();
   });
 });
+
+describe("the dishes Genie names come first", () => {
+  const place = (id: string, name: string, ...dishes: Dish[]) => ({
+    id,
+    name,
+    is_open: true,
+    matching_dishes: dishes.map((d) => ({ ...d, restaurant_id: id })),
+  });
+  const result: Envelope = {
+    ok: true,
+    restaurants: [
+      place("R001", "Chaat Hub 1", dish("D1", "Idli Sambar (Combo)"), dish("D2", "Masala Dosa")),
+      place("R109", "Urban Junction 109", dish("D3", "Dabeli"), dish("D4", "Pav Bhaji (Special)"), dish("D5", "Chicken Kathi Roll")),
+      place("R061", "Royal Darbar 61", dish("D6", "Pav Bhaji (Special)"), dish("D7", "Pav Bhaji (Large)"), dish("D8", "Chicken Kathi Roll")),
+      place("R031", "Dosa Co 31", dish("D9", "Mysore Masala Dosa")),
+    ],
+  };
+  const shown = (said: string) => ids(foundDishes("search_restaurants", result, said));
+
+  it("each from the restaurant it was named with, and in the size named", () => {
+    const said =
+      "Chatpata dinner ke liye ye options acche hain: Royal Darbar 61 se Pav Bhaji (Large) (very spicy) ya Urban Junction 109 se Chicken Kathi Roll (medium spicy).";
+    expect(shown(said).slice(0, 2)).toEqual(["D7", "D5"]);
+    // The rest follow as the server ranked them, none of them twice.
+    expect(shown(said)).toEqual(["D7", "D5", "D1", "D2", "D3", "D4", "D8", "D9"]);
+  });
+
+  it("whichever way round they are written", () => {
+    expect(shown("How about the Chicken Kathi Roll from Royal Darbar 61, or a Dabeli from Urban Junction 109?").slice(0, 2)).toEqual(["D8", "D3"]);
+    expect(shown("The chicken kathi roll sounds right.")[0]).toBe("D5"); // no place named: the first that has it
+  });
+
+  it("not a dish whose name is only part of another's", () => {
+    expect(shown("Try the Mysore Masala Dosa.")[0]).toBe("D9");
+    expect(shown("Nothing I found is named here.")).toEqual(shown(""));
+  });
+});

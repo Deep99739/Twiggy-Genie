@@ -27,13 +27,50 @@ function everyDish(name: string, result: Envelope): Dish[] {
   }
 }
 
+/** Where each of `names` stands in `text`; a name inside a longer one ("Masala Dosa" in "Mysore
+ * Masala Dosa") is not a mention of it. Both in lower case. */
+function mentions(text: string, names: Iterable<string>): { name: string; at: number }[] {
+  const taken: [number, number][] = [];
+  const found: { name: string; at: number }[] = [];
+  for (const name of [...new Set(names)].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length)) {
+      const end = at + name.length;
+      if (taken.some(([from, to]) => at < to && end > from)) continue;
+      taken.push([at, end]);
+      found.push({ name, at });
+    }
+  }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/** The dishes Genie names in its reply, in its order. A dish several places have is the one from
+ * the place named nearest to it. */
+function namedIn(dishes: readonly Dish[], said: string): Dish[] {
+  const text = said.toLowerCase();
+  const base = (d: Dish) => splitDishName(d.name).base.toLowerCase();
+  const places = mentions(text, dishes.map((d) => (d.restaurant_name ?? "").toLowerCase()));
+  return mentions(text, dishes.map(base)).flatMap(({ name, at }) => {
+    const near = new Map<string, number>();
+    for (const place of places) {
+      near.set(place.name, Math.min(near.get(place.name) ?? Infinity, Math.abs(place.at - at)));
+    }
+    const distance = (d: Dish) => near.get((d.restaurant_name ?? "").toLowerCase()) ?? Infinity;
+    const sized = (d: Dish) => (text.startsWith(d.name.toLowerCase(), at) ? d.name.length : 0);
+    const [best] = dishes
+      .filter((d) => base(d) === name)
+      .sort((a, b) => (distance(a) === distance(b) ? 0 : distance(a) - distance(b)) || sized(b) - sized(a));
+    return best ? [best] : [];
+  });
+}
+
 /** The dishes to show: each once per restaurant (its first size), and only ones the server
- * says fit the user's rules. */
-export function foundDishes(name: string, result: Envelope): Dish[] {
+ * says fit the user's rules. Those that Genie's reply (`said`) names come first: the search
+ * finds more than the shelf shows, and Genie may choose from further down. */
+export function foundDishes(name: string, result: Envelope, said = ""): Dish[] {
   if (!result.ok) return [];
   const seen = new Set<string>();
-  return everyDish(name, result).filter((d) => {
-    if (!d.compatible) return false;
+  const fitting = everyDish(name, result).filter((d) => d.compatible);
+  return [...namedIn(fitting, said), ...fitting].filter((d) => {
     const key = `${d.restaurant_id}/${splitDishName(d.name).base}`;
     return !seen.has(key) && seen.add(key);
   });
