@@ -73,6 +73,22 @@ def test_limits(query: str, price: int | None, eta: int | None, rest: str):
 
 
 @pytest.mark.parametrize(
+    ("query", "least", "most"),
+    [
+        ("a feast, at least 3,000 rupees of food", 3000, None),
+        ("food worth minimum 500 rs", 500, None),
+        ("kam se kam 1000 rupaye ka khana", 1000, None),
+        ("at least 300 but under 500 rupees", None, 500),
+        ("at least 4 dosas", None, None),
+        ("dinner under 300", None, 300),
+    ],
+)
+def test_the_least_to_spend_is_not_a_limit(query: str, least: int | None, most: int | None):
+    out = read_limits(query)
+    assert (out.min_total, out.max_price) == (least, most)
+
+
+@pytest.mark.parametrize(
     ("query", "rating"),
     [
         ("rated above 4.5 biryani", 4.5),

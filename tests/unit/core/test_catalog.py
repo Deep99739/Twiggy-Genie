@@ -566,6 +566,19 @@ async def test_filters_that_remove_everything_are_explained(veg: Ctx):
     assert "max_price" not in msg.content
 
 
+async def test_a_limit_nothing_meets_is_answered_with_the_closest_price(veg: Ctx):
+    """And only with a dish that passes everything else, the profile included."""
+    every = await search_restaurants(veg, query="dosa", limit=20)
+    prices = [d.price for r in every.restaurants for d in r.matching_dishes]
+    out = await search_restaurants(veg, query="dosa", max_price=1)
+    msg = next(m for m in out.messages if m.code == "no_match_with_filters")
+    assert f"at ₹{min(prices)}." in msg.content and "needs a yes to that price" in msg.content
+
+    out = await search_restaurants(veg, query="dosa", max_price=1, max_eta_minutes=1)
+    msg = next(m for m in out.messages if m.code == "no_match_with_filters")
+    assert "₹" not in msg.content
+
+
 async def test_blocked_profile_is_not_reported_as_filters(veg: Ctx):
     out = await search_restaurants(veg, query="butter chicken", max_price=1)
     assert "all_matches_blocked" in _codes(out)

@@ -22,6 +22,7 @@ database for the life of the process (`_catalog_dishes`). Restaurants are read f
 every call: there are few, and `is_open` is theirs.
 """
 
+import dataclasses
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -374,7 +375,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         and named is None
         and not left_out
         and not (words or descriptive)
-        and limits == QueryLimits(rest=limits.rest)
+        and limits == QueryLimits(rest=limits.rest, min_total=limits.min_total)
         and spice == Spice(words=spice.words)
         and not (diet.describe() or diet.not_applied)
         and not said & (CHOOSE_FOR_ME | CHEAPEST_WORDS)
@@ -725,7 +726,8 @@ def _known_words(words: list[str], vocab: set[str]) -> tuple[list[str], list[str
     return known, unknown
 
 
-def _filters_message(filters: _DishFilters) -> Message:
+def _filters_message(filters: _DishFilters, compatible: Sequence[DishView]) -> Message:
+    """`compatible`: the matches that fit the user's diet and allergens."""
     given = {
         "veg_only": filters.veg_only or None,
         "max_price": filters.max_price,
@@ -735,11 +737,19 @@ def _filters_message(filters: _DishFilters) -> Message:
         "jain_only": filters.jain_only or None,
     }
     active = [f"{name}={value}" for name, value in given.items() if value is not None]
+    advice = "Relax one of them to see results."
+    any_price = dataclasses.replace(filters, max_price=None)
+    if affordable := [v for v in compatible if any_price.passes(v)]:
+        # Only the price is in the way, so say by how much: a guess would be a wasted search.
+        cheapest = min(affordable, key=lambda v: (v.price, v.id))
+        advice = (
+            f"The cheapest that fits everything else is {cheapest.name} at ₹{cheapest.price:,}. "
+            "That is above the limit, so it needs a yes to that price first."
+        )
     return Message(
         code="no_match_with_filters",
         severity="info",
-        content=f"Matches exist, but none pass your filters ({', '.join(active)}). "
-        "Relax one of them to see results.",
+        content=f"Matches exist, but none pass your filters ({', '.join(active)}). {advice}",
     )
 
 
@@ -976,7 +986,7 @@ async def search_restaurants(
     if candidates and not compatible_seen:
         messages.append(_blocked_message(all_views, search_profile))
     elif candidates and not hits:
-        messages.append(_filters_message(filters))
+        messages.append(_filters_message(filters, [v for v in all_views if v.compatible]))
 
     did_you_mean = None
     if nothing_matched:

@@ -7,7 +7,8 @@ them as the filters they are; what is left goes on to the diet parser and the fo
 
 Like the diet words, a limit here only ever narrows a search. An amount is a limit only
 with a word that makes it one ("under", "max", "₹", "tak"), so the numbers in "Dosa Junction
-7" and "order 10 biryanis" stay as they are. A floor ("at least 3,000") is not a limit.
+7" and "order 10 biryanis" stay as they are. A floor ("at least 3,000 rupees") is not a limit
+on a dish: it is read for whoever adds up the order (`min_total`), and searches ignore it.
 
 Spice is read later, from the words the diet parser leaves (`read_spice`): "egg and nut
 less spicy" is a list of allergens first.
@@ -35,9 +36,10 @@ _CEILING = (
     r"|(?:(?:my|a|the)\s+)?(?:budget|limit)(?:\s+(?:of|is|:))?|around|about|roughly)"
 )
 _FLOOR = re.compile(
-    rf"\b(?:at\s*least|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?",
+    rf"\b(?:at\s*least|kam\s+se\s+kam|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?",
     re.I,
 )
+_CURRENCY = re.compile(rf"\b(?:rs|inr|rupees?)\b|{_MONEY}", re.I)
 _NOT_LESS = re.compile(
     rf"\b(?:no|not)\s+(?:less|lower|cheaper)\s+than\s*{_AMOUNT}\s*{_MONEY}?", re.I
 )
@@ -99,6 +101,7 @@ class QueryLimits:
     max_price: int | None = None
     max_eta: int | None = None
     min_rating: float | None = None
+    min_total: int | None = None  # "at least 3,000 rupees of food": for an order, not a dish
     rest: str = ""  # the sentence without its limits
 
     def describe(self) -> list[str]:
@@ -163,6 +166,12 @@ def read_limits(query: str | None) -> QueryLimits:
     prices: list[int] = []
     etas: list[int] = []
     ratings: list[float] = []
+    floors: list[int] = []
+
+    def floor(m: re.Match[str]) -> str:
+        if _CURRENCY.search(m[0]):  # not "at least 4 dosas"
+            floors.append(_rupees(m[1]))
+        return " "
 
     def price(m: re.Match[str]) -> str:
         amount = _rupees(next(g for g in reversed(m.groups()) if g))
@@ -189,7 +198,7 @@ def read_limits(query: str | None) -> QueryLimits:
     text = _NOT_LESS.sub(" ", _BETWEEN.sub(price, text))
     text = _CEILING_WORDS.sub(price, text)
     text = _AFTER.sub(price, text)
-    text = _FLOOR.sub(" ", text)
+    text = _FLOOR.sub(floor, text)
     text = _PRICED.sub(price, text)
     if _NOT_SPICY.search(text):
         # First in the sentence, where no negated list can swallow it.
@@ -198,6 +207,7 @@ def read_limits(query: str | None) -> QueryLimits:
         max_price=min(prices, default=None),
         max_eta=min(etas, default=None),
         min_rating=max(ratings, default=None),
+        min_total=max(floors, default=None),
         rest=" ".join(text.split()),
     )
 
