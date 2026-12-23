@@ -310,8 +310,10 @@ def _challenge(total: int, reasons: list[AckReason], budget: int | None) -> Doma
         limits.append(f"the user's ₹{budget:,} budget" if budget is not None else "their budget")
     return DomainError(
         "budget_ack_required",
-        f"Total ₹{total:,} is above {' and '.join(limits)}. Ask the user to confirm this "
-        f"exact amount, then call place_order again with acknowledged_total={total}.",
+        f"Nothing is ordered yet. ₹{total:,} is above {' and '.join(limits)}, so the user must "
+        "say yes a second time; the yes you have was to the preview. End your turn now by asking "
+        f"them: 'This comes to ₹{total:,}. Are you sure?' Only when their next message says yes, "
+        f"call place_order again with acknowledged_total={total}.",
         severity="requires_buyer_input",
         details={"total": total, "reasons": list(reasons)},
         persist=True,

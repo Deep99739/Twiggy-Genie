@@ -25,7 +25,14 @@ from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user, resolve_address, update_profile
 from twiggy.db.models import Address, Cart, Dish, Order, Quote
 
-CHALLENGE_TAIL = "Ask the user to confirm this exact amount, then call place_order again with"
+
+def _challenge(total: str, limits: str) -> str:
+    return (
+        f"Nothing is ordered yet. ₹{total} is above {limits}, so the user must say yes a second "
+        "time; the yes you have was to the preview. End your turn now by asking them: 'This "
+        f"comes to ₹{total}. Are you sure?' Only when their next message says yes, call "
+        f"place_order again with acknowledged_total={total.replace(',', '')}."
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -630,7 +637,7 @@ async def test_challenge_error(big_cart: tuple[Ctx, str, int], db: AsyncSession,
     u, cid, total = big_cart
     e = await _place_error(u, cid)
     assert e.code == "budget_ack_required" and e.persist is True
-    assert e.message == (f"Total ₹2,058 is above ₹2,000. {CHALLENGE_TAIL} acknowledged_total=2058.")
+    assert e.message == _challenge("2,058", "₹2,000")
     assert e.details == {"total": 2058, "reasons": ["above_2000"]}
     assert (await _quote(db, cid)).ack_challenged_at == clock.now()
 
@@ -682,9 +689,7 @@ async def test_above_profile_budget_challenges_the_same_way(make_user: MakeUser)
     p = await preview_order(ctx)
     e = await _place_error(ctx, p.confirmation_id, acknowledged_total=686)
     assert e.code == "budget_ack_required"
-    assert e.message == (
-        f"Total ₹686 is above the user's ₹500 budget. {CHALLENGE_TAIL} acknowledged_total=686."
-    )
+    assert e.message == _challenge("686", "the user's ₹500 budget")
     assert e.details == {"total": 686, "reasons": ["above_profile_budget"]}
     assert (await _place_error(ctx, p.confirmation_id)).code == "budget_ack_mismatch"
     r = await place_order(ctx, confirmation_id=p.confirmation_id, acknowledged_total=686)
@@ -696,10 +701,7 @@ async def test_both_reasons_in_one_challenge(make_user: MakeUser):
     await add_to_cart(ctx, dish_id="D0001", quantity=8)  # 2744
     p = await preview_order(ctx)
     e = await _place_error(ctx, p.confirmation_id)
-    assert e.message == (
-        f"Total ₹2,744 is above ₹2,000 and the user's ₹1,500 budget. {CHALLENGE_TAIL} "
-        "acknowledged_total=2744."
-    )
+    assert e.message == _challenge("2,744", "₹2,000 and the user's ₹1,500 budget")
     assert e.details == {"total": 2744, "reasons": ["above_2000", "above_profile_budget"]}
 
 

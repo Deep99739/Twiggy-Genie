@@ -34,8 +34,8 @@ PLAIN_NEXT_STEP = (
 )
 ACK_TAIL = (
     "Nothing is ordered yet. Show the user this preview with this exact total, ask them to "
-    "confirm it, and end your turn. After their yes, place_order will ask you to confirm the "
-    "total with them once more."
+    "confirm it, and end your turn. An order this large takes two replies from them: after their "
+    "yes, place_order orders nothing yet and gives you one more question to ask."
 )
 
 

@@ -602,8 +602,9 @@ TOOLS: list[ToolDef] = [
         description="Place the order. Requires the confirmation_id from preview_order, "
         "issued for the cart exactly as it is now. Call only after the user has seen that "
         "preview and replied yes to it; asking for the food, or a go-ahead given before the "
-        "preview, is not a yes. Above ₹2,000 or the user's budget, the server asks "
-        "you to confirm the exact total with the user once more.",
+        "preview, is not a yes. Above ₹2,000 or the user's budget, the first call "
+        "orders nothing and answers budget_ack_required: ask the user again and end your turn; "
+        "call it a second time only after they reply.",
         input=PlaceOrderInput,
         output=PlaceOrderOutput,
         annotations=_hints(False, True, True),
