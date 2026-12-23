@@ -3,7 +3,7 @@ import { type CartView, afterStream, newerCart } from "./use-live";
 
 describe("afterStream", () => {
   it("reconnects quickly after a healthy stream and clears the failures", () => {
-    expect(afterStream(3, { events: 4, ms: 280_000 })).toEqual({ failures: 0, wait: 500 });
+    expect(afterStream(3, { events: 4, ms: 900_000 })).toEqual({ failures: 0, wait: 500 });
   });
 
   it("counts a stream that sent nothing as a failure", () => {

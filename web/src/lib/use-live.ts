@@ -1,13 +1,16 @@
 // The caller's cart and recent orders, live, from GET /api/events (twiggy/api/events.py).
 //
 // The server sends `cart` with the whole CartView and `order` with an OrderView whenever
-// one changes, and ends the stream every few minutes. This reconnects after any end or
-// failure, with a growing wait after failures. Everything it holds is server data; a
-// cart from a REST answer (the panel's own edits) is taken only if it is newer.
+// one changes, and ends the stream every quarter of an hour. This reconnects after any end
+// or failure, with a growing wait after failures. It closes the stream itself while nobody
+// is looking (lib/live-attention.ts) and opens it again when they are, which sends it all
+// afresh. Everything it holds is server data; a cart from a REST answer (the panel's own
+// edits) is taken only if it is newer.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reportUnauthorized } from "./api";
 import type { Bill, Order } from "./genie-types";
+import { stillComing, watchAttention } from "./live-attention";
 import { readSseMessages } from "./sse";
 import type { CartLine } from "./types";
 
@@ -25,6 +28,7 @@ export interface Live {
   cart: CartView | null;
   /** Orders placed in the last six hours, newest first. */
   orders: Order[];
+  /** The stream is open now. False while it is paused, too: not a sign of trouble. */
   connected: boolean;
   /** Show a cart the server just returned (a REST edit), if it is newer than the one shown. */
   offerCart(cart: CartView): void;
@@ -77,6 +81,8 @@ export function useLiveStream(): Live {
   const [orders, setOrders] = useState<Order[]>([]);
   const [connected, setConnected] = useState(false);
   const cartRef = useRef<CartView | null>(null);
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
 
   const showCart = useCallback((next: CartView | null) => {
     cartRef.current = next;
@@ -84,10 +90,7 @@ export function useLiveStream(): Live {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-
-    async function run(): Promise<void> {
+    async function listen(signal: AbortSignal): Promise<void> {
       let failures = 0;
       while (!signal.aborted) {
         let wait: number;
@@ -128,13 +131,31 @@ export function useLiveStream(): Live {
             ({ failures, wait } = afterStream(failures, { events, ms: performance.now() - opened }));
           }
         }
+        // Paused meanwhile: another call may be connected by now.
+        if (signal.aborted) return;
         setConnected(false);
         await sleep(wait, signal);
       }
     }
 
-    void run();
-    return () => controller.abort();
+    let controller = new AbortController();
+    void listen(controller.signal);
+    const stopWatching = watchAttention({
+      page: document,
+      busy: () => ordersRef.current.some((order) => stillComing(order, Date.now())),
+      onPause: () => {
+        controller.abort();
+        setConnected(false);
+      },
+      onResume: () => {
+        controller = new AbortController();
+        void listen(controller.signal);
+      },
+    });
+    return () => {
+      stopWatching();
+      controller.abort();
+    };
   }, [showCart]);
 
   const offerCart = useCallback(

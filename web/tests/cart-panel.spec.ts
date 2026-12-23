@@ -122,7 +122,7 @@ test("the stepper changes quantity and total", async ({ page }) => {
 });
 
 test("the panel recovers after the stream ends", async ({ page }) => {
-  // The first stream ends at once (as at the server's 280 s limit) and the next attempt
+  // The first stream ends at once (as at the server's time limit) and the next attempt
   // fails outright; the one after that reaches the server.
   let attempts = 0;
   await page.route("**/api/events", async (route) => {
@@ -141,6 +141,37 @@ test("the panel recovers after the stream ends", async ({ page }) => {
 
   await addOverRest(page);
   await expect(panel(page)).toContainText("Mysore Masala Dosa", { timeout: 5000 });
+});
+
+test("a hidden page closes its stream, and catches up when it is seen again", async ({ page }) => {
+  let opened = 0;
+  let closed = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/events")) opened += 1;
+  });
+  page.on("requestfailed", (r) => {
+    if (r.url().endsWith("/api/events")) closed += 1;
+  });
+  const show = (state: "hidden" | "visible") =>
+    page.evaluate((s) => {
+      Object.defineProperty(document, "visibilityState", { value: s, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+
+  await cartUser(page, "hidden");
+  await expect(panel(page)).toContainText(EMPTY);
+  await show("hidden");
+  await expect.poll(() => closed, { timeout: 10_000 }).toBe(1);
+
+  await addOverRest(page);
+  await page.waitForTimeout(1000);
+  // Paused on purpose: the panel keeps what it last showed, with no word of trouble.
+  await expect(panel(page)).toContainText(EMPTY);
+  expect(opened).toBe(1);
+
+  await show("visible");
+  await expect(panel(page)).toContainText("Mysore Masala Dosa", { timeout: 3000 });
+  expect(opened).toBe(2);
 });
 
 test("editing one line keeps another line's edit pending until it settles", async ({ page }) => {
