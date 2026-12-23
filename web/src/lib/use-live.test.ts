@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type CartView, afterStream, newerCart } from "./use-live";
+import type { Order } from "./genie-types";
+import { type CartView, afterStream, newerCart, streamReader } from "./use-live";
 
 describe("afterStream", () => {
   it("reconnects quickly after a healthy stream and clears the failures", () => {
@@ -51,5 +52,63 @@ describe("newerCart", () => {
 
   it("takes the first cart a new user's add creates", () => {
     expect(newerCart(cart(null, 0), cart("c1", 1), true)?.cart_id).toBe("c1");
+  });
+});
+
+describe("streamReader", () => {
+  const event = (name: string, data: unknown) => ({ event: name, data: JSON.stringify(data) });
+  const order = (order_id: string, status: string, placed_at: string) => event("order", { order_id, status, placed_at });
+
+  /** What the page holds, across streams. */
+  function page() {
+    const held = { carts: [] as (string | null)[], orders: [] as string[] };
+    return {
+      held,
+      cart: (cart: CartView) => void held.carts.push(cart.cart_id),
+      orders: (orders: Order[]) => {
+        held.orders = orders.map((o) => `${o.order_id} ${o.status}`);
+      },
+    };
+  }
+
+  it("shows the cart and orders of the user the page was loaded for", () => {
+    const shown = page();
+    const take = streamReader("usr_a", shown);
+    expect(take(event("user", { user_id: "usr_a" }))).toBe(true);
+    expect(take(event("cart", { cart_id: "c1" }))).toBe(true);
+    take(order("o1", "PLACED", "2026-12-22T10:00:00Z"));
+    take(order("o2", "PLACED", "2026-12-22T11:00:00Z"));
+    take(order("o1", "ACCEPTED", "2026-12-22T10:00:00Z"));
+    expect(shown.held).toEqual({ carts: ["c1"], orders: ["o2 PLACED", "o1 ACCEPTED"] });
+  });
+
+  it("refuses another user's stream before anything of theirs is shown", () => {
+    const shown = page();
+    const take = streamReader("usr_a", shown);
+    expect(take(event("user", { user_id: "usr_b" }))).toBe(false);
+    take(event("cart", { cart_id: "theirs" }));
+    take(order("theirs", "PLACED", "2026-12-22T10:00:00Z"));
+    expect(shown.held).toEqual({ carts: [], orders: [] });
+  });
+
+  it("shows nothing from a stream that has not said whose it is", () => {
+    const shown = page();
+    const take = streamReader("usr_a", shown);
+    take(event("cart", { cart_id: "c1" }));
+    take(order("o1", "PLACED", "2026-12-22T10:00:00Z"));
+    expect(shown.held).toEqual({ carts: [], orders: [] });
+  });
+
+  it("replaces the orders an earlier stream left", () => {
+    const shown = page();
+    const first = streamReader("usr_a", shown);
+    first(event("user", { user_id: "usr_a" }));
+    first(order("old", "PREPARING", "2026-12-22T03:00:00Z"));
+    expect(shown.held.orders).toEqual(["old PREPARING"]);
+    const second = streamReader("usr_a", shown);
+    second(event("user", { user_id: "usr_a" }));
+    expect(shown.held.orders).toEqual([]);
+    second(order("new", "PLACED", "2026-12-22T10:00:00Z"));
+    expect(shown.held.orders).toEqual(["new PLACED"]);
   });
 });

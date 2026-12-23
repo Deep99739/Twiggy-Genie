@@ -1,17 +1,18 @@
 // The caller's cart and recent orders, live, from GET /api/events (twiggy/api/events.py).
 //
-// The server sends `cart` with the whole CartView and `order` with an OrderView whenever
-// one changes, and ends the stream every quarter of an hour. This reconnects after any end
-// or failure, with a growing wait after failures. It closes the stream itself while nobody
-// is looking (lib/live-attention.ts) and opens it again when they are, which sends it all
-// afresh. Everything it holds is server data; a cart from a REST answer (the panel's own
-// edits) is taken only if it is newer.
+// The server first says whose stream it is (`user`), then sends `cart` with the whole
+// CartView and `order` with an OrderView, again whenever one changes, and ends the stream
+// every quarter of an hour. This reconnects after any end or failure, with a growing wait
+// after failures. It closes the stream itself while nobody is looking
+// (lib/live-attention.ts) and opens it again when they are, which sends it all afresh.
+// Everything it holds is server data; a cart from a REST answer (the panel's own edits) is
+// taken only if it is newer.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reportUnauthorized } from "./api";
 import type { Bill, Order } from "./genie-types";
 import { stillComing, watchAttention } from "./live-attention";
-import { readSseMessages } from "./sse";
+import { type SseMessage, readSseMessages } from "./sse";
 import type { CartLine } from "./types";
 
 export interface CartView {
@@ -65,6 +66,36 @@ export function withOrder(orders: Order[], order: Order): Order[] {
   return [...rest, order].sort((a, b) => b.placed_at.localeCompare(a.placed_at));
 }
 
+interface Show {
+  cart(cart: CartView): void;
+  orders(orders: Order[]): void;
+}
+
+/** Takes one stream's messages in order; false once it turns out to be another account's
+ * (the browser signed in as someone else since this page was loaded).
+ *
+ * Nothing is shown before the stream has said it is `userId`'s. The orders are this
+ * stream's alone: they replace what an earlier one left. */
+export function streamReader(userId: string, show: Show): (message: SseMessage) => boolean {
+  let ours = false;
+  let orders: Order[] = [];
+  return (message) => {
+    const data: unknown = JSON.parse(message.data);
+    if (message.event === "user") {
+      ours = (data as { user_id: string }).user_id === userId;
+      if (ours) show.orders(orders);
+      return ours;
+    }
+    if (!ours) return true; // not known to be ours: leave it
+    if (message.event === "cart") show.cart(data as CartView);
+    else if (message.event === "order") {
+      orders = withOrder(orders, data as Order);
+      show.orders(orders);
+    }
+    return true;
+  };
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((done) => {
     const timer = setTimeout(done, ms);
@@ -75,8 +106,10 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Opens the stream; use it once per page, through <LiveProvider> (lib/live.tsx). */
-export function useLiveStream(): Live {
+/** Opens the stream for the account the page was loaded for; use it once per page, through
+ * <LiveProvider> (lib/live.tsx). `onOtherUser` is called, with nothing of theirs shown and
+ * the stream closed, when the browser turns out to be signed in as someone else. */
+export function useLiveStream(userId: string, onOtherUser: () => void): Live {
   const [cart, setCart] = useState<CartView | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [connected, setConnected] = useState(false);
@@ -113,11 +146,16 @@ export function useLiveStream(): Live {
           } else {
             opened = performance.now();
             setConnected(true);
+            const take = streamReader(userId, { cart: showCart, orders: setOrders });
             for await (const message of readSseMessages(response)) {
               events += 1;
-              const data: unknown = JSON.parse(message.data);
-              if (message.event === "cart") showCart(data as CartView);
-              else if (message.event === "order") setOrders((all) => withOrder(all, data as Order));
+              if (take(message)) continue;
+              stopWatching(); // for good: this page is someone else's now
+              setConnected(false);
+              showCart(null);
+              setOrders([]);
+              onOtherUser();
+              return;
             }
             ({ failures, wait } = afterStream(failures, { events, ms: performance.now() - opened }));
           }
@@ -156,7 +194,7 @@ export function useLiveStream(): Live {
       stopWatching();
       controller.abort();
     };
-  }, [showCart]);
+  }, [userId, onOtherUser, showCart]);
 
   const offerCart = useCallback(
     (offered: CartView) => {

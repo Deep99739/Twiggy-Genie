@@ -1,5 +1,5 @@
 import { type APIRequestContext, type Page, expect, test } from "@playwright/test";
-import { composer, signUp } from "./support";
+import { composer, createAccount, signUp } from "./support";
 
 // The live cart panel on /chat against the real server. The panel follows GET
 // /api/events; every change here is made somewhere else (Genie, MCP, REST) or through
@@ -143,6 +143,34 @@ test("the panel recovers after the stream ends", async ({ page }) => {
   await expect(panel(page)).toContainText("Mysore Masala Dosa", { timeout: 5000 });
 });
 
+/** The page is hidden or seen again, as when the user switches tabs. */
+async function show(page: Page, state: "hidden" | "visible"): Promise<void> {
+  await page.evaluate((s) => {
+    Object.defineProperty(document, "visibilityState", { value: s, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
+test("a page left open starts over when the browser signs in as someone else", async ({ page }) => {
+  await cartUser(page, "first");
+  await addOverRest(page);
+  await expect(panel(page)).toContainText("Mysore Masala Dosa");
+
+  // Another tab signs in as someone else: same cookies, and this page is told nothing.
+  const closed = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/api/events"));
+  await show(page, "hidden");
+  await closed;
+  const email = await createAccount(page, "second");
+  const profile = { diet: "veg", city: "Bengaluru", allergens: [] };
+  expect((await page.request.patch("/api/v1/profile", { data: profile })).status()).toBe(200);
+
+  const loaded = page.waitForEvent("load");
+  await show(page, "visible");
+  await loaded;
+  await expect(panel(page)).toContainText(EMPTY);
+  expect((await (await page.request.get("/api/auth/me")).json()).email).toBe(email);
+});
+
 test("a hidden page closes its stream, and catches up when it is seen again", async ({ page }) => {
   let opened = 0;
   let closed = 0;
@@ -152,15 +180,10 @@ test("a hidden page closes its stream, and catches up when it is seen again", as
   page.on("requestfailed", (r) => {
     if (r.url().endsWith("/api/events")) closed += 1;
   });
-  const show = (state: "hidden" | "visible") =>
-    page.evaluate((s) => {
-      Object.defineProperty(document, "visibilityState", { value: s, configurable: true });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, state);
 
   await cartUser(page, "hidden");
   await expect(panel(page)).toContainText(EMPTY);
-  await show("hidden");
+  await show(page, "hidden");
   await expect.poll(() => closed, { timeout: 10_000 }).toBe(1);
 
   await addOverRest(page);
@@ -169,7 +192,7 @@ test("a hidden page closes its stream, and catches up when it is seen again", as
   await expect(panel(page)).toContainText(EMPTY);
   expect(opened).toBe(1);
 
-  await show("visible");
+  await show(page, "visible");
   await expect(panel(page)).toContainText("Mysore Masala Dosa", { timeout: 3000 });
   expect(opened).toBe(2);
 });

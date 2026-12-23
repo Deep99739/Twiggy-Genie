@@ -16,6 +16,9 @@ export interface Auth {
   /** End the session server-side and forget the account here. Throws, still signed in,
    * when the server could not be told. */
   logout(): Promise<void>;
+  /** The browser is signed in as someone else now (another tab did it): forget this
+   * account here and load the page again as theirs. */
+  startOver(): void;
 }
 
 const AuthContext = createContext<Auth | null>(null);
@@ -27,12 +30,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userId = useRef<string | null>(null);
   userId.current = user?.user_id ?? null;
 
-  /** Signed out: forget this account's per-tab display state too. */
-  const signedOut = useCallback(() => {
+  /** Forget this account's per-tab display state. */
+  const forget = useCallback(() => {
     if (userId.current) clearLog(sessionStore(), userId.current);
     takeAsk(sessionStore());
-    setUser(null);
   }, []);
+
+  const signedOut = useCallback(() => {
+    forget();
+    setUser(null);
+  }, [forget]);
+
+  const startOver = useCallback(() => {
+    forget();
+    location.reload();
+  }, [forget]);
 
   const refresh = useCallback(async () => {
     try {
@@ -60,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const settleLogout = useCallback(() => setLoggedOut(false), []);
 
-  const value = useMemo(() => ({ user, loading, loggedOut, settleLogout, refresh, logout }), [user, loading, loggedOut, settleLogout, refresh, logout]);
+  const value = useMemo(() => ({ user, loading, loggedOut, settleLogout, refresh, logout, startOver }), [user, loading, loggedOut, settleLogout, refresh, logout, startOver]);
   return <AuthContext value={value}>{children}</AuthContext>;
 }
 

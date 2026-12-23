@@ -81,9 +81,12 @@ export function AppLayout() {
         </div>
       </header>
       <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none max-nav:pb-[calc(4rem+env(safe-area-inset-bottom))]">
-        <LiveProvider>
-          <Outlet context={{ profile, profileSaved: setProfile } satisfies FrameContext} />
-        </LiveProvider>
+        {user && (
+          // Keyed: another account starts with nothing of this one's on screen.
+          <LiveProvider key={user.user_id} userId={user.user_id}>
+            <Outlet context={{ profile, profileSaved: setProfile } satisfies FrameContext} />
+          </LiveProvider>
+        )}
       </main>
     </div>
   );
