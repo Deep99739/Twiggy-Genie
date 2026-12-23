@@ -34,6 +34,7 @@ TOKEN_KINDS = ("eval", "personal")
 AUDIT_OUTCOMES = ("ok", "blocked", "error")
 GROUP_STATUSES = ("open", "locked", "ordered", "cancelled")
 CHAT_TURN_STATUSES = ("running", "done", "failed", "interrupted")
+ORDER_APPROVALS = ("web", "genie", "form", "site", "assistant")
 
 
 def one_of(column: str, values: tuple[str, ...]) -> str:
@@ -104,6 +105,9 @@ class Profile(Base):
     # A per-order ceiling on what an agent may preview, in rupees; None is no limit. Set
     # only from a signed-in browser session (PATCH /api/v1/profile), never with a token.
     agent_spend_limit: Mapped[int | None] = mapped_column(Integer)
+    # Whether an outside assistant's order waits for the user's approval on our website.
+    # Set only from a signed-in browser session, like the limit.
+    approve_on_site: Mapped[bool] = mapped_column(Boolean, server_default="false")
 
 
 class Address(Base):
@@ -148,6 +152,8 @@ class ApiToken(Base):
     # The only resource the token is valid for (an OAuth-issued token's `{APP_URL}/mcp`);
     # NULL for every other token. Set when minted and never changed.
     audience: Mapped[str | None] = mapped_column(Text)
+    # False: the token may do everything but place and cancel orders. Set when minted.
+    can_order: Mapped[bool] = mapped_column(Boolean, server_default="true")
 
 
 class Restaurant(Base):
@@ -274,10 +280,13 @@ class Quote(Base):
     # No foreign key: orders.quote_id already references quotes, and a cycle would
     # complicate inserts. The order row is the source of truth for the link.
     order_id: Mapped[str | None] = mapped_column(Text)
+    # When the user approved exactly this quote on the website (core/approvals.py).
+    approved_at: Mapped[datetime | None] = mapped_column(Timestamp)
 
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (CheckConstraint(one_of("approved_by", ORDER_APPROVALS), name="approved_by"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -295,6 +304,8 @@ class Order(Base):
     schedule: Mapped[dict[str, Any]] = mapped_column(JSONB)
     cancelled_at: Mapped[datetime | None] = mapped_column(Timestamp)
     quote_id: Mapped[str] = mapped_column(Text, ForeignKey("quotes.id"), unique=True)
+    # How the user's yes reached us (`ApprovedBy`); NULL on orders placed before we kept it.
+    approved_by: Mapped[str | None] = mapped_column(Text)
 
 
 class GroupOrder(Base):
@@ -454,6 +465,8 @@ class OAuthCode(Base):
     redirect_uri: Mapped[str] = mapped_column(Text)
     code_challenge: Mapped[str] = mapped_column(Text)
     resource: Mapped[str] = mapped_column(Text)
+    # The user's choice on the consent page, for the token this code is exchanged for.
+    can_order: Mapped[bool] = mapped_column(Boolean, server_default="true")
     created_at: Mapped[datetime] = mapped_column(Timestamp)
     expires_at: Mapped[datetime] = mapped_column(Timestamp)
 

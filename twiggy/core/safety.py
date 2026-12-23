@@ -132,6 +132,8 @@ _REASONS: dict[str, str] = {
     "budget_ack_mismatch": "the confirmed total did not match",
     "confirmation_pending": "it was waiting for your yes",
     "user_declined": "you said no",
+    "approval_required": "it needed your approval on Twiggy first",
+    "token_cannot_order": "that assistant's token cannot place or cancel orders",
     "cancel_not_allowed": "the order could no longer be cancelled",
     "rate_limited": "too many requests came at once",
     "group_cap_exceeded": "it would have gone over the group's per-person limit",

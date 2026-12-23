@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support import Clock
 from twiggy.core.audit import Outcome
-from twiggy.core.types import Diet
+from twiggy.core.types import ApprovedBy, Diet
 from twiggy.db import models
 from twiggy.db.models import (
     Address,
@@ -246,6 +246,7 @@ def test_check_vocabularies_match_the_code():
     assert set(models.DIETS) == set(get_args(Diet))
     assert set(models.AUDIT_OUTCOMES) == set(get_args(Outcome))
     assert set(models.TOKEN_KINDS) == {"eval", "personal"}
+    assert set(models.ORDER_APPROVALS) == set(get_args(ApprovedBy))
 
 
 @pytest.mark.parametrize(
@@ -257,6 +258,7 @@ def test_check_vocabularies_match_the_code():
         ("api_tokens", "kind", models.TOKEN_KINDS),
         ("audit_events", "outcome", models.AUDIT_OUTCOMES),
         ("chat_turns", "status", models.CHAT_TURN_STATUSES),
+        ("orders", "approved_by", models.ORDER_APPROVALS),
     ],
 )
 async def test_status_columns_refuse_unknown_values(

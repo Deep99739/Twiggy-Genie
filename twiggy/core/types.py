@@ -42,6 +42,8 @@ ErrorCode = Literal[
     "budget_ack_mismatch",
     "confirmation_pending",
     "user_declined",
+    "approval_required",
+    "token_cannot_order",
     "cancel_not_allowed",
     "rate_limited",
     "group_cap_exceeded",
@@ -56,6 +58,10 @@ OrderStatus = Literal[
 
 # Who makes a call: the user on our website, Genie on their behalf, or an outside assistant.
 Via = Literal["web", "genie", "agent"]
+
+# How the user's yes to an order reached us: placed on our website, given to Genie, ticked in
+# their MCP client's form, approved on our approval page, or only reported by an assistant.
+ApprovedBy = Literal["web", "genie", "form", "site", "assistant"]
 
 
 class LatLng(BaseModel):
@@ -180,6 +186,7 @@ class OrderView(BaseModel):
     timeline: list[TimelineEntry]
     cancellable: bool
     poll_after_seconds: int | None
+    approved_by: ApprovedBy | None = None  # None: placed before this was recorded
 
 
 class OrderSummary(BaseModel):
@@ -200,6 +207,8 @@ class Profile(BaseModel):
     default_address: AddressView | None
     memory_enabled: bool = True
     agent_spend_limit: int | None
+    # An outside assistant's orders wait for the user's approval on the Twiggy website.
+    approve_on_site: bool = False
 
 
 @dataclass(frozen=True)
