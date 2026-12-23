@@ -12,16 +12,15 @@ changed their mind. The saved profile, and a limit sent as `max_total`, are enfo
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from itertools import takewhile
-from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from twiggy.core.catalog import read_request
 from twiggy.core.types import Ctx, Message
 from twiggy.db.models import AuditEvent, Dish, Restaurant
 
 LOOK_BACK = timedelta(minutes=30)
+_MAX_SEARCHES = 50  # different ones
 _SEARCHES = ("search_restaurants", "get_menu")
 
 
@@ -31,11 +30,10 @@ class Asked:
     avoid: frozenset[str] = frozenset()  # allergens left out of any of the searches
 
 
-def _read(args: dict[str, Any], restaurants: Sequence[Restaurant]) -> Asked:
-    """The arguments of one search, read as the search itself read them."""
-    stated, query = args.get("max_price"), args.get("query")
-    request = read_request(query if isinstance(query, str) else None, restaurants)
-    limits = [stated if isinstance(stated, int) else None, request.limits.max_price]
+def _read(query: str | None, stated: int | None, restaurants: Sequence[Restaurant]) -> Asked:
+    """One search's arguments, read as the search itself read them."""
+    request = read_request(query, restaurants)
+    limits = [stated, request.limits.max_price]
     return Asked(
         max_price=min((n for n in limits if n is not None), default=None),
         avoid=frozenset(request.diet.exclude),
@@ -50,37 +48,36 @@ async def what_was_asked(ctx: Ctx) -> Asked:
     """
     if ctx.via != "agent":
         return Asked()
-    args = AuditEvent.detail["args"]
-    rows = await ctx.session.scalars(
-        select(AuditEvent)
-        .where(
-            AuditEvent.user_id == ctx.user_id,
-            AuditEvent.outcome == "ok",
-            AuditEvent.at > ctx.now() - LOOK_BACK,
-            or_(
-                AuditEvent.tool == "place_order",
-                AuditEvent.tool.in_(_SEARCHES)
-                & or_(args["query"].astext.is_not(None), args["max_price"].astext.is_not(None)),
-            ),
+    mine = (AuditEvent.user_id == ctx.user_id) & (AuditEvent.outcome == "ok")
+    since = ctx.now() - LOOK_BACK
+    ordered_at = await ctx.session.scalar(
+        select(func.max(AuditEvent.at)).where(
+            mine, AuditEvent.tool == "place_order", AuditEvent.at > since
         )
-        .order_by(AuditEvent.at.desc(), AuditEvent.id.desc())
     )
-    searches = [
-        dict(event.detail["args"])
-        for event in takewhile(lambda event: event.tool != "place_order", rows)
-    ]
+    # The same search repeated, or one with nothing in it, takes up none of the limit.
+    args = AuditEvent.detail["args"]
+    query, price = args["query"].astext, args["max_price"].astext
+    rows = await ctx.session.execute(
+        select(query, price)
+        .where(
+            mine,
+            AuditEvent.tool.in_(_SEARCHES),
+            AuditEvent.at > (ordered_at or since),
+            or_(query.is_not(None), price.is_not(None)),
+        )
+        .group_by(query, price)
+        .order_by(func.max(AuditEvent.at).desc())
+        .limit(_MAX_SEARCHES)
+    )
+    searches = rows.all()
     if not searches:
         return Asked()
     restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
     max_price: int | None = None
     avoid: frozenset[str] = frozenset()
-    read: set[tuple[Any, Any]] = set()
-    for search in searches:
-        key = (search.get("query"), search.get("max_price"))
-        if key in read:
-            continue
-        read.add(key)
-        found = _read(search, restaurants)
+    for said, stated in searches:
+        found = _read(said, int(stated) if stated is not None else None, restaurants)
         max_price = found.max_price if max_price is None else max_price
         avoid |= found.avoid
     return Asked(max_price, avoid)
