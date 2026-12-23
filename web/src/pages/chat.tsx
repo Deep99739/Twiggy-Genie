@@ -5,6 +5,7 @@ import { useFrame } from "../components/app-layout";
 import { CartPanel } from "../components/cart-panel";
 import { ChatDrawer, ChatList } from "../components/chat-list";
 import { TurnView } from "../components/chat/message";
+import { ChatNotice } from "../components/chat/notice";
 import { Composer } from "../components/composer";
 import { OpeningChips } from "../components/opening-chips";
 import { Mark } from "../components/ui/brand";
@@ -183,7 +184,8 @@ export function ChatPage() {
         </div>
 
         <div className="chat-foot relative z-10 bg-canvas max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto max-nav:pt-1 max-nav:pb-3 nav:shrink-0 nav:px-6 nav:pt-1 nav:pb-5">
-          <div className="mx-auto w-full nav:max-w-[48rem]">
+          <div className="mx-auto flex w-full flex-col gap-2 nav:max-w-[48rem]">
+            {chat.problem && <ChatNotice tone="warning">{chat.problem}</ChatNotice>}
             <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} profile={profile} />
           </div>
         </div>

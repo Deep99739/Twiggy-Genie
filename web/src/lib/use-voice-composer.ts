@@ -37,7 +37,7 @@ export function isSendKey(e: { key: string; shiftKey: boolean; isComposing: bool
   return e.key === "Enter" && !e.shiftKey && !e.isComposing;
 }
 
-type Send = (text: string, options?: { voice?: boolean }) => Promise<string | null>;
+type Send = (text: string, options?: { voice?: boolean; onRefused?: () => void }) => Promise<string | null>;
 
 export interface MicProps {
   listening: boolean;
@@ -50,7 +50,8 @@ export interface VoiceComposer {
   draft: string;
   /** For the text box's onChange: typing stops speech and any pending spoken send. */
   setDraft(text: string): void;
-  /** Send `text` (a chip, a card's button, the box). If it can't go now, it stays in the box. */
+  /** Send `text` (a chip, a card's button, the box). If it can't go now, or is refused,
+   * it stays in the box. */
   submit(text: string): void;
   submitDraft(): void;
   onKeyDown(e: { key: string; shiftKey: boolean; nativeEvent: { isComposing: boolean }; preventDefault(): void }): void;
@@ -80,7 +81,7 @@ export function useVoiceComposer(send: Send, blocked: boolean): VoiceComposer {
         return;
       }
       setDraftState("");
-      void send(text, { voice: spoken }).then((said) => {
+      void send(text, { voice: spoken, onRefused: () => setDraftState(text) }).then((said) => {
         if (said) speakNow.current(said);
       });
     },

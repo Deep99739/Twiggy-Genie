@@ -93,6 +93,9 @@ function resultCard(
   return null;
 }
 
+/** Notices about something the user may need to act on. */
+const WARNINGS = new Set(["connection_lost", "interrupted", "outcome_unknown"]);
+
 /** One exchange: what the user said, then Genie's reply as the stream showed it. */
 export function TurnView({ turn, latest, live, streaming, previews, onSend, onPlaced }: TurnViewProps) {
   const ends = new Map<string, Extract<Part, { type: "tool_end" }>>();
@@ -147,7 +150,7 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
         return <OrderCard key={part.order.order_id} order={part.order} />;
       case "notice":
         return (
-          <ChatNotice key={i} tone={part.code === "connection_lost" || part.code === "refused" ? "warning" : "info"}>
+          <ChatNotice key={i} tone={WARNINGS.has(part.code) ? "warning" : "info"}>
             {part.content}
           </ChatNotice>
         );

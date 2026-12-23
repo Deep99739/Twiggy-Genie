@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Part, Turn } from "./genie-types";
-import { activePreview, applyEvent, chatBody, previewStatuses } from "./use-genie-chat";
+import { activePreview, applyEvent, chatBody, mergeStored, messageIdFor, previewStatuses, type StoredTurn } from "./use-genie-chat";
 
 function preview(id: string): Part {
   return { type: "preview", stage: "confirm", preview: { confirmation_id: id } as never };
@@ -48,6 +48,44 @@ describe("chatBody", () => {
 
   it("says null for a new chat, and sends the words without the space around them", () => {
     expect(chatBody("  a dosa \n", null, false)).toEqual({ message: "a dosa", chat_id: null });
+  });
+});
+
+describe("messageIdFor", () => {
+  const unsent = { text: "a dosa", chatId: "chat_1", messageId: "id-1" };
+
+  it("keeps the id of a message sent again, and of no other", () => {
+    expect(messageIdFor(" a dosa ", "chat_1", unsent)).toBe("id-1");
+    expect(messageIdFor("two dosas", "chat_1", unsent)).not.toBe("id-1");
+    expect(messageIdFor("a dosa", "chat_2", unsent)).not.toBe("id-1");
+  });
+
+  it("gives each new message an id of its own", () => {
+    const id = messageIdFor("a dosa", null, null);
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(messageIdFor("a dosa", null, null)).not.toBe(id);
+    expect(chatBody("a dosa", null, false, id)).toEqual({ message: "a dosa", chat_id: null, message_id: id });
+  });
+});
+
+describe("mergeStored", () => {
+  const stored = (user_text: string, status: StoredTurn["status"], ...parts: Part[]): StoredTurn => ({ user_text, status, parts });
+
+  it("fills in the reply that was being waited for, and keeps every key", () => {
+    const shown = [turn("a", text("Hi")), { ...turn("b", text("Let me")), running: true }];
+    const merged = mergeStored(shown, [stored("a", "done", text("Hi")), stored("b", "done", text("Let me look. Done."))]);
+    expect(merged.map((t) => [t.key, t.running])).toEqual([["a", false], ["b", false]]);
+    expect(merged[1]?.parts).toEqual([text("Let me look. Done.")]);
+  });
+
+  it("draws nothing anew while the reply is still being written", () => {
+    const shown = [{ ...turn("a", text("Let me")), running: true }];
+    expect(mergeStored(shown, [stored("a", "running")])).toBe(shown);
+  });
+
+  it("shows a message another page sent, as being answered", () => {
+    const merged = mergeStored([turn("a")], [stored("a", "done"), stored("b", "running")]);
+    expect(merged.map((t) => [t.user_text, t.running])).toEqual([["a", false], ["b", true]]);
   });
 });
 

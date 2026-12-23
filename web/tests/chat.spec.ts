@@ -408,21 +408,130 @@ test("Enter sends, Shift+Enter adds a line, Confirm is reachable by Tab", async 
 
 // --- failures stay notices, never a broken page -------------------------------------------
 
-test("a dropped connection ends the turn with a notice and frees the input", async ({ page }) => {
-  await chatUser(page, "drop");
-  await page.route("**/api/chat", (route) =>
-    route.request().method() === "POST"
-      ? route.fulfill({
-          status: 200,
-          contentType: "text/event-stream",
-          body: 'data: {"type":"text","delta":"Let me look"}\n\n',
-        })
-      : route.continue(),
+/** Let the message through to the server, but give the page only `heard` of the reply, or
+ * with none, no answer at all. */
+async function loseReply(page: Page, heard: string | null): Promise<void> {
+  await page.route(
+    "**/api/chat",
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const headers = await route.request().allHeaders();
+      void page.request.post("/api/chat", { headers, data: route.request().postDataJSON() }).catch(() => undefined);
+      let chatId = "";
+      await expect(async () => {
+        const chat = await (await page.request.get("/api/chat")).json();
+        expect(chat.turns.at(-1)?.status).toBe("running");
+        chatId = chat.chat_id;
+      }).toPass();
+      if (heard === null) return route.abort();
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        headers: { "x-chat-id": chatId },
+        body: `data: ${JSON.stringify({ type: "text", delta: heard })}\n\n`,
+      });
+    },
+    { times: 1 },
   );
+}
+
+async function storedTurns(page: Page): Promise<{ user_text: string; status: string }[]> {
+  return (await (await page.request.get("/api/chat")).json()).turns;
+}
+
+test("a dropped connection is said, and the reply is shown when it is ready", async ({ page }) => {
+  await chatUser(page, "drop");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Let me look. All done.", pause_seconds: 4 }] });
+  await loseReply(page, "Let me look");
   await composer(page).fill("dosa");
   await composer(page).press("Enter");
-  await expect(page.getByText("Let me look")).toBeVisible();
   await expect(page.getByText(/Connection lost/)).toBeVisible();
+  await expect(composer(page)).toBeDisabled();
+  await expect(page.getByText("Let me look. All done.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Connection lost/)).toHaveCount(0);
+  await expect(composer(page)).toBeEnabled();
+  await expect(page.getByTestId("user-message")).toHaveCount(1);
+});
+
+test("reloading in the middle of a reply shows the message at once and the reply when ready", async ({ page }) => {
+  await chatUser(page, "reload");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Here at last.", pause_seconds: 5 }] });
+  await composer(page).fill("hello there");
+  await composer(page).press("Enter");
+  await expect(async () => expect((await storedTurns(page))[0]?.status).toBe("running")).toPass();
+  await page.reload();
+  await expect(page.getByTestId("user-message")).toHaveText("hello there");
+  await expect(composer(page)).toBeDisabled();
+  await expect(page.getByText("Here at last.")).toBeVisible({ timeout: 15_000 });
+  await expect(composer(page)).toBeEnabled();
+  // Done: the page stops asking.
+  let reads = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && new URL(r.url()).pathname === "/api/chat") reads++;
+  });
+  await page.waitForTimeout(4500);
+  expect(reads).toBe(0);
+});
+
+test("a message sent while another page's is answered stays in the box", async ({ page }) => {
+  await chatUser(page, "busy");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Hello there." }] });
+  await composer(page).fill("hi");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Hello there.")).toBeVisible();
+  // The same chat, from somewhere else.
+  const slow = { intent: SMALLTALK, steps: [{ text: "First answer.", pause_seconds: 5 }] };
+  const header = Buffer.from(JSON.stringify(slow)).toString("base64");
+  const first = page.request.post("/api/chat", { data: { message: "from my phone" }, headers: { "x-genie-mock": header } });
+  await expect(async () => expect((await storedTurns(page)).at(-1)?.status).toBe("running")).toPass();
+
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Second answer." }] });
+  await composer(page).fill("and a coffee");
+  await composer(page).press("Enter");
+  await expect(page.getByText(/still answering your last message/)).toBeVisible();
+  await expect(composer(page)).toHaveValue("and a coffee");
+  // The page catches up with the other one, then the message can go.
+  await expect(page.getByTestId("user-message")).toHaveText(["hi", "from my phone"]);
+  await expect(page.getByText("First answer.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/still answering your last message/)).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("and a coffee");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Second answer.")).toBeVisible();
+  await expect(page.getByTestId("user-message")).toHaveText(["hi", "from my phone", "and a coffee"]);
+  await first;
+});
+
+test("a message that got through without the page knowing is answered once", async ({ page }) => {
+  await chatUser(page, "retry");
+  const steps = [{ tool_calls: [{ name: "add_to_cart", args: { dish_id: "D0001" } }] }, { text: "Added one.", pause_seconds: 3 }];
+  await script(page, { intent: ORDER, steps });
+  await loseReply(page, null);
+  await composer(page).fill("one masala dosa");
+  await composer(page).press("Enter");
+  await expect(page.getByText(/Can't reach Twiggy/)).toBeVisible();
+  await expect(composer(page)).toHaveValue("one masala dosa");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Added one.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("user-message")).toHaveCount(1);
+  await expect(composer(page)).toHaveValue("");
+  const cart = (await (await page.request.get("/api/v1/cart")).json()).cart;
+  expect(cart.lines.map((l: { quantity: number }) => l.quantity)).toEqual([1]);
+});
+
+test("a reply that was cut off says so", async ({ page }) => {
+  await chatUser(page, "cut");
+  const content = "This reply was cut off. Check your cart and orders before you send it again. Reference: tw_0123456789";
+  await page.route("**/api/chat", (route) =>
+    route.fulfill({
+      json: {
+        chat_id: "chat_cut",
+        turns: [{ user_text: "order it", status: "interrupted", created_at: "2026-01-01T00:00:00Z", parts: [{ type: "notice", code: "interrupted", content }] }],
+      },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByTestId("user-message")).toHaveText("order it");
+  await expect(page.getByRole("alert")).toHaveText(content);
   await expect(composer(page)).toBeEnabled();
 });
 
@@ -442,5 +551,6 @@ test("too many messages is a notice, not a crash", async ({ page }) => {
   await composer(page).press("Enter");
   await expect(page.getByText("Too many messages. Try again in 12 seconds.")).toBeVisible();
   await expect(composer(page)).toBeEnabled();
+  await expect(composer(page)).toHaveValue("dosa");
   await expect(composer(page)).toHaveAttribute("maxlength", "2000");
 });

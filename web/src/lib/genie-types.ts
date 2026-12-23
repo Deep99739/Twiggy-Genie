@@ -132,4 +132,6 @@ export interface Turn {
   key: string;
   user_text: string;
   parts: Part[];
+  /** The server is still working on it, and this page is not reading its stream. */
+  running?: boolean;
 }
