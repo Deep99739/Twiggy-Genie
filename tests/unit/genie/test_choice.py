@@ -8,7 +8,7 @@ import pytest
 
 from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
-from twiggy.genie.choice import may_add, may_lock
+from twiggy.genie.choice import leaves_the_pick, may_add, may_lock
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 
 DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
@@ -159,3 +159,13 @@ def test_a_group_order_is_not_closed_by_a_mood():
 )
 def test_a_refusal_is_not_a_pick(text: str):
     assert not adds(text, offered=True, asked=True)
+
+
+def test_a_go_ahead_after_suggestions_is_not_asked_about_again():
+    """Seen with a real model: "which of the three?", three times over."""
+    for text in ("Go ahead and order it.", "yes", "ok kar do", "the first one"):
+        assert leaves_the_pick(text, offered=True, asked=False), text
+        assert not leaves_the_pick(text, offered=False, asked=False), text
+    assert leaves_the_pick("you choose", offered=False, asked=False)
+    for text in ("no, something else", "don't add it", "kuch chatpata khaane ka man hai"):
+        assert not leaves_the_pick(text, offered=True, asked=True), text

@@ -102,7 +102,7 @@ from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
 from twiggy.genie.brief import Brief, merge, note, standing
-from twiggy.genie.choice import SUGGEST, may_add, may_lock
+from twiggy.genie.choice import CHOOSE, SUGGEST, leaves_the_pick, may_add, may_lock
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
@@ -649,7 +649,12 @@ class _Turn:
 
         adds = intent is None or await self._may_add(prev, intent)
         self.asked = prev.asked
-        hint = " ".join(filter(None, (note(brief), None if adds else SUGGEST, hint))) or None
+        how = None if adds else SUGGEST
+        if intent is not None and leaves_the_pick(
+            self.message, offered=prev.offered_dishes, asked=prev.asked
+        ):
+            how = CHOOSE
+        hint = " ".join(filter(None, (note(brief), how, hint))) or None
         async for event in self._run_model(tw, snap, hint, brief, intent, adds):
             yield event
 

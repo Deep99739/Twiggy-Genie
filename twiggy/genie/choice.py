@@ -78,6 +78,22 @@ def may_lock(message: str, *, asked: bool) -> bool:
     return agrees or _CLOSES_GROUP.search(message) is not None
 
 
+CHOOSE = (
+    "The user has answered: they want you to go on, so do not ask which dish again. If they did "
+    "not say which of the dishes you offered, take the first one you named, draft the order with "
+    "it, and say in the note that you chose it."
+)
+
+
+def leaves_the_pick(message: str, *, offered: bool, asked: bool) -> bool:
+    """ "Go ahead and order it", "you choose": a yes to going on that may not say to which."""
+    if _REFUSES.search(message) or _NOT_THAT.search(message):
+        return False
+    if _LEFT_TO_GENIE.search(message):
+        return True
+    return (offered or asked) and _TAKES_IT.search(message) is not None
+
+
 def names_a_dish(request: Request, names: Collection[str]) -> bool:
     """Whether the food words fit one or two kinds of dish on the menu. Of several dishes
     named together, one is enough."""
