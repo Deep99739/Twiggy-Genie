@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from twiggy.core.catalog import read_request
 from twiggy.core.lexicon import normalize_query
 from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.query_limits import REQUEST_WORDS, read_limits, read_spice
@@ -58,6 +59,7 @@ LIMITS: list[tuple[str, int | None, int | None, str]] = [
     ),
     ("chicken biryani for 2", None, None, "chicken biryani for 2"),
     ("dinner within 15 km", None, None, "dinner within 15 km"),
+    ("biryani no less than 300", None, None, "biryani"),
     ("a feast for ten, at least 3,000 rupees of food", None, None, "a feast for ten, of food"),
     ("masala dosa", None, None, "masala dosa"),
     ("", None, None, ""),
@@ -103,6 +105,26 @@ def test_spice(query: str, low: int | None, high: int | None, words: tuple[str, 
     left = parse_query_diet(normalize_query(read_limits(query).rest)).words
     spice = read_spice([w for w in left if w not in REQUEST_WORDS - {"very"}])
     assert (spice.minimum, spice.maximum, spice.words) == (low, high, words)
+
+
+@pytest.mark.parametrize(
+    ("query", "excluded"),
+    [
+        ("no spice or peanuts", {"peanut"}),
+        ("without spice, nuts and egg", {"peanut", "tree_nut", "egg"}),
+        ("nothing spicy or with peanuts", {"peanut"}),
+        ("not spicy, onion, egg", {"egg"}),
+        ("no spice & no dairy", {"dairy"}),
+        ("not too spicy, egg curry", set()),
+        ("no nuts under 300 or egg", {"peanut", "tree_nut", "egg"}),
+        ("no nuts, in 30 minutes, no egg", {"peanut", "tree_nut", "egg"}),
+    ],
+)
+def test_taking_limits_out_never_loses_an_allergen(query: str, excluded: set[str]):
+    request = read_request(query)
+    assert set(request.diet.exclude) == excluded
+    if "spic" in query:
+        assert request.spice.maximum == 2
 
 
 def test_a_list_of_allergens_before_less_spicy_is_still_excluded():

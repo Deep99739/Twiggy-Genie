@@ -9,15 +9,16 @@ and read left to right by a small state machine:
   allergen run followed by a marker ("nut egg free", "dairy, gluten & egg free",
   "eggless") is excluded, and everything else that is not filler, a joiner or a marker
   is a food word. Joiners and markers are never food words.
-- NEGATED: just read "no", "without", "not", "neither" or "allergic to". The next word
-  (fillers skipped) is the first item.
+- NEGATED: just read "no", "without", "don't", "avoid", "allergic to" or another negation.
+  The next word that is not filler ("don't want any peanuts") is the first item.
 - ITEM: just read an item of a negated list. The list continues only across a joiner
   ("," "&" "/" "+" "and" "or" "n" "plus" "nor"); anything else ends it without being
   consumed. A word joined to the list is part of it, so "no egg plus naan" negates naan.
 - JOINED: just read a joiner inside a negated list. The next word is another item, unless
   it starts a new clause ("no peanuts, I am vegetarian").
 
-An item is an allergen (excluded) or a food word, which cannot be filtered: it is
+An item is an allergen (excluded), meat ("no meat", "no non-veg": vegetarian only) or a food
+word, which cannot be filtered: it is
 dropped and reported as not applied ("no chicken"). A negation, a diet word or a marker
 always ends a list unconsumed, so "no egg, veg" is veg-only and excludes egg.
 
@@ -43,15 +44,19 @@ FILLER_WORDS = frozenset(
     {
         *("food", "dish", "dishes", "meal", "meals", "restaurant", "restaurants", "place"),
         *("the", "a", "an", "some", "any", "from", "near", "me", "for", "of", "and", "with"),
-        *("please", "order", "get", "want", "i", "something", "best"),
+        *("please", "order", "get", "want", "i", "something", "best", "do"),
     }
 )
 
 # Start a new clause: "no peanuts, I am vegetarian", "no egg, give me a dosa". A negated list
-# never runs on past one of these.
+# that has an item never runs on past one of these.
 _CLAUSE_STARTS = frozenset(
-    {"i", "im", "am", "we", "it", "is", "my", "get", "give", "send", "order", "want", "please"}
-    | {"but", "just", "under", "below", "within", "in", "that", "make", "show", "find"}
+    {"i", "im", "am", "we", "give", "send", "show", "find", "make", "bring", "but"}
+)
+# ...nor past one of these, unless an allergen comes right after: "no egg or that peanut
+# thing" is still one list.
+_WEAK_CLAUSE_STARTS = frozenset(
+    {"it", "is", "my", "get", "order", "want", "please", "just", "in", "that", "under", "within"}
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
@@ -63,8 +68,20 @@ _LIST_JOINERS = _RUN_JOINERS - {","}
 _COMMA_LIST_ITEMS = 3  # "cheese, butter, egg free" is a list; "cheese, egg free" may not be
 # Inside a negated list: "no egg n nuts", "no egg nor nuts" exclude both.
 _NEGATED_JOINERS = _RUN_JOINERS | {"nor"}
-_NEGATIONS = frozenset({"no", "without", "not", "allergic", "neither"})
-_MARKERS = frozenset({"free", "less"})
+_ALLERGY_WORDS = frozenset({"allergic", "allergy", "allergies", "intolerant", "intolerance"})
+_NEGATIONS = _ALLERGY_WORDS | {
+    *("no", "without", "not", "neither", "never", "cannot", "cant", "dont", "avoid", "avoiding"),
+    *("exclude", "excluding", "except", "skip", "minus", "hate", "dislike"),
+}
+_MARKERS = frozenset({"free", "less"}) | _ALLERGY_WORDS  # "nut free", "I have a nut allergy"
+# Between a negation and what it negates: "don't want anything with", "can't eat".
+_NEGATED_FILLER = FILLER_WORDS | {
+    *("to", "want", "wanting", "anything", "eat", "eating", "have", "having", "add", "adding"),
+    *("include", "includes", "including", "contain", "contains", "containing", "put", "use"),
+    *("take", "like", "is", "are", "am", "be", "it", "my", "in", "that", "do", "give", "order"),
+    *("send", "show", "make", "bring", "traces", "trace", "all", "too", "much", "extra", "added"),
+}
+_MEAT = frozenset({"meat", "meats"})
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 # "paneer less spicy" asks for milder food, not for no dairy.
 _TASTE_WORDS = frozenset({"spicy", "spice", "oil", "oily", "sweet", "salt", "salty", "sugar"})
@@ -103,6 +120,12 @@ class _State(Enum):
     JOINED = auto()
 
 
+def spell_out_not(text: str) -> str:
+    """Lower-case text with "don't", "don’t" and "can't" written with a "not"."""
+    text = re.sub(r"\b(?:ca|wo|sha)n['\u2019]t\b", "not", text.lower())
+    return re.sub(r"n['\u2019]t\b", " not", text)
+
+
 def _allergen(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
     """Tracked tags named at tokens[i] ("tree nut", "nuts", "egg"), with the words used."""
     for length in (2, 1):
@@ -133,7 +156,7 @@ def _negation(tokens: list[str], i: int) -> int:
     """How many words the negation at tokens[i] uses ("allergic to" is two), or 0."""
     if tokens[i] not in _NEGATIONS:
         return 0
-    return 2 if tokens[i] == "allergic" and tokens[i + 1 : i + 2] == ["to"] else 1
+    return 2 if tokens[i] in _ALLERGY_WORDS and tokens[i + 1 : i + 2] == ["to"] else 1
 
 
 def _is_marker(tokens: list[str], i: int, terms: int) -> bool:
@@ -142,7 +165,7 @@ def _is_marker(tokens: list[str], i: int, terms: int) -> bool:
         return False
     after = tokens[i + 1] if i + 1 < len(tokens) else None
     # A single word before "less spicy" is food made milder; a list is not.
-    return tokens[i] == "free" or after not in _TASTE_WORDS or terms > 1
+    return tokens[i] != "less" or after not in _TASTE_WORDS or terms > 1
 
 
 def _is_dish_word(words: list[str]) -> bool:
@@ -192,6 +215,13 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
     return _Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None
 
 
+def _ends_list(tokens: list[str], i: int) -> bool:
+    """Whether tokens[i], after an item of a negated list, begins a new clause."""
+    if tokens[i] in _CLAUSE_STARTS:
+        return True
+    return tokens[i] in _WEAK_CLAUSE_STARTS and _allergen(tokens, i + 1) is None
+
+
 def _suffix_less(token: str) -> list[Allergen] | None:
     """Tags for "<allergen>less" written as one word ("eggless", "nutless")."""
     if len(token) > 4 and token.endswith("less") and (found := _allergen([token[:-4]], 0)):
@@ -201,7 +231,7 @@ def _suffix_less(token: str) -> list[Allergen] | None:
 
 def parse_query_diet(query: str | None) -> QueryDiet:
     """Read diet and allergen words out of a search query (see the module docstring)."""
-    tokens = _TOKEN.findall((query or "").lower())
+    tokens = _TOKEN.findall(spell_out_not(query or ""))
     veg = jain = False
     exclude: set[Allergen] = set()
     not_applied: list[str] = []
@@ -214,18 +244,24 @@ def parse_query_diet(query: str | None) -> QueryDiet:
                 # A negation straight before a joiner negates nothing; the joiner is stray.
                 state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
                 i += 1
-            elif t in _CLAUSE_STARTS:
+            elif state is _State.NEGATED and t in _NEGATED_FILLER:
+                i += 1
+            elif state is not _State.NEGATED and _ends_list(tokens, i):
                 state = _State.FOOD
-            elif t in FILLER_WORDS:
+            elif t in FILLER_WORDS or t in _WEAK_CLAUSE_STARTS:
                 i += 1
             elif _negation(tokens, i) or t in _MARKERS:
                 state = _State.FOOD  # ends the list; read again as an ordinary word
             elif diet := _diet(tokens, i):
                 if state is _State.NEGATED:  # "not veg": no diet filter either way
+                    veg = veg or diet[0] == "nonveg"
                     i += diet[1]
                 state = _State.FOOD
             elif state is _State.ITEM:
                 state = _State.FOOD  # no joiner: the list is over
+            elif t in _MEAT:
+                veg = True
+                state, i = _State.ITEM, i + 1
             elif found := _allergen(tokens, i):
                 exclude.update(found[0])
                 state, i = _State.ITEM, i + found[1]

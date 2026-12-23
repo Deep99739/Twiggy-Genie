@@ -35,6 +35,7 @@ diet check runs on dish tags, never on names.
 import re
 
 from twiggy.core.policy import allergen_tags
+from twiggy.core.query_diet import spell_out_not
 
 FOOD_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("biriyani", "briyani", "biryanee", "biriani", "biryaani"), "biryani"),
@@ -292,7 +293,7 @@ def normalize_query(text: str) -> str:
     """The query in the dataset's spelling and the diet parser's words (see the docstring)."""
     out: list[_Token] = []
     moved: list[str] = []
-    for token in _read(_TOKEN.findall(text.lower())):
+    for token in _read(_TOKEN.findall(spell_out_not(text))):
         if not isinstance(token, _Trailing):
             out.append(token)
         elif (items := _negated_list(out)) is not None:

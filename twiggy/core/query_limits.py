@@ -17,6 +17,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from twiggy.core.policy import allergen_tags
+
 SPICY, VERY_SPICY, MEDIUM, MILD = 3, 4, 3, 2
 
 _AMOUNT = r"(?:₹|rs\.?|inr|rupees?)?\s*(\d[\d,]*(?:\.\d+)?k?)"
@@ -26,13 +28,18 @@ _NOT_MONEY = (
     r"(?!\d)(?!\s*-?\s*(?:min|hour|hr|km|star|people|person|pax|friends|dish|item|plate|order))"
 )
 MIN_PRICE_LIMIT = 20  # "about 2 dosas" is a count: nothing on a menu costs this little
+_JOINER = re.compile(r"[,&/+.]|\b(?:and|or|nor|please|thanks)\b")
 _CEILING = (
     r"(?:(?:no|not|nothing|anything)\s+(?:more\s+than|over|above|beyond|costlier\s+than)"
     r"|(?:less|lower|cheaper|fewer)\s+than|under|below|within|up\s?to|at\s+most|max(?:imum)?(?:\s+of)?"
     r"|(?:(?:my|a|the)\s+)?(?:budget|limit)(?:\s+(?:of|is|:))?|around|about|roughly)"
 )
 _FLOOR = re.compile(
-    rf"\b(?:at\s*least|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?", re.I
+    rf"\b(?:at\s*least|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?",
+    re.I,
+)
+_NOT_LESS = re.compile(
+    rf"\b(?:no|not)\s+(?:less|lower|cheaper)\s+than\s*{_AMOUNT}\s*{_MONEY}?", re.I
 )
 _CEILING_WORDS = re.compile(rf"\b{_CEILING}\s*{_AMOUNT}\s*{_MONEY}?{_NOT_MONEY}", re.I)
 _BETWEEN = re.compile(rf"\bbetween\s*{_AMOUNT}\s*(?:and|to|-)\s*{_AMOUNT}\s*{_MONEY}?", re.I)
@@ -63,7 +70,7 @@ _RATING = re.compile(
 _NOT_SPICY = re.compile(
     r"\b(?:(?:not|nothing|non|no|isn'?t|without|don'?t\s+want\s+(?:it|anything))"
     r"[\s-]+(?:too\s+|so\s+|very\s+|that\s+|much\s+|overly\s+)?(?:spicy|spice|spices|hot)"
-    r"|(?:low|less)\s+(?:on\s+)?spice)\b",
+    r"|(?:low|less)\s+(?:on\s+)?spice)\b(\s*(?:[,&/+]|\b(?:and|or|nor)\b))?",
     re.I,
 )
 
@@ -129,6 +136,20 @@ def _minutes(number: str, unit: str) -> int:
     return round(float(number) * (1 if unit.lower().startswith("min") else 60))
 
 
+def _after_not_spicy(m: re.Match[str], text: str) -> str:
+    """What stands in for a "not spicy": its negation, if a list goes on after it.
+
+    "no spice or peanuts" and "without spice, nuts and egg" still exclude nuts and egg. In
+    "not too spicy, egg curry" the comma starts the dish, so nothing is negated.
+    """
+    joiner = (m[1] or "").strip()
+    if not joiner:
+        return " "
+    listed = (" ".join(part.split()) for part in _JOINER.split(text[m.end() :].lower()))
+    names_allergen = any(allergen_tags(item) or allergen_tags(f"{item}s") for item in listed)
+    return " no " if joiner in ("or", "nor", "/") or names_allergen else f" {joiner} "
+
+
 def read_limits(query: str | None) -> QueryLimits:
     """The limits a query states, and the query without them. Two limits of one kind: the
     lower one counts (the higher, for a rating)."""
@@ -159,12 +180,14 @@ def read_limits(query: str | None) -> QueryLimits:
     text = _TIME.sub(time, text)
     text = _BARE_TIME.sub(bare_time, text)
     text = _RATING.sub(rating, text)
-    text = _BETWEEN.sub(price, text)
+    text = _NOT_LESS.sub(" ", _BETWEEN.sub(price, text))
     text = _CEILING_WORDS.sub(price, text)
     text = _AFTER.sub(price, text)
     text = _FLOOR.sub(" ", text)
     text = _PRICED.sub(price, text)
-    text = _NOT_SPICY.sub(" mild ", text)
+    if _NOT_SPICY.search(text):
+        # First in the sentence, where no negated list can swallow it.
+        text = "mild " + _NOT_SPICY.sub(lambda m: _after_not_spicy(m, text), text)
     return QueryLimits(
         max_price=min(prices, default=None),
         max_eta=min(etas, default=None),

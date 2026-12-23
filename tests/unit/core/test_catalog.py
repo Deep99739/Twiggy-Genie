@@ -330,6 +330,9 @@ async def test_a_meal_does_not_start_with_dessert(make_user: MakeUser):
 async def test_menus_read_the_sentence_too(veg: Ctx):
     menu = await get_menu(veg, restaurant_id="R001", query="something from Chaat Hub 1 under 300")
     assert menu.dishes and all(d.price <= 300 for d in menu.dishes)
+    menu = await get_menu(veg, restaurant_id="R001", query="no egg or onion, not spicy")
+    assert not any("egg" in d.allergens or d.spice_level > 2 for d in menu.dishes)
+    assert {"filter_not_applied", "query_filters_applied"} <= set(_codes(menu))
     menu = await get_menu(veg, restaurant_id="R001", query="sushi")
     assert menu.dishes == [] and "no_dish_match" in _codes(menu)
 

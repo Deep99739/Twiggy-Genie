@@ -432,6 +432,36 @@ def _distance(caller: _Caller, restaurant: Restaurant) -> tuple[float, int]:
     return round(km, 1), travel_minutes(km)
 
 
+def _request_messages(request: Request) -> list[Message]:
+    """What a search sentence filtered by, and what in it could not be applied."""
+    messages = [
+        Message(
+            code="filter_not_applied",
+            severity="requires_buyer_review",
+            content=f"Couldn't apply '{phrase}' as a filter; results may include it.",
+        )
+        for phrase in request.diet.not_applied
+    ]
+    if applied := request.describe():
+        messages.append(
+            Message(
+                code="query_filters_applied",
+                severity="info",
+                content=f"Applied from your search: {applied}.",
+            )
+        )
+    if request.descriptive:
+        messages.append(
+            Message(
+                code="filter_not_applied",
+                severity="info",
+                content=f"The menu data does not say which dishes are "
+                f"{' or '.join(request.descriptive)}. Pick one that sounds right and say why.",
+            )
+        )
+    return messages
+
+
 def restaurant_messages(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
     """Warnings about a restaurant itself: closed now, or far from the delivery address."""
     return [*_closed_message(restaurant), *_far_message(restaurant, km, travel)]
@@ -703,31 +733,7 @@ async def search_restaurants(
         dishes.setdefault(dish.restaurant_id, []).append(dish)
 
     messages = untracked_message(profile)
-    for phrase in query_diet.not_applied:
-        messages.append(
-            Message(
-                code="filter_not_applied",
-                severity="requires_buyer_review",
-                content=f"Couldn't apply '{phrase}' as a filter; results may include it.",
-            )
-        )
-    if applied := request.describe():
-        messages.append(
-            Message(
-                code="query_filters_applied",
-                severity="info",
-                content=f"Applied from your search: {applied}.",
-            )
-        )
-    if request.descriptive:
-        messages.append(
-            Message(
-                code="filter_not_applied",
-                severity="info",
-                content=f"The menu data does not say which dishes are "
-                f"{' or '.join(request.descriptive)}. Pick one that sounds right and say why.",
-            )
-        )
+    messages.extend(_request_messages(request))
     if request.open_ended and not cuisine_words and filters == _DishFilters():
         messages.append(OPEN_ENDED)
     # Full sentences are common ("order 10 paneer biryanis for the office"). Words that
@@ -933,6 +939,7 @@ async def get_menu(
     messages = restaurant_messages(restaurant, km, travel)
     messages.extend(untracked_message(caller.profile))
     messages.extend(_withheld_message(restaurant))
+    messages.extend(_request_messages(request))
 
     rows = await ctx.session.scalars(
         select(Dish).where(Dish.restaurant_id == restaurant.id).order_by(Dish.id)
