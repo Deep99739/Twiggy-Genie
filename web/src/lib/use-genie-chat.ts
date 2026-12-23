@@ -199,6 +199,10 @@ export interface GenieChat {
    * there is none, or the message was typed). `onRefused`: it was not taken, so its text
    * should go back where it came from. */
   send(text: string, options?: SendOptions): Promise<string | null>;
+  /** End the reply being written. What it said so far stays. */
+  stop(): Promise<void>;
+  /** `stop` is on its way. */
+  stopping: boolean;
   /** Leave the chat on screen for an empty one: the next message starts it. */
   startNew(): void;
   append(part: Part): void;
@@ -220,6 +224,15 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
   const unsent = useRef<Unsent | null>(null);
   const busy = useRef(false);
   const abort = useRef<AbortController | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  /** Let go of the reply on screen. It goes on without this page, and is in its chat. */
+  const leave = useCallback(() => {
+    abort.current?.abort();
+    abort.current = null;
+    busy.current = false;
+    setSending(false);
+  }, []);
 
   const open = useCallback((id: string | null) => {
     current.current = id;
@@ -230,19 +243,19 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
     fresh.current = true;
     unsent.current = null;
     asked.current += 1;
-    abort.current?.abort();
+    leave();
     open(null);
     setTurns([]);
     setProblem(null);
     setLoadError(null);
     setLoading(false);
-  }, [open]);
+  }, [open, leave]);
 
   const reload = useCallback(async () => {
     const ask = ++asked.current;
     fresh.current = false;
     unsent.current = null; // what did arrive is in the chat being read
-    abort.current?.abort();
+    leave();
     setLoading(true);
     setLoadError(null);
     setProblem(null);
@@ -257,7 +270,7 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
     } finally {
       if (ask === asked.current) setLoading(false);
     }
-  }, [wanted, open]);
+  }, [wanted, open, leave]);
 
   /** Take the id the server gave this chat, which a new chat's address then follows. */
   const enter = useCallback((id: string) => {
@@ -404,11 +417,28 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
       }
       return finished ? spoken : null;
     } finally {
-      busy.current = false;
-      abort.current = null;
-      setSending(false);
+      // Not if the user has left it: another message may be on its way by now.
+      if (abort.current === controller) {
+        busy.current = false;
+        abort.current = null;
+        setSending(false);
+      }
     }
   }, [enter, refresh]);
+
+  const stop = useCallback(async () => {
+    const id = current.current;
+    setStopping(true);
+    try {
+      // Its last events then come down the stream, or are read with the chat.
+      await api("/api/chat/stop", { method: "POST", body: id === null ? {} : { chat_id: id } });
+      if (!busy.current && id !== null) await refresh(id);
+    } catch (e) {
+      setProblem(e instanceof ApiError ? e.message : "Couldn't stop the reply. Try again.");
+    } finally {
+      setStopping(false);
+    }
+  }, [refresh]);
 
   const append = useCallback((part: Part) => {
     if (part.type === "order") {
@@ -435,5 +465,5 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
     });
   }, []);
 
-  return { chatId, turns, loading, loadError, streaming: sending || running, problem, send, startNew, append, reload };
+  return { chatId, turns, loading, loadError, streaming: sending || running, problem, send, stop, stopping, startNew, append, reload };
 }

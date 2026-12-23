@@ -47,7 +47,7 @@ export function ChatPage() {
   const { user } = useAuth();
   const input = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLLIElement>(null);
-  const { send, append, streaming, chatId, startNew } = chat;
+  const { send, append, streaming, chatId, startNew, stop } = chat;
   const { chats, remove } = useChats(`${chatId} ${streaming}`);
   const [listing, setListing] = useState(false);
   const blocked = streaming || chat.loading;
@@ -65,7 +65,7 @@ export function ChatPage() {
     if (chat.turns.length > 0) end.current?.scrollIntoView({ block: "end" });
   }, [chat.turns, status.lines.length]);
 
-  // Back to the box once a reply finishes (it is disabled while one streams).
+  // Back to the box once a reply finishes, if the focus was on something that has gone.
   const wasStreaming = useRef(false);
   useEffect(() => {
     if (wasStreaming.current && !streaming && document.activeElement === document.body) input.current?.focus();
@@ -121,7 +121,7 @@ export function ChatPage() {
           </h1>
           <div className="-mr-3 flex items-center xl:hidden">
             {started && (
-              <Button variant="quiet" onClick={onNew} disabled={streaming}>
+              <Button variant="quiet" onClick={onNew}>
                 <SquarePen aria-hidden="true" size={18} strokeWidth={1.75} />
                 <span className="max-[24rem]:sr-only">New chat</span>
               </Button>
@@ -186,7 +186,15 @@ export function ChatPage() {
         <div className="chat-foot relative z-10 bg-canvas max-nav:sticky max-nav:bottom-[calc(3.75rem+env(safe-area-inset-bottom))] max-nav:order-2 max-nav:mt-auto max-nav:pt-1 max-nav:pb-3 nav:shrink-0 nav:px-6 nav:pt-1 nav:pb-5">
           <div className="mx-auto flex w-full flex-col gap-2 nav:max-w-[48rem]">
             {chat.problem && <ChatNotice tone="warning">{chat.problem}</ChatNotice>}
-            <Composer composer={composer} blocked={blocked} streaming={streaming} inputRef={input} profile={profile} />
+            <Composer
+              composer={composer}
+              loading={chat.loading}
+              streaming={streaming}
+              stopping={chat.stopping}
+              onStop={() => void stop()}
+              inputRef={input}
+              profile={profile}
+            />
           </div>
         </div>
       </div>
@@ -196,7 +204,6 @@ export function ChatPage() {
         connected={live.connected}
         review={review}
         asking={[...previews.values()].includes("active")}
-        waiting={streaming}
         onCart={live.offerCart}
         onPlaced={onCartPlaced}
         className="max-nav:order-1 max-nav:mb-6 nav:min-h-0"

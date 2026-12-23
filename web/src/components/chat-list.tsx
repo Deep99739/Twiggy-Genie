@@ -9,7 +9,7 @@ interface ChatListProps {
   chats: readonly ChatSummary[];
   /** The one on screen; null for a new one. */
   current: string | null;
-  /** Genie is answering: the chat on screen stays until it is done. */
+  /** Genie is answering in the chat on screen: it cannot be deleted until that is done. */
   waiting: boolean;
   onNew: () => void;
   onDelete: (chatId: string) => Promise<void>;
@@ -19,7 +19,7 @@ interface ChatListProps {
 export function ChatList({ chats, current, waiting, onNew, onDelete }: ChatListProps) {
   return (
     <nav aria-label="Your chats" className="flex min-h-0 flex-1 flex-col gap-4">
-      <Button variant="secondary" className="w-full justify-start" disabled={waiting} onClick={onNew}>
+      <Button variant="secondary" className="w-full justify-start" onClick={onNew}>
         <SquarePen aria-hidden="true" size={18} strokeWidth={1.75} />
         New chat
       </Button>
@@ -30,7 +30,7 @@ export function ChatList({ chats, current, waiting, onNew, onDelete }: ChatListP
             <h2 className="px-3 pb-1 text-sm font-semibold text-muted">{group.label}</h2>
             <ul>
               {group.chats.map((chat) => (
-                <ChatRow key={chat.chat_id} chat={chat} here={chat.chat_id === current} waiting={waiting} onDelete={onDelete} />
+                <ChatRow key={chat.chat_id} chat={chat} here={chat.chat_id === current} waiting={waiting && chat.chat_id === current} onDelete={onDelete} />
               ))}
             </ul>
           </section>
@@ -86,8 +86,6 @@ function ChatRow({
       <Link
         to={chatPath(chat.chat_id)}
         aria-current={here ? "page" : undefined}
-        aria-disabled={waiting || undefined}
-        onClick={(e) => waiting && e.preventDefault()}
         className={`block min-w-0 flex-1 truncate first-letter:uppercase rounded-control py-2.5 pl-3 text-[0.9375rem] ${here ? "font-semibold" : ""}`}
       >
         {chat.title}
@@ -119,7 +117,7 @@ export function ChatDrawer({ onClose, ...list }: ChatListProps & { onClose: () =
       onClose={onClose}
       onClick={(e) => {
         // On the backdrop, or on a chat: either way it has done its job.
-        if (e.target === dialog.current || (e.target as Element).closest("a:not([aria-disabled])")) onClose();
+        if (e.target === dialog.current || (e.target as Element).closest("a")) onClose();
       }}
       className="chat-drawer m-0 h-dvh max-h-none w-[min(20rem,88vw)] max-w-none bg-page text-ink backdrop:bg-ink/50"
     >

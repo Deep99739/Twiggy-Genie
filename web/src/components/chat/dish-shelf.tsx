@@ -14,15 +14,13 @@ const SHOWN = 10;
 interface DishShelfProps {
   dishes: readonly Dish[];
   label: string;
-  /** Genie is answering, and may be changing the cart. */
-  waiting: boolean;
   /** The restaurant whose menu these come from. */
   menuOf?: string;
 }
 
 /** Dishes from a tool result, side by side, each ready to add to the cart. Every field is
  * the server's; names are plain text, and the server checks the dish again as it is added. */
-export function DishShelf({ dishes, label, waiting, menuOf }: DishShelfProps) {
+export function DishShelf({ dishes, label, menuOf }: DishShelfProps) {
   const { cart, offerCart } = useLive();
   const { adding, error, conflict, add, keepCart } = useMenuCart(offerCart);
   if (dishes.length === 0) return null;
@@ -48,7 +46,7 @@ export function DishShelf({ dishes, label, waiting, menuOf }: DishShelfProps) {
             dish={dish}
             quantity={inCart.get(dish.id) ?? 0}
             busy={adding === dish.id}
-            disabled={waiting || adding !== null}
+            disabled={adding !== null}
             onAdd={() => void add(dish)}
           />
         ))}

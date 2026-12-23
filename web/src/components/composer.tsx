@@ -1,4 +1,4 @@
-import { ArrowUp, ShieldCheck } from "lucide-react";
+import { ArrowUp, ShieldCheck, Square } from "lucide-react";
 import type { FormEvent, Ref } from "react";
 import { Link } from "react-router";
 import { rulesText } from "../lib/profile";
@@ -9,17 +9,23 @@ import { MicButton } from "./chat/mic-button";
 
 interface ComposerProps {
   composer: VoiceComposer;
-  /** Genie is answering, or the conversation is still loading. */
-  blocked: boolean;
+  /** The conversation is still loading. */
+  loading: boolean;
+  /** Genie is answering. The next message can be written meanwhile, and sent after. */
   streaming: boolean;
+  stopping: boolean;
+  onStop: () => void;
   inputRef: Ref<HTMLTextAreaElement>;
   /** Whose rules every dish is checked against; null until it has loaded. */
   profile: Profile | null;
 }
 
+const ROUND =
+  "inline-flex size-11 shrink-0 items-center justify-center rounded-full transition-[transform,background-color] duration-150 ease-out-strong active:scale-[.97]";
+
 /** The message box: type or talk, then send. It grows with what is typed, and says which
  * rules Genie is keeping to. */
-export function Composer({ composer, blocked, streaming, inputRef, profile }: ComposerProps) {
+export function Composer({ composer, loading, streaming, stopping, onStop, inputRef, profile }: ComposerProps) {
   function onSubmit(e: FormEvent) {
     e.preventDefault();
     composer.submitDraft();
@@ -38,7 +44,7 @@ export function Composer({ composer, blocked, streaming, inputRef, profile }: Co
         rows={1}
         value={composer.draft}
         maxLength={MAX_MESSAGE_CHARS}
-        disabled={blocked}
+        disabled={loading}
         onChange={(e) => composer.setDraft(e.target.value)}
         onKeyDown={composer.onKeyDown}
         placeholder={streaming ? "Genie is answering…" : "Ask for a dish, a mood or a budget"}
@@ -62,15 +68,27 @@ export function Composer({ composer, blocked, streaming, inputRef, profile }: Co
         )}
         <div className={`flex shrink-0 gap-1 ${composer.mic ? "" : "ml-auto"}`}>
           {composer.mic && <MicButton {...composer.mic} />}
-          <button
-            type="submit"
-            aria-label="Send"
-            aria-busy={streaming || undefined}
-            disabled={blocked || !composer.draft.trim()}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-tomato text-canvas transition-[transform,background-color] duration-150 ease-out-strong hover:bg-tomato-deep active:scale-[.97] disabled:bg-cream disabled:text-muted"
-          >
-            <ArrowUp aria-hidden="true" size={20} strokeWidth={2.25} />
-          </button>
+          {streaming ? (
+            <button
+              type="button"
+              aria-label="Stop the reply"
+              title="Stop the reply"
+              disabled={stopping}
+              onClick={onStop}
+              className={`${ROUND} bg-ink text-canvas hover:bg-ink-hover disabled:opacity-60`}
+            >
+              <Square aria-hidden="true" size={14} fill="currentColor" strokeWidth={0} />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              aria-label="Send"
+              disabled={loading || !composer.draft.trim()}
+              className={`${ROUND} bg-tomato text-canvas hover:bg-tomato-deep disabled:bg-cream disabled:text-muted`}
+            >
+              <ArrowUp aria-hidden="true" size={20} strokeWidth={2.25} />
+            </button>
+          )}
         </div>
       </div>
     </form>

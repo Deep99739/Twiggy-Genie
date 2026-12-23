@@ -22,7 +22,7 @@ export interface TurnViewProps {
   latest: boolean;
   /** This turn is still streaming. */
   live: boolean;
-  /** Any turn is streaming (cards wait for it). */
+  /** Any turn is streaming: what sends a message or an order waits for it. */
   streaming: boolean;
   /** Each preview's status: only the latest turn's last one can be confirmed. */
   previews: ReadonlyMap<Part, PreviewStatus>;
@@ -42,7 +42,7 @@ function shelfLabel(name: string, result: Envelope): string {
 
 /** What a search, a menu or suggestions found: the dishes themselves, or the restaurants
  * when no single dish was asked for. */
-function Found({ name, result, said, waiting }: { name: string; result: Envelope; said: string; waiting: boolean }) {
+function Found({ name, result, said }: { name: string; result: Envelope; said: string }) {
   const dishes = foundDishes(name, result, said);
   if (name === "search_restaurants" && dishes.length === 0) {
     return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
@@ -57,7 +57,6 @@ function Found({ name, result, said, waiting }: { name: string; result: Envelope
       <DishShelf
         dishes={dishes}
         label={shelfLabel(name, result)}
-        waiting={waiting}
         menuOf={typeof menuId === "string" ? menuId : undefined}
       />
     </>
@@ -85,10 +84,10 @@ function resultCard(
       </ChatNotice>
     ));
   }
-  if (found) return <Found key={part.id} name={name} result={result} said={said} waiting={streaming} />;
+  if (found) return <Found key={part.id} name={name} result={result} said={said} />;
   if (!result.ok && result.error?.details) {
     const alternatives = list<Dish>(result.error.details.safe_alternatives);
-    if (alternatives.length > 0) return <DishShelf key={part.id} dishes={alternatives} label="Safe alternatives" waiting={streaming} />;
+    if (alternatives.length > 0) return <DishShelf key={part.id} dishes={alternatives} label="Safe alternatives" />;
   }
   return null;
 }

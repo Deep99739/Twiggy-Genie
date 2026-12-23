@@ -64,6 +64,7 @@ function previewSteps(quantity = 1): Record<string, unknown>[] {
   ];
 }
 
+const stopButton = (page: Page) => page.getByRole("button", { name: "Stop the reply" });
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message Genie" });
 
 /** Type a message, press Enter and wait for the turn to finish. */
@@ -446,10 +447,10 @@ test("a dropped connection is said, and the reply is shown when it is ready", as
   await composer(page).fill("dosa");
   await composer(page).press("Enter");
   await expect(page.getByText(/Connection lost/)).toBeVisible();
-  await expect(composer(page)).toBeDisabled();
+  await expect(stopButton(page)).toBeVisible();
   await expect(page.getByText("Let me look. All done.")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Connection lost/)).toHaveCount(0);
-  await expect(composer(page)).toBeEnabled();
+  await expect(stopButton(page)).toHaveCount(0);
   await expect(page.getByTestId("user-message")).toHaveCount(1);
 });
 
@@ -461,9 +462,9 @@ test("reloading in the middle of a reply shows the message at once and the reply
   await expect(async () => expect((await storedTurns(page))[0]?.status).toBe("running")).toPass();
   await page.reload();
   await expect(page.getByTestId("user-message")).toHaveText("hello there");
-  await expect(composer(page)).toBeDisabled();
+  await expect(stopButton(page)).toBeVisible();
   await expect(page.getByText("Here at last.")).toBeVisible({ timeout: 15_000 });
-  await expect(composer(page)).toBeEnabled();
+  await expect(stopButton(page)).toHaveCount(0);
   // Done: the page stops asking.
   let reads = 0;
   page.on("request", (r) => {
@@ -553,4 +554,76 @@ test("too many messages is a notice, not a crash", async ({ page }) => {
   await expect(composer(page)).toBeEnabled();
   await expect(composer(page)).toHaveValue("dosa");
   await expect(composer(page)).toHaveAttribute("maxlength", "2000");
+});
+
+// --- while Genie is answering --------------------------------------------------------------
+
+const FIND = { tool_calls: [{ name: "search_restaurants", args: { query: "south indian" } }] };
+
+/** Ask for something spicy; the reply shows its cards, then takes its time over the words. */
+async function slowReply(page: Page): Promise<void> {
+  await script(page, { intent: ORDER, steps: [FIND, { text: "Here are a few. Which one would you like?", pause_seconds: 25 }] });
+  await composer(page).fill("kuch chatpata khaane ka man hai");
+  await composer(page).press("Enter");
+  await expect(stopButton(page)).toBeVisible();
+}
+
+test("a mood gets suggestions, and nothing goes in the cart until a dish is picked", async ({ page }) => {
+  await chatUser(page, "mood");
+  await script(page, { intent: ORDER, steps: [FIND, { text: "Masala Dosa or Idli Sambar. Which one?" }] });
+  await composer(page).fill("kuch chatpata khaane ka man hai");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Which one?")).toBeVisible();
+  await expect(page.getByText("Your cart is empty.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm order" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Add / }).first().click();
+  await expect(page.getByTestId("cart-total")).toBeVisible();
+});
+
+test("a reply can be stopped, and the next message goes straight through", async ({ page }) => {
+  await chatUser(page, "stop");
+  await slowReply(page);
+  await stopButton(page).click();
+  await expect(page.getByText(/You stopped this reply/)).toBeVisible({ timeout: 5_000 });
+  await expect(stopButton(page)).toHaveCount(0);
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Hello again." }] });
+  await composer(page).fill("hi");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Hello again.")).toBeVisible();
+  // It is still there after a reload.
+  await page.reload();
+  await expect(page.getByText(/You stopped this reply/)).toBeVisible();
+});
+
+test("dishes, the cart and the next message can all be used while Genie answers", async ({ page }) => {
+  await chatUser(page, "meanwhile");
+  await slowReply(page);
+  await page.getByRole("button", { name: /^Add / }).first().click();
+  await expect(page.getByTestId("cart-total")).toBeVisible();
+  await page.getByRole("button", { name: /^Increase / }).first().click();
+  await expect(page.getByRole("button", { name: /2 in your cart/ })).toBeVisible();
+  await page.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("button", { name: "Confirm order" })).toBeEnabled();
+  await composer(page).fill("and something to drink");
+  await composer(page).press("Enter"); // not lost: it waits in the box
+  await expect(composer(page)).toHaveValue("and something to drink");
+  await expect(stopButton(page)).toBeVisible();
+});
+
+test("a new chat can be started while Genie answers, and the reply is kept in its own", async ({ page }) => {
+  await chatUser(page, "leave");
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Finished on my own.", pause_seconds: 5 }] });
+  await composer(page).fill("take your time");
+  await composer(page).press("Enter");
+  await expect(stopButton(page)).toBeVisible();
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  await expect(page.getByRole("heading", { name: "What do you feel like eating?" })).toBeVisible();
+  await expect(stopButton(page)).toHaveCount(0);
+  await script(page, { intent: SMALLTALK, steps: [{ text: "Hello from the new one." }] });
+  await composer(page).fill("hi");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Hello from the new one.")).toBeVisible();
+  await expect(page.getByText("Finished on my own.")).toHaveCount(0);
+  await page.getByRole("link", { name: "take your time" }).click();
+  await expect(page.getByText("Finished on my own.")).toBeVisible({ timeout: 15_000 });
 });

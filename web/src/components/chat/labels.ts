@@ -106,6 +106,7 @@ function doneLabel(name: string, input: Record<string, unknown>, result: Envelop
 
 export function toolLabel(name: string, input: object, state: TraceState, result?: Envelope): string {
   if (state === "running") return RUNNING[name] ?? "Working…";
+  if (state === "error" && result?.error?.code === "stopped") return "Stopped";
   if (state === "error") return blockedLabel(result) ?? "Couldn't finish that step";
   if (isTrimmed(result)) return DONE[name] ?? "Done";
   return doneLabel(name, record(input), result);

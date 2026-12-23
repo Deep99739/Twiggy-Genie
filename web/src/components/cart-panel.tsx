@@ -24,8 +24,6 @@ interface CartPanelProps {
   review: CartReview;
   /** The conversation is already asking for a yes: that is the main action, not this one. */
   asking: boolean;
-  /** Genie is answering, and may be changing this cart. */
-  waiting: boolean;
   /** A cart the server returned for an edit made here. */
   onCart: (cart: CartView) => void;
   onPlaced: (order: Order) => void;
@@ -33,7 +31,7 @@ interface CartPanelProps {
 }
 
 /** The live cart: only what the server last said, with buttons that ask it to change. */
-export function CartPanel({ cart, orders, connected, review, asking, waiting, onCart, onPlaced, className = "" }: CartPanelProps) {
+export function CartPanel({ cart, orders, connected, review, asking, onCart, onPlaced, className = "" }: CartPanelProps) {
   const panel = useRef<HTMLElement>(null);
   const filled = cart !== null && cart.lines.length > 0;
   const { preview } = review;
@@ -63,7 +61,7 @@ export function CartPanel({ cart, orders, connected, review, asking, waiting, on
               preview={preview}
               stage="confirm"
               status="active"
-              disabled={waiting}
+              disabled={false}
               onPlaced={onPlaced}
               onRefresh={review.start}
               className=""
@@ -73,7 +71,7 @@ export function CartPanel({ cart, orders, connected, review, asking, waiting, on
             </Button>
           </div>
         ) : (
-          <CartContents cart={cart} review={review} asking={asking} waiting={waiting} onCart={onCart} />
+          <CartContents cart={cart} review={review} asking={asking} onCart={onCart} />
         )}
       </div>
       {orders.length > 0 && <RecentOrders orders={orders} />}
@@ -100,9 +98,8 @@ function CartContents({
   cart,
   review,
   asking,
-  waiting,
   onCart,
-}: { cart: CartView } & Pick<CartPanelProps, "review" | "asking" | "waiting" | "onCart">) {
+}: { cart: CartView } & Pick<CartPanelProps, "review" | "asking" | "onCart">) {
   // Lines with a change in flight; each stays disabled until its own answer arrives.
   const { pending, error, setQuantity } = useCartEdits(onCart);
   return (
@@ -133,7 +130,7 @@ function CartContents({
           variant={asking ? "secondary" : "primary"}
           className="w-full"
           busy={review.busy}
-          disabled={waiting || pending.size > 0}
+          disabled={pending.size > 0}
           onClick={() => void review.start()}
         >
           Review order
