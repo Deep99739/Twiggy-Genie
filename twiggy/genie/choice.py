@@ -55,6 +55,20 @@ SUGGEST = (
 )
 
 
+_CLOSES_GROUP = re.compile(
+    r"\b(?:lock|close|finish|wrap\s+up|end|done|final\w*|checkout|check\s+out)\b"
+    r"|\beveryone(?:['\u2019]?s|\s+is|\s+has)?\s+(?:in|done|added|ready|chosen|picked)\b"
+    r"|\bgroup\b[^.?!]*\b(?:order|place|preview)\b|\b(?:band|khatam)\s+kar",
+    re.IGNORECASE,
+)
+
+
+def may_lock(message: str, *, asked: bool) -> bool:
+    """Whether the user said to close the group order, or agreed to it when asked."""
+    agrees = asked and (classify_reply(message) == "yes" or _TAKES_IT.search(message) is not None)
+    return agrees or _CLOSES_GROUP.search(message) is not None
+
+
 def names_a_dish(request: Request, names: Collection[str]) -> bool:
     """Whether the food words fit one or two kinds of dish on the menu. Of several dishes
     named together, one is enough."""

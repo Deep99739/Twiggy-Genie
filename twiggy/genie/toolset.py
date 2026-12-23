@@ -55,6 +55,7 @@ type Call = Callable[..., Awaitable[dict[str, Any]]]
 type Envelope = dict[str, Any]
 
 DRAFT_ORDER = "draft_order"
+LOCK_GROUP = "lock_group_order"
 ADDING = frozenset({DRAFT_ORDER, "add_to_cart", "reorder"})  # they put dishes in the cart
 PREVIEW = "preview_order"
 ADD = "add_to_cart"
@@ -127,6 +128,7 @@ class Held:
     budget: int | None = None  # the profile's
     fill_search: bool = True  # not for a plain question, which may be about anything
     dish: Callable[[str], Awaitable[Dish | None]] | None = None
+    may_lock: bool = True  # close the group order, which moves its dishes into the cart
     may_add: bool = True  # False: the user has not said which dish (`choice`)
     _searched: bool = False
 
@@ -141,6 +143,8 @@ class Held:
             # Only the first: with nothing found, the model may look wider for what to offer.
             if first and self.fill_search:
                 return filled_search(self.brief, args, self.restaurants), None
+        elif name == LOCK_GROUP and not self.may_lock:
+            return args, _refused("Ask the user whether to close the group order first.")
         elif name in ADDING and not self.may_add:
             return args, _refused(SUGGEST)
         elif name == ADD and self.dish is not None:
@@ -213,6 +217,8 @@ class GenieTools(WrapperToolset[Any]):
         """Every tool as a `sequential` barrier, so one step's calls run one at a time in the
         model's order (pydantic-ai runs them in parallel otherwise, racing on the cart)."""
         tools = await super().get_tools(ctx)
+        if not self.held.may_lock:
+            tools = {name: tool for name, tool in tools.items() if name != LOCK_GROUP}
         if not self.held.may_add:
             tools = {name: tool for name, tool in tools.items() if name not in ADDING}
         return {

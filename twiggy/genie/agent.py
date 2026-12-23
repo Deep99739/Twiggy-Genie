@@ -102,7 +102,7 @@ from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
 from twiggy.genie.brief import Brief, merge, note, standing
-from twiggy.genie.choice import SUGGEST, may_add
+from twiggy.genie.choice import SUGGEST, may_add, may_lock
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
@@ -405,6 +405,7 @@ class _Turn:
         self.trace = Trace(trace_id)
         self.deadline = asyncio.Timeout(None)  # `_play_out` sets the real one
         self.lost = False  # the turn is no longer this server's (see `keep_lease`)
+        self.asked = False  # Genie's last words before this message were a question
         self.stopped = False  # the user asked for no more of it (`stop_turn`)
         self.placing = False  # an order is being placed: that is never cut off
         self.over = False  # the reply is whole, and only has to be stored
@@ -647,6 +648,7 @@ class _Turn:
             hint = language_hint(intent)
 
         adds = intent is None or await self._may_add(prev, intent)
+        self.asked = prev.asked
         hint = " ".join(filter(None, (note(brief), None if adds else SUGGEST, hint))) or None
         async for event in self._run_model(tw, snap, hint, brief, intent, adds):
             yield event
@@ -851,6 +853,7 @@ class _Turn:
             fill_search=intent is None or intent.kind != "question",
             dish=self._dish,
             may_add=adds,
+            may_lock=may_lock(self.message, asked=self.asked),
         )
         tools = genie_tools(tw.toolset, call=tw.call, held=held, trace=self.trace)
         language = intent.language if intent is not None else None

@@ -8,7 +8,7 @@ import pytest
 
 from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
-from twiggy.genie.choice import may_add
+from twiggy.genie.choice import may_add, may_lock
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 
 DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
@@ -122,3 +122,17 @@ def test_a_dish_named_earlier_still_stands():
 )
 def test_an_order_they_made_before_is_asked_for(text: str):
     assert adds(text)  # even if the intent model calls it an order
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["lock the group order", "everyone's in", "close it, we are done", "finish the group order"],
+)
+def test_a_group_order_is_closed_when_the_user_says_so(text: str):
+    assert may_lock(text, asked=False)
+
+
+def test_a_group_order_is_not_closed_by_a_mood():
+    for text in ("kuch chatpata khaane ka man hai", "who has added what?", "yes"):
+        assert not may_lock(text, asked=False)
+    assert may_lock("yes", asked=True)
