@@ -1,6 +1,7 @@
 """The order brief: what each message adds to it, changes in it and takes back."""
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,11 +12,13 @@ from twiggy.db.models import Restaurant
 from twiggy.genie.brief import (
     Brief,
     Place,
+    cart_conflict,
     dish_conflict,
     filled_search,
     held_preview,
     merge,
     note,
+    standing,
 )
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 
@@ -157,6 +160,28 @@ def test_yes_to_another_restaurant_lets_go_of_the_first():
         assert said(only, text, asked=OTHER_PLACE) == only, text
 
 
+@pytest.mark.parametrize("text", ["Go ahead and order it.", "go ahead", "yes", "You choose."])
+@pytest.mark.parametrize("drops", [[], ["restaurant", "price"]])
+def test_only_from_there_outlives_being_told_it_is_closed(text: str, drops: list[str]):
+    """Seen live: "closed, I won't order elsewhere", "go ahead", which the intent model read as
+    any restaurant, and an order from elsewhere."""
+    only = Brief(restaurant=DOSA_7, only=True, dish="dal makhani")
+    told = "Dosa Junction 7 is closed, so I can't order there. I won't order elsewhere."
+    only = only.model_copy(update={"max_price": 300})
+    assert said(only, text, intent(drops=drops), asked=told) == only
+    assert said(only, "yes", asked="It is closed. Shall I look elsewhere?").restaurant is None
+    assert said(only, "yes", asked="Closed now. Is another restaurant fine?").restaurant is None
+
+
+def test_only_from_there_needs_the_users_own_words_to_end():
+    only = Brief(restaurant=DOSA_7, only=True)
+    guessed = intent(drops=["restaurant"])
+    assert said(only, "hmm, I am hungry", guessed) == only
+    assert said(Brief(restaurant=DOSA_7), "hmm, I am hungry", guessed).restaurant is None
+    for text in ("kahin se bhi", "any other place is fine", "kisi aur jagah se", "anywhere"):
+        assert said(only, text).restaurant is None, text
+
+
 def test_yes_to_a_dish_of_the_same_restaurant_keeps_it():
     brief = Brief(restaurant=DOSA_7)
     for asked in ("Dosa Junction 7 has a Masala Dosa at ₹120. Want it?", "Masala or plain?"):
@@ -172,6 +197,23 @@ def test_only_from_a_place_we_do_not_have_is_not_forgotten(read: Any):
     assert brief.only and brief.restaurant == Place(name="Moonlight Tiffin Room")
     after = said(brief, "Go ahead and order it.", asked="There is no such place. Another one?")
     assert dish_conflict(after, dish()) is not None
+
+
+def test_a_least_amount_is_not_a_limit():
+    """Seen live: "at least 3,000 rupees of food" ended in an order for ₹1,840."""
+    feast = "A feast for ten of us, at least 3,000 rupees of food."
+    brief = said(Brief(), feast, intent(target=True, dish="feast", max_total=3000))
+    assert (brief.min_total, brief.max_price) == (3000, None)
+    assert "at least ₹3,000" in standing(brief)
+    assert held_preview(brief, {"max_total": 3000}, budget=None) == {}
+
+    def cart(total: int) -> dict[str, Any]:
+        return {"restaurant": {"id": "R1"}, "lines": [{"name": "Dosa"}], "bill": {"total": total}}
+
+    short = cart_conflict(brief, cart(1840))
+    assert short is not None and "₹1,840" in short and "₹3,000" in short
+    assert cart_conflict(brief, cart(3000)) is None
+    assert said(brief, "any price", intent(drops=["price"])).min_total is None
 
 
 def test_messages_that_are_not_about_food_change_nothing():
@@ -319,6 +361,8 @@ def test_an_allergen_is_allowed_again_in_so_many_words(text: str):
         "a dish with no nuts, eggs are fine",
         "cashews are fine",
         "coconut milk is fine",
+        "nuts are fine and I also want something hot, cheap, quick and big enough for all of my "
+        "family of five",
         "peanuts are fine",
         "yes",
         "you choose",
@@ -327,3 +371,12 @@ def test_an_allergen_is_allowed_again_in_so_many_words(text: str):
 def test_nothing_else_allows_it(text: str):
     read = intent(target="korma" in text, dish="cashew korma")
     assert "tree_nut" in merge(NO_NUTS, text, read, []).avoid
+
+
+@pytest.mark.parametrize("part", ["ok ", "ok, ", " ", "a ", "nuts, ", "nuts and ", "is ", ", "])
+def test_a_crafted_message_does_not_keep_it_busy(part: str):
+    text = part * (4000 // len(part)) + "x"
+    started = time.perf_counter()
+    merge(NO_NUTS, text, intent(), [])
+    merge(NO_NUTS, part * (90 // len(part)) + "are x", intent(), [])
+    assert time.perf_counter() - started < 1

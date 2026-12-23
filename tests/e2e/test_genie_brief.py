@@ -49,6 +49,13 @@ async def test_an_order_is_one_step(chat: Chat, token: str, orders: Orders):  # 
     assert (await chat(token, "yes")).of("order") and len(await orders(token)) == 1
 
 
+async def test_a_note_that_says_it_is_ordered_is_not_shown(chat: Chat, token: str):  # noqa: F811
+    steps = [drafts("D0001", note="I've ordered the dosa, as it is highly rated")]
+    t = await chat(token, "a dosa", {"intent": ORDER, "steps": steps})
+    assert [p["stage"] for p in t.of("preview")] == ["confirm"]
+    assert t.text.startswith("That comes to ")
+
+
 async def test_a_refused_dish_stops_the_draft(chat: Chat, token: str, rest: Any):  # noqa: F811
     """D0010 has peanut, which this user is allergic to."""
     steps = [drafts("D0001", "D0010", "D0005"), says("The lemon rice has peanut. Without it?")]
@@ -78,6 +85,17 @@ async def test_only_from_there_outlives_you_choose(chat: Chat, token: str):  # n
     # The user says otherwise.
     t = await chat(token, "ok, anywhere is fine", {"intent": VAGUE, "steps": steps[:1]})
     assert t.text == TOTAL.format(286)
+
+
+async def test_only_from_there_outlives_go_ahead(chat: Chat, token: str):  # noqa: F811
+    """Even when the intent model reads "go ahead" as "from anywhere"."""
+    closed = says("Dosa Junction 7 is closed, so I can't order there. I won't order elsewhere.")
+    ask = "A masala dosa from Dosa Junction 7. Only from there."
+    await chat(token, ask, {"intent": ORDER, "steps": [closed]})
+    misread = {**VAGUE, "drops": ["restaurant"]}
+    steps = [drafts("D0008"), says("Only they were asked for.")]
+    t = await chat(token, "Go ahead and order it.", {"intent": misread, "steps": steps})
+    assert errors(t) == ["not_as_asked"] and t.of("preview") == []
 
 
 async def test_the_limit_goes_with_the_first_search_and_every_preview(

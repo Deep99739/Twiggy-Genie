@@ -16,6 +16,7 @@ the turn with a line written by code (`closing_line`) instead of asking the mode
 """
 
 import dataclasses
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -58,6 +59,10 @@ ADD = "add_to_cart"
 SEARCH = "search_restaurants"
 MAX_DRAFT_DISHES = 10
 MAX_NOTE = 240
+_SAYS_ORDERED = re.compile(
+    r"\b(?:ordered|placed|on\s+(?:its|the)\s+way)\b|\border\s+(?:kar|ho)\s+(?:diya|di|gaya)\b",
+    re.IGNORECASE,
+)
 # These leave the preview on screen as it was.
 READ_ONLY = frozenset(
     {
@@ -144,7 +149,8 @@ class Held:
             if (conflict := dish_conflict(self.brief, dish)) is not None:
                 return args, _refused(conflict)
         elif name == PREVIEW:
-            if self.brief.restaurant is not None or self.brief.avoid:
+            b = self.brief
+            if b.restaurant is not None or b.avoid or b.min_total is not None:
                 seen = await call("view_cart")
                 cart = seen.get("cart")
                 if seen.get("ok") is not True or not isinstance(cart, dict):
@@ -248,7 +254,9 @@ class GenieTools(WrapperToolset[Any]):
                 return {**result, "not_added": [d.dish_id for d in dishes[i:]]}
         preview = await self._step(f"{call_id}-{len(dishes)}", PREVIEW, {}, of=call_id)
         if preview.get("ok") is True:
-            self.progress.note = " ".join(note.split())[:MAX_NOTE]
+            note = " ".join(note.split())[:MAX_NOTE]
+            # Nothing is ordered yet, so a note that says it is would be untrue.
+            self.progress.note = "" if _SAYS_ORDERED.search(note) else note
         return for_model(PREVIEW, preview)
 
 
