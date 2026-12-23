@@ -74,7 +74,9 @@ async def open_stream(base_url: str, token: str) -> AsyncIterator[Stream]:
         http.stream("GET", "/api/events", headers=bearer(token)) as r,
     ):
         assert r.status_code == 200, await r.aread()
-        yield Stream(r)
+        stream = Stream(r)
+        assert (await stream.next())[0] == "user"  # whose stream it is comes first
+        yield stream
 
 
 async def test_stream_sends_cart_then_updates(base_url: str, mint_token: MintToken) -> None:
@@ -197,6 +199,7 @@ async def test_revoked_token_or_logout_ends_the_stream(base_url: str) -> None:
             assert by_cookie_response.status_code == 200
             by_cookie = Stream(by_cookie_response)
             assert (await by_token.next())[0] == "cart"
+            assert await by_cookie.next() == ("user", {"user_id": signed.json()["user_id"]})
             assert (await by_cookie.next())[0] == "cart"
 
             revoked = await browser.delete(

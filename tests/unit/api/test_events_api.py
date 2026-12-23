@@ -125,6 +125,24 @@ async def test_every_write_wakes_the_stream_and_a_read_does_not(
         assert woken == [user_id]
 
 
+async def test_each_stream_first_says_whose_it_is(app_url: str) -> None:
+    """After the browser signs in as someone else, its next stream names the new user
+    before it carries anything of theirs."""
+    async with httpx.AsyncClient(base_url=app_url, timeout=30) as browser:
+        for name in ("Asha", "Ravi"):
+            account = {
+                "email": f"live-{secrets.token_hex(6)}@example.in",
+                "password": "correct horse 1",
+                "name": name,
+            }
+            signed = await browser.post("/api/auth/signup", json=account)
+            assert signed.status_code == 200, signed.text
+            async with browser.stream("GET", "/api/events") as response:
+                stream = Stream(response)
+                assert await stream.next() == ("user", {"user_id": signed.json()["user_id"]})
+                assert (await stream.next())[0] == "cart"
+
+
 async def test_revoking_or_logging_out_ends_only_the_streams_opened_with_it(app_url: str) -> None:
     async with httpx.AsyncClient(base_url=app_url, timeout=30) as browser:
         account = {
@@ -144,6 +162,7 @@ async def test_revoking_or_logging_out_ends_only_the_streams_opened_with_it(app_
             browser.stream("GET", "/api/events") as response,
         ):
             by_cookie = Stream(response)
+            assert await by_cookie.next() == ("user", {"user_id": signed.json()["user_id"]})
             for stream in (by_first, by_second, by_cookie):
                 assert (await stream.next())[0] == "cart"
 

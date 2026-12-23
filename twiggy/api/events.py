@@ -1,8 +1,10 @@
 """GET /api/events: the caller's cart and recent orders, live, as server-sent events.
 
-On connect the stream sends `event: cart` with the full `CartView` and `event: order`
-with the `OrderView` of each order placed in the last six hours. Then it sleeps, reading
-nothing, until there is a reason to look:
+On connect the stream sends `event: user` with the caller's `user_id`, so a page opened by
+one account never takes in another's events after the browser's sign-in changed. Then
+`event: cart` with the full `CartView` and `event: order` with the `OrderView` of each order
+placed in the last six hours. After that it sleeps, reading nothing, until there is a reason
+to look:
 
 - `twiggy.core.live.notify`, called after every committed change to the user's cart, orders,
   profile or addresses, and after a logout or a revoked token;
@@ -50,6 +52,7 @@ PING_SECONDS = 15
 STATUS_MARGIN_SECONDS = 0.05  # look just after a status is due, never a hair before
 MAX_STREAMS_PER_USER = 3
 RETRY_AFTER_SECONDS = 5
+USER_EVENT = "user"
 STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 
 
@@ -74,13 +77,14 @@ async def stream_events(
     lifetime: float = STREAM_SECONDS,
     allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[bytes]:
-    """The frames for the user `changes` belongs to, until `lifetime` seconds pass,
-    `allowed` (asked before every read) says no, or the client goes away (which cancels
-    this at its next await)."""
+    """What to send the user `changes` belongs to, one or more frames at a time, until
+    `lifetime` seconds pass, `allowed` (asked before every read) says no, or the client
+    goes away (which cancels this at its next await)."""
     deadline = time.monotonic() + lifetime
     before: LiveSnapshot | None = None
     while True:
-        changes.clear()  # first, so a change during the reads below is not missed
+        first = before is None
+        changes.clear()  # before the reads, so a change during them is not missed
         try:
             if allowed is not None and not await allowed():
                 return
@@ -92,8 +96,12 @@ async def stream_events(
             # The client reconnects and starts over; the reason goes to the log.
             logger.exception("live events check failed; ending the stream")
             return
-        for name, data in events:  # the session is closed before anything is sent
-            yield frame(name, data)
+        frames = [frame(name, data) for name, data in events]
+        if first:
+            frames.insert(0, frame(USER_EVENT, {"user_id": changes.user_id}))
+        if frames:  # the session is closed before anything is sent
+            # In one piece, so a page that starts over is never briefly without its orders.
+            yield b"".join(frames)
         left = deadline - time.monotonic()
         await changes.wait(min(left, _seconds_until(before.next_change, clock())))
         if time.monotonic() >= deadline:

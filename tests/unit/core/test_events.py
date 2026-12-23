@@ -154,6 +154,19 @@ def _parse(frame: bytes) -> tuple[str, dict[str, Any]]:
     return name.removeprefix("event: "), json.loads(data.removeprefix("data: "))
 
 
+async def _frames(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """The stream's events one by one, checking that it first says whose it is. Until all
+    of what it sent is taken, the stream itself is held at sending it."""
+    first = True
+    async for sent in stream:
+        for part in sent.split(b"\n\n")[:-1]:
+            if first:
+                assert part.startswith(b'event: user\ndata: {"user_id":"usr_')
+            else:
+                yield part
+            first = False
+
+
 async def _next(stream: AsyncIterator[bytes], *, within: float = 2.0) -> tuple[str, dict[str, Any]]:
     async with asyncio.timeout(within):
         return _parse(await anext(stream))
@@ -163,20 +176,23 @@ async def test_an_idle_stream_reads_once_and_holds_no_connection(
     sessionmaker: async_sessionmaker[AsyncSession], changes: Subscription
 ) -> None:
     pool = sessionmaker.kw["bind"].pool
-    frames = []
+    sent: list[bytes] = []
     with sql_statements(sessionmaker) as statements:
-        async for frame in stream_events(sessionmaker, changes, _wall_clock, lifetime=1):
-            frames.append(frame)
+        async for frames in stream_events(sessionmaker, changes, _wall_clock, lifetime=1):
+            sent.append(frames)
             assert pool.checkedout() == 0  # nothing is held while a frame is sent
             statements.clear()
-    assert [_parse(f)[0] for f in frames] == ["cart"]
+    assert len(sent) == 1  # whose it is, and the cart, together
+    events = [_parse(part) for part in sent[0].split(b"\n\n")[:-1]]
+    assert events[0] == ("user", {"user_id": changes.user_id})
+    assert [name for name, _ in events] == ["user", "cart"]
     assert statements == []  # nothing after the first read, for the rest of its life
 
 
 async def test_a_signal_sends_the_change_at_once(
     sessionmaker: async_sessionmaker[AsyncSession], changes: Subscription
 ) -> None:
-    stream = stream_events(sessionmaker, changes, _wall_clock, lifetime=30)
+    stream = _frames(stream_events(sessionmaker, changes, _wall_clock, lifetime=30))
     assert (await _next(stream))[1]["item_count"] == 0
 
     waiting = asyncio.create_task(_next(stream, within=5))
@@ -192,7 +208,7 @@ async def test_a_signal_sends_the_change_at_once(
 async def test_a_change_between_the_read_and_the_wait_is_not_lost(
     sessionmaker: async_sessionmaker[AsyncSession], changes: Subscription
 ) -> None:
-    stream = stream_events(sessionmaker, changes, _wall_clock, lifetime=30)
+    stream = _frames(stream_events(sessionmaker, changes, _wall_clock, lifetime=30))
     assert (await _next(stream))[1]["item_count"] == 0
     # The stream has read, and is held at sending the frame: it is not waiting yet.
     await _commit(sessionmaker, changes.user_id, _add_a_dish)
@@ -217,7 +233,7 @@ async def test_a_change_during_the_read_is_not_lost(
         return answer
 
     monkeypatch.setattr(events_api, "live_events", read_then_change)
-    stream = stream_events(sessionmaker, changes, _wall_clock, lifetime=30)
+    stream = _frames(stream_events(sessionmaker, changes, _wall_clock, lifetime=30))
     assert (await _next(stream))[1]["item_count"] == 0
     assert (await _next(stream))[1]["item_count"] == 1
     assert reads == 2
@@ -246,7 +262,7 @@ async def test_order_statuses_arrive_when_due_with_one_read_each(
         return await live_events(ctx, before)
 
     monkeypatch.setattr(events_api, "live_events", counted)
-    stream = stream_events(sessionmaker, changes, _wall_clock, lifetime=60)
+    stream = _frames(stream_events(sessionmaker, changes, _wall_clock, lifetime=60))
     assert (await _next(stream))[0] == "cart"
     seen: list[str] = []
     while "DELIVERED" not in seen:
@@ -272,7 +288,9 @@ async def test_a_stream_checks_who_is_calling_before_every_read(
     async def allowed() -> bool:
         return welcome
 
-    stream = stream_events(sessionmaker, changes, _wall_clock, lifetime=30, allowed=allowed)
+    stream = _frames(
+        stream_events(sessionmaker, changes, _wall_clock, lifetime=30, allowed=allowed)
+    )
     assert (await _next(stream))[0] == "cart"
     # Signed out, and the cart changed: the stream ends without sending the change.
     await _commit(sessionmaker, changes.user_id, _add_a_dish)
