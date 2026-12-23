@@ -188,6 +188,7 @@ async def _profile_view(session: AsyncSession, row: ProfileRow) -> Profile:
             "default_address": _address_view(address) if address else None,
             "memory_enabled": row.memory_enabled,
             "agent_spend_limit": row.agent_spend_limit,
+            "approve_on_site": row.approve_on_site,
         }
     )
 
@@ -324,6 +325,20 @@ async def set_agent_spend_limit(ctx: Ctx, limit: object) -> Profile:
             )
             .values(status="superseded")
         )
+    await ctx.session.flush()
+    return await _profile_view(ctx.session, row)
+
+
+async def set_approve_on_site(ctx: Ctx, on: object) -> Profile:
+    """Turn "approve on Twiggy" on or off (strictly true or false).
+
+    Like the spend limit, only the signed-in web app may call this. `place_order` reads it
+    afresh, so turning it on also covers a preview an assistant already holds.
+    """
+    if not isinstance(on, bool):
+        raise _invalid("approve_on_site", "approve_on_site must be true or false.")
+    row = await _profile_row(ctx)
+    row.approve_on_site = on
     await ctx.session.flush()
     return await _profile_view(ctx.session, row)
 

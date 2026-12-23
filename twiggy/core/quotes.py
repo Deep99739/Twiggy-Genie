@@ -18,6 +18,7 @@ from typing import Literal, cast
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select, update
 
+from twiggy.config import get_settings
 from twiggy.core.asked import above_search_limit, asked_to_avoid, what_was_asked
 from twiggy.core.cart import (
     LoadedCart,
@@ -52,7 +53,7 @@ from twiggy.core.types import (
     RestaurantRef,
 )
 from twiggy.core.users import get_profile, hold_addresses, resolve_address
-from twiggy.db.models import Address, Cart, Order, Quote
+from twiggy.db.models import Address, Cart, Order, Quote, Restaurant
 
 AckReason = Literal["above_2000", "above_profile_budget"]
 
@@ -268,6 +269,50 @@ def _next_step(total: int, reasons: list[AckReason], budget: int | None) -> str:
     )
 
 
+def approval_url(confirmation_id: str) -> str:
+    """The page on our website where the user approves this quote (core/approvals.py)."""
+    return f"{get_settings().APP_URL.rstrip('/')}/approve/{confirmation_id}"
+
+
+def _approval_step(confirmation_id: str) -> str:
+    return (
+        "This user approves orders on Twiggy: give them this link with the preview, "
+        f"{approval_url(confirmation_id)} . A yes in the chat is not enough; place_order "
+        "goes through only after they approve there."
+    )
+
+
+def order_preview_view(
+    loaded: LoadedCart, restaurant: Restaurant, address: Address, bill: Bill
+) -> OrderPreview:
+    """What the user is shown before they say yes: the priced cart, going to `address`."""
+    travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)[1]
+    eta = eta_for(loaded.lines, travel)
+    assert eta is not None  # the cart has lines and the travel time is known
+    return OrderPreview(
+        restaurant=RestaurantRef(id=restaurant.id, name=restaurant.name),
+        lines=line_views(loaded.lines),
+        bill=bill,
+        deliver_to=AddressView(
+            address_id=address.id, label=address.label, line=address.line, city=address.city
+        ),
+        eta_minutes=eta,
+    )
+
+
+def buyer_messages(
+    loaded: LoadedCart, restaurant: Restaurant, address: Address, profile: Profile
+) -> list[Message]:
+    """What the user should know before saying yes to this cart, wherever they are asked."""
+    km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
+    return [
+        *restaurant_messages(restaurant, km, travel),
+        *untracked_message(profile),
+        *guest_untracked_messages(loaded.lines),
+        *outside_owner_profile_messages(loaded.lines, profile),
+    ]
+
+
 async def preview_order(
     ctx: Ctx, *, address_id: str | None = None, max_total: int | None = None
 ) -> PreviewResult:
@@ -351,38 +396,22 @@ async def preview_order(
     ctx.session.add(quote)
     await ctx.session.flush()
 
-    km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
-    eta = eta_for(loaded.lines, travel)
-    assert eta is not None  # the cart has lines and the travel time is known
     next_step = _next_step(total, reasons, profile.budget)
+    if ctx.via == "agent" and profile.approve_on_site:
+        next_step = f"{next_step} {_approval_step(quote.id)}"
     asked = await what_was_asked(ctx)
     not_as_asked = asked_to_avoid(asked, (d for line, d in loaded.lines if line.added_for is None))
     if max_total is None:  # one that was sent was checked above
         not_as_asked += above_search_limit(asked, total)
-    messages = [
-        *not_as_asked,
-        *restaurant_messages(restaurant, km, travel),
-        *untracked_message(profile),
-        *guest_untracked_messages(loaded.lines),
-        *outside_owner_profile_messages(loaded.lines, profile),
-    ]
     return PreviewResult(
         confirmation_id=quote.id,
         expires_at=expires_at.isoformat(),
         expires_in_seconds=CONFIRMATION_TTL_SECONDS,
-        order_preview=OrderPreview(
-            restaurant=RestaurantRef(id=restaurant.id, name=restaurant.name),
-            lines=line_views(loaded.lines),
-            bill=bill,
-            deliver_to=AddressView(
-                address_id=address.id, label=address.label, line=address.line, city=address.city
-            ),
-            eta_minutes=eta,
-        ),
+        order_preview=order_preview_view(loaded, restaurant, address, bill),
         requires_acknowledgment=bool(reasons),
         acknowledgment_reasons=reasons,
         next_step=" ".join([*(m.content for m in not_as_asked), next_step]),
-        messages=messages,
+        messages=[*not_as_asked, *buyer_messages(loaded, restaurant, address, profile)],
     )
 
 

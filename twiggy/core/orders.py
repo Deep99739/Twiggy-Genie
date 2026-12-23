@@ -9,12 +9,15 @@ them, so a preview and a placement for one user queue behind each other instead 
 deadlocking. Two placements with the same id also queue: the second sees the quote
 already consumed and returns the first one's order with `already_placed`.
 
-Orders keep their own snapshot of lines, prices and address. Nothing here commits;
-the budget challenge raises with `persist=True` so the caller commits it.
+Orders keep their own snapshot of lines, prices and address, and how the user's yes reached
+us (`approved_by`). That comes from who is calling (`ctx.via`), the quote's own approval and
+the MCP layer's word that the client's form was ticked: nothing a tool's caller sends says it.
+Nothing here commits; the budget challenge raises with `persist=True` so the caller commits it.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -35,6 +38,7 @@ from twiggy.core.memory import Usual, compute_usual
 from twiggy.core.quotes import (
     AckReason,
     ack_reasons_for,
+    approval_url,
     build_quote_input,
     compute_address_hash,
     compute_quote_hash,
@@ -44,6 +48,7 @@ from twiggy.core.quotes import (
 from twiggy.core.tokens import new_id
 from twiggy.core.types import (
     AddressView,
+    ApprovedBy,
     Bill,
     CartLineView,
     Ctx,
@@ -52,6 +57,7 @@ from twiggy.core.types import (
     OrderStatus,
     OrderSummary,
     OrderView,
+    Profile,
     RestaurantRef,
 )
 from twiggy.core.users import get_profile, resolve_address
@@ -121,6 +127,8 @@ async def _order_view(ctx: Ctx, order: Order, now: datetime) -> OrderView:
         timeline=timeline(order.schedule, order.cancelled_at, now),
         cancellable=status in CANCELLABLE,
         poll_after_seconds=None if status in TERMINAL else POLL_AFTER_SECONDS,
+        # Validated against the Literal by the model; the CHECK keeps the column to those.
+        approved_by=cast(ApprovedBy | None, order.approved_by),
     )
 
 
@@ -150,7 +158,7 @@ def _invalid() -> DomainError:
     )
 
 
-async def _lock_quote(ctx: Ctx, confirmation_id: object) -> Quote | None:
+async def lock_quote(ctx: Ctx, confirmation_id: object) -> Quote | None:
     if not isinstance(confirmation_id, str) or not confirmation_id:
         return None
     return await ctx.session.scalar(
@@ -223,6 +231,69 @@ async def _check_fresh(ctx: Ctx, quote: Quote, loaded: LoadedCart | None) -> tup
     return address, quote_input.total
 
 
+@dataclass(frozen=True)
+class Placeable:
+    """A quote that passed checks 3 to 7, with what those checks read."""
+
+    loaded: LoadedCart
+    restaurant: Restaurant
+    address: Address
+    total: int
+    profile: Profile
+
+
+async def check_placeable(
+    ctx: Ctx, quote: Quote, loaded: LoadedCart | None, now: datetime
+) -> Placeable:
+    """Checks 3 to 7 of `place_order`, for an unused quote of the caller's. The approval page
+    runs the same ones, so what the user approves there is what can be placed."""
+    _check_usable(quote, now)
+    address, total = await _check_fresh(ctx, quote, loaded)
+    assert loaded is not None  # _check_fresh refuses a missing cart
+
+    restaurant = loaded.restaurant
+    if restaurant is None or not restaurant.is_open:
+        raise DomainError(
+            "restaurant_closed",
+            f"{restaurant.name if restaurant else 'The restaurant'} is closed now and cannot "
+            "take orders.",
+            details={"restaurant_id": loaded.cart.restaurant_id},
+        )
+    profile = await get_profile(ctx)
+    if (conflict := profile_conflict_error(loaded, profile)) is not None:
+        raise conflict
+    # Lowering the limit supersedes previews above it; this holds even if that is missed.
+    if (limit_error := spend_limit_error(total, profile.agent_spend_limit)) is not None:
+        raise limit_error
+    return Placeable(loaded, restaurant, address, total, profile)
+
+
+def _approval_required(quote: Quote, acknowledged_total: int | None) -> DomainError:
+    url = approval_url(quote.id)
+    again = f"confirmation_id={quote.id}"
+    if acknowledged_total is not None:
+        again += f" and acknowledged_total={acknowledged_total}"
+    return DomainError(
+        "approval_required",
+        f"Nothing is ordered yet: this user approves orders on Twiggy. Ask them to open {url} "
+        f"and approve this order there. Once they say they have, call place_order with {again}.",
+        severity="requires_buyer_input",
+        details={
+            "approval_url": url,
+            "confirmation_id": quote.id,
+            "expires_at": quote.expires_at.astimezone(UTC).isoformat(),
+        },
+    )
+
+
+def _approved_by(ctx: Ctx, quote: Quote, form_confirmed: bool) -> ApprovedBy:
+    if ctx.via != "agent":
+        return ctx.via
+    if quote.approved_at is not None:
+        return "site"
+    return "form" if form_confirmed else "assistant"
+
+
 def _ack_reasons(quote: Quote, total: int, budget: int | None) -> list[AckReason]:
     """The quote's reasons, plus any the current profile adds (a budget lowered since)."""
     current = set(ack_reasons_for(total, budget))
@@ -279,41 +350,35 @@ async def _replay(ctx: Ctx, quote: Quote, now: datetime) -> PlaceResult:
 
 
 async def place_order(
-    ctx: Ctx, *, confirmation_id: str, acknowledged_total: int | None = None
+    ctx: Ctx,
+    *,
+    confirmation_id: str,
+    acknowledged_total: int | None = None,
+    form_confirmed: bool = False,
 ) -> PlaceResult:
     """Place the order a preview confirmed, after the spec's ten checks, in order.
 
     1. invalid id  2. replay if consumed  3. superseded  4. expired  5. stale cart,
     prices or address (and the total cap)  6. restaurant closed  7. profile conflict,
     then the agent spend limit (`over_spend_limit`)  8. first budget challenge
-    9. acknowledged total mismatch  10. consume and create.
+    9. acknowledged total mismatch, then `approval_required` when an outside assistant is
+    calling, the user approves orders on Twiggy and has not approved this quote there
+    10. consume and create.
+
+    `form_confirmed` is the MCP layer's word that the user ticked the confirmation form in
+    their client. It is not a tool input, so a model cannot claim it.
     """
     now = _now(ctx)
     # Cart first, then quote: the lock order preview_order uses.
     loaded = await load_active_cart(ctx, for_update=True)
-    quote = await _lock_quote(ctx, confirmation_id)
+    quote = await lock_quote(ctx, confirmation_id)
     if quote is None:
         raise _invalid()
     if quote.status == "consumed":
         return await _replay(ctx, quote, now)
-    _check_usable(quote, now)
-    address, total = await _check_fresh(ctx, quote, loaded)
-    assert loaded is not None  # _check_fresh refuses a missing cart
-
-    restaurant = loaded.restaurant
-    if restaurant is None or not restaurant.is_open:
-        raise DomainError(
-            "restaurant_closed",
-            f"{restaurant.name if restaurant else 'The restaurant'} is closed now and cannot "
-            "take orders.",
-            details={"restaurant_id": loaded.cart.restaurant_id},
-        )
-    profile = await get_profile(ctx)
-    if (conflict := profile_conflict_error(loaded, profile)) is not None:
-        raise conflict
-    # Lowering the limit supersedes previews above it; this holds even if that is missed.
-    if (limit_error := spend_limit_error(total, profile.agent_spend_limit)) is not None:
-        raise limit_error
+    checked = await check_placeable(ctx, quote, loaded, now)
+    loaded, restaurant, address = checked.loaded, checked.restaurant, checked.address
+    total, profile = checked.total, checked.profile
 
     reasons = _ack_reasons(quote, total, profile.budget)
     if reasons:
@@ -331,6 +396,8 @@ async def place_order(
                 severity="requires_buyer_input",
                 details={"expected_total": total},
             )
+    if ctx.via == "agent" and profile.approve_on_site and quote.approved_at is None:
+        raise _approval_required(quote, acknowledged_total if reasons else None)
 
     order_id = new_id("ord")
     consumed = await ctx.session.scalar(
@@ -340,7 +407,7 @@ async def place_order(
         .returning(Quote.id)
     )
     if consumed is None:  # unreachable while the row lock is held; re-read to be safe
-        quote = await _lock_quote(ctx, quote.id)
+        quote = await lock_quote(ctx, quote.id)
         if quote is None:
             raise _invalid()
         if quote.status == "consumed":
@@ -391,6 +458,7 @@ async def place_order(
         schedule=build_schedule(now, prep, travel, get_settings().ORDER_SIM_SECONDS_PER_MINUTE),
         cancelled_at=None,
         quote_id=quote.id,
+        approved_by=_approved_by(ctx, quote, form_confirmed),
     )
     ctx.session.add(order)
     loaded.cart.status = "ordered"  # the next add creates a fresh cart
