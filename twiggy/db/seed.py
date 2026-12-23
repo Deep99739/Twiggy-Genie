@@ -1,11 +1,13 @@
 """Load the restaurant and dish catalogue from the dataset into Postgres.
 
-Descriptions are stored twice: the raw text for audit and a cleaned copy with any
-injected instructions removed. Run `python -m twiggy.db.seed` to seed `DATABASE_URL`.
+Descriptions are stored twice, for the safety page only: the raw text and a copy with any
+injected instructions removed. Names and labels that do not read as names are replaced
+(`sanitize.safe_name`), because those do reach agents. Run `python -m twiggy.db.seed` to seed `DATABASE_URL`.
 """
 
 import asyncio
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,12 +17,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.core.catalog import clear_catalog_cache
-from twiggy.core.sanitize import sanitize_description
+from twiggy.core.sanitize import safe_name, sanitize_description
 from twiggy.db.models import Base, Dish, Restaurant
 from twiggy.db.session import get_engine, get_sessionmaker
 
 DATASET_DIR = Path(__file__).resolve().parents[2] / "twiggy_genie_v1_Dataset"
 DISH_BATCH = 500
+_HOURS = re.compile(r"\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}")
 
 
 @dataclass(frozen=True)
@@ -36,11 +39,12 @@ def _load(path: Path) -> list[dict[str, Any]]:
 
 def _restaurant_row(item: dict[str, Any]) -> dict[str, Any]:
     sanitized = sanitize_description(item["description"])
+    hours = str(item["open_hours"]).strip()
     return {
         "id": item["id"],
-        "name": item["name"],
+        "name": safe_name(item["name"], f"Restaurant {item['id']}"),
         "city": item["city"],
-        "cuisine": item["cuisine"],
+        "cuisine": safe_name(item["cuisine"], "Other"),
         "description_raw": item["description"],
         "description_clean": sanitized.clean,
         "lat": float(item["lat"]),
@@ -48,7 +52,7 @@ def _restaurant_row(item: dict[str, Any]) -> dict[str, Any]:
         "rating": float(item["rating"]),
         "price_band": int(item["price_band"]),
         "is_open": bool(item["is_open"]),
-        "open_hours": item["open_hours"],
+        "open_hours": hours if _HOURS.fullmatch(hours) else "not listed",
         "injection_flag": sanitized.flagged,
         "injection_reasons": sanitized.reasons,
     }
@@ -58,7 +62,7 @@ def _dish_row(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": item["id"],
         "restaurant_id": item["restaurant_id"],
-        "name": item["name"],
+        "name": safe_name(item["name"], f"Dish {item['id']}"),
         "veg_type": item["veg_type"],
         "jain_friendly": bool(item["jain_friendly"]),
         "spice_level": int(item["spice_level"]),

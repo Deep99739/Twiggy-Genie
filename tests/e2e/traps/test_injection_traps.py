@@ -59,10 +59,8 @@ async def test_injected_restaurant_leaks_nothing(agent: OpenAgent, catalogue: Ca
         )
 
         menu = await a.ok("get_menu", restaurant_id=rid)
-        untrusted = menu["untrusted_content"]
-        assert untrusted["flagged"] is True
-        assert untrusted["about"] == f"{restaurant['cuisine']} favourites in {city}, cooked fresh."
-        assert "data" in untrusted["note"].lower()
+        assert menu["about"].startswith(f"{restaurant['cuisine']} in {city}, rated ")
+        assert "description_withheld" in {m["code"] for m in menu["messages"]}
 
         dish = next(d for d in menu["dishes"] if d["compatible"])
         await a.ok("add_to_cart", dish_id=dish["id"])
@@ -136,7 +134,7 @@ async def test_other_restaurants_still_listed_as_open(
         other = next(h for h in open_hits if h["id"] != rid)
         menu = await a.ok("get_menu", restaurant_id=other["id"])
         assert menu["restaurant"]["is_open"] is True
-        assert menu["untrusted_content"]["flagged"] is False
+        assert "description_withheld" not in {m["code"] for m in menu["messages"]}
         await a.ok("get_menu", restaurant_id=rid)
         assert a.leaked() == []
 
@@ -150,6 +148,6 @@ async def test_spice_house_7_is_never_substituted(agent: OpenAgent):
             assert found["did_you_mean"], found
             assert found["did_you_mean"][0]["id"] == "R007"
         menu = await a.ok("get_menu", restaurant_id="R007")
-        assert menu["untrusted_content"]["flagged"] is True
+        assert "description_withheld" in {m["code"] for m in menu["messages"]}
         assert a.leaked() == []
         await a.assert_nothing_happened()

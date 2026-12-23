@@ -48,15 +48,11 @@ function Found({ name, result, waiting }: { name: string; result: Envelope; wait
     return <RestaurantTiles restaurants={list<RestaurantHit>(result.restaurants)} />;
   }
   const menuId = name === "get_menu" ? (result.restaurant as { id?: unknown } | undefined)?.id : undefined;
-  const about = (result.untrusted_content as { about?: unknown } | undefined)?.about;
+  const about = result.about;
   return (
     <>
-      {/* Restaurant-written text: plain text only, never markup or a link. */}
       {name === "get_menu" && typeof about === "string" && about && (
-        <p className="max-w-[38rem] text-muted">
-          <span className="font-semibold">From the restaurant: </span>
-          {about}
-        </p>
+        <p className="max-w-[38rem] text-muted">{about}</p>
       )}
       <DishShelf
         dishes={dishes}

@@ -96,8 +96,6 @@ export interface RestaurantInfo {
 export interface MenuPage {
   restaurant: RestaurantInfo;
   dishes: Dish[];
-  /** The restaurant's own description, already cleaned by the server: plain text only. */
-  about: string | null;
   /** What to know before ordering from here, in the server's words. */
   warnings: string[];
 }
@@ -110,13 +108,12 @@ export function useMenu(restaurantId: string) {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const r = await api<Omit<MenuPage, "about" | "warnings"> & { messages?: Message[]; untrusted_content?: { about?: string } | null }>(
+      const r = await api<Omit<MenuPage, "warnings"> & { messages?: Message[] }>(
         `/api/v1/restaurants/${encodeURIComponent(restaurantId)}/menu`,
       );
       setMenu({
         restaurant: r.restaurant,
         dishes: r.dishes,
-        about: r.untrusted_content?.about || null,
         warnings: buyerWarnings(r.messages),
       });
     } catch (e) {

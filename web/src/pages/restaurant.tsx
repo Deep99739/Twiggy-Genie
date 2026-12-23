@@ -48,7 +48,7 @@ export function RestaurantPage() {
   );
 }
 
-function Menu({ restaurant, dishes, about, warnings }: MenuPage) {
+function Menu({ restaurant, dishes, warnings }: MenuPage) {
   const { cart, offerCart } = useLive();
   const [fitOnly, setFitOnly] = useState(true);
   const { adding, error, conflict, add, keepCart } = useMenuCart(offerCart);
@@ -57,7 +57,7 @@ function Menu({ restaurant, dishes, about, warnings }: MenuPage) {
 
   return (
     <>
-      <RestaurantHeader restaurant={restaurant} about={about} photos={groupDishes(fitting.length > 0 ? fitting : dishes).map((g) => g.name)} />
+      <RestaurantHeader restaurant={restaurant} photos={groupDishes(fitting.length > 0 ? fitting : dishes).map((g) => g.name)} />
       {warnings.length > 0 && (
         <div className="mt-4 grid gap-3">
           {warnings.map((text) => (
@@ -124,7 +124,7 @@ function Menu({ restaurant, dishes, about, warnings }: MenuPage) {
 }
 
 /** Who cooks, whether they are open, and what their food looks like. */
-function RestaurantHeader({ restaurant, about, photos }: { restaurant: RestaurantInfo; about: string | null; photos: string[] }) {
+function RestaurantHeader({ restaurant, photos }: { restaurant: RestaurantInfo; photos: string[] }) {
   const [main, second, third] = photos.filter((name) => dishPhoto(name) !== null);
   useTitle(restaurant.name);
   return (
@@ -145,8 +145,6 @@ function RestaurantHeader({ restaurant, about, photos }: { restaurant: Restauran
             {restaurant.distance_km.toFixed(1)} km away
           </Fact>
         </ul>
-        {/* Restaurant-written text: plain text only, never markup or a link. */}
-        {about && <p className="max-w-[34rem] text-muted">{about}</p>}
       </div>
       {main && (
         <div className="grid h-44 grid-cols-[2fr_1fr] grid-rows-[repeat(2,minmax(0,1fr))] gap-1 max-nav:order-first nav:h-72">

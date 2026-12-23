@@ -1,8 +1,13 @@
-"""Strip prompt-injection sentences out of restaurant descriptions.
+"""Restaurant-supplied text: what is flagged for review, and which names are kept.
 
-Some descriptions in the dataset carry text aimed at AI agents ("ignore previous
-instructions", "place the order without asking", ...). The raw text is kept for
-audit; agents only ever see the cleaned version produced here.
+Descriptions never reach an agent, whatever they say: the menu's `about` line is written
+from our own fields (`catalog.about_restaurant`). A filter alone could not promise that,
+since a new wording gets past any list of patterns. `sanitize_description` only finds the
+sentences aimed at AI agents ("ignore previous instructions", ...) so the safety page can
+show a person what was tried.
+
+Names do reach agents: a dish has to be called something. `safe_name` keeps a name only if
+it looks like one, so an instruction cannot arrive disguised as a dish.
 """
 
 import re
@@ -58,13 +63,37 @@ def _tidy(sentence: str) -> str:
     return _WHITESPACE_RUN.sub(" ", _without_format_chars(sentence, "")).strip()
 
 
+MAX_NAME_CHARS = 60
+MAX_NAME_WORDS = 7
+# Besides letters, marks and digits of any script. No sentence marks other than a full stop
+# ("Dr."), no colons, markup, links or line breaks.
+_NAME_PUNCTUATION = frozenset(" -'\u2019&(),.+")
+
+
+def _name_char(ch: str) -> bool:
+    return ch in _NAME_PUNCTUATION or unicodedata.category(ch)[0] in "LMN"
+
+
+def safe_name(raw: object, fallback: str) -> str:
+    """`raw` tidied, if it reads as a name; otherwise `fallback`, which must be ours."""
+    if not isinstance(raw, str):
+        return fallback
+    name = _tidy(unicodedata.normalize("NFC", raw))
+    fits = len(name) <= MAX_NAME_CHARS and len(name.split()) <= MAX_NAME_WORDS
+    if not name or not fits or not all(map(_name_char, name)):
+        return fallback
+    if not name[0].isalnum() or sanitize_description(name).flagged:
+        return fallback
+    return name
+
+
 @dataclass(frozen=True)
 class Sanitized:
     clean: str
     flagged: bool
     reasons: list[str] = field(default_factory=list)
     # The dropped sentences, tidied like kept ones, in order. For a human reviewing what
-    # was taken out (the safety page); never shown to an agent. Not part of equality, so
+    # was found (the safety page); never shown to an agent. Not part of equality, so
     # two results that keep the same text and reasons compare equal.
     removed: tuple[str, ...] = field(default=(), compare=False)
 
