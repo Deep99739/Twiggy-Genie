@@ -5,28 +5,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import type { Dish } from "./genie-types";
 import { GROUP_POLL_MS, type GroupView, type JoinForm, guestApi, hostApi } from "./group";
+import { pollWhileAttended } from "./live-attention";
 
 function messageOf(e: unknown, fallback: string): string {
   return e instanceof ApiError ? e.message : fallback;
 }
 
-/** Runs `tick` every GROUP_POLL_MS while `on`; the latest `tick` is always the one called. */
+/** Runs `tick` every GROUP_POLL_MS while `on` and someone is looking at the page (see
+ * lib/live-attention.ts), and at once when they come back. The latest `tick` is the one called. */
 function usePoll(on: boolean, tick: () => Promise<void>): void {
   const latest = useRef(tick);
   latest.current = tick;
   useEffect(() => {
     if (!on) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const loop = async () => {
-      await latest.current();
-      if (!stopped) timer = setTimeout(loop, GROUP_POLL_MS);
-    };
-    timer = setTimeout(loop, GROUP_POLL_MS);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
+    return pollWhileAttended(document, GROUP_POLL_MS, () => latest.current());
   }, [on]);
 }
 

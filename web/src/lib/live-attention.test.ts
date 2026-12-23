@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN_GRACE_MS, IDLE_MS, stillComing, watchAttention } from "./live-attention";
+import { HIDDEN_GRACE_MS, IDLE_MS, pollWhileAttended, stillComing, watchAttention } from "./live-attention";
 
 class FakePage extends EventTarget {
   visibilityState: DocumentVisibilityState = "visible";
@@ -150,5 +150,46 @@ describe("stillComing", () => {
 
   it("is not one the page stopped hearing about long ago", () => {
     expect(stillComing(order("PREPARING", "2026-12-22T03:00:00+00:00"), now)).toBe(false);
+  });
+});
+
+describe("pollWhileAttended", () => {
+  const EVERY = 3000;
+  let page: FakePage;
+  let ticks: number;
+  let stop: () => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    page = new FakePage();
+    ticks = 0;
+    stop = pollWhileAttended(page, EVERY, async () => void (ticks += 1));
+  });
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("asks nothing while the page is hidden, and at once when it is back", async () => {
+    await vi.advanceTimersByTimeAsync(EVERY * 2);
+    expect(ticks).toBe(2);
+    page.show("hidden");
+    await vi.advanceTimersByTimeAsync(HIDDEN_GRACE_MS);
+    const before = ticks;
+    await vi.advanceTimersByTimeAsync(EVERY * 100);
+    expect(ticks).toBe(before);
+    page.show("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ticks).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(ticks).toBe(before + 2); // one loop, not two
+  });
+
+  it("stops for good", async () => {
+    stop();
+    await vi.advanceTimersByTimeAsync(EVERY * 5);
+    page.dispatchEvent(new Event("keydown"));
+    await vi.advanceTimersByTimeAsync(EVERY);
+    expect(ticks).toBe(0);
   });
 });

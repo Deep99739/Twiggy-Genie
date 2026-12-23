@@ -90,3 +90,36 @@ export function watchAttention({ page, busy, onPause, onResume }: Attention): ()
     for (const input of INPUTS) page.removeEventListener(input, attended, LISTEN);
   };
 }
+
+/** Runs `tick` every `ms`, never two at once, while the page has someone's
+ * attention, and straight away when it gets it back. Returns a stop. */
+export function pollWhileAttended(page: Attention["page"], ms: number, tick: () => Promise<void>): () => void {
+  let round = 0; // a pause or a stop ends the current round of ticks
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function next(mine: number): void {
+    timer = setTimeout(() => void go(mine), ms);
+  }
+
+  async function go(mine: number): Promise<void> {
+    await tick();
+    if (mine === round) next(mine);
+  }
+
+  function halt(): void {
+    round += 1;
+    clearTimeout(timer);
+  }
+
+  next(round);
+  const stopWatching = watchAttention({
+    page,
+    busy: () => false,
+    onPause: halt,
+    onResume: () => void go(round),
+  });
+  return () => {
+    stopWatching();
+    halt();
+  };
+}
