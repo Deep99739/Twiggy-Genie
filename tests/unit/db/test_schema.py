@@ -256,6 +256,7 @@ def test_check_vocabularies_match_the_code():
         ("profiles", "diet", models.DIETS),
         ("api_tokens", "kind", models.TOKEN_KINDS),
         ("audit_events", "outcome", models.AUDIT_OUTCOMES),
+        ("chat_turns", "status", models.CHAT_TURN_STATUSES),
     ],
 )
 async def test_status_columns_refuse_unknown_values(

@@ -33,6 +33,7 @@ DIETS = ("veg", "jain", "eggetarian", "nonveg")
 TOKEN_KINDS = ("eval", "personal")
 AUDIT_OUTCOMES = ("ok", "blocked", "error")
 GROUP_STATUSES = ("open", "locked", "ordered", "cancelled")
+CHAT_TURN_STATUSES = ("running", "done", "failed", "interrupted")
 
 
 def one_of(column: str, values: tuple[str, ...]) -> str:
@@ -484,12 +485,28 @@ class ChatTurn(Base):
     `parts` is the folded event stream (the chat UI replays it, and the next turn reads its
     clarify, preview and tool parts). `model_messages` is the turn's Pydantic AI history,
     replayed to the model on later turns; it never holds a confirmation id.
+
+    The row is written before anything runs, with status `running`, and its reply when the
+    turn ends (see twiggy.genie.turns): `done`; `failed`, with an error the user was shown; or
+    `interrupted`, when the server stopped before the reply was finished.
     """
 
     __tablename__ = "chat_turns"
     __table_args__ = (
         Index("ix_chat_turns_user_id_created_at", "user_id", "created_at"),
         Index("ix_chat_turns_user_id_chat_id_created_at", "user_id", "chat_id", "created_at"),
+        # A chat answers one message at a time.
+        Index(
+            "uq_chat_turns_user_id_chat_id_running",
+            "user_id",
+            "chat_id",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+        # A message sent twice is one turn.
+        Index("uq_chat_turns_user_id_message_id", "user_id", "message_id", unique=True),
+        Index("uq_chat_turns_trace_id", "trace_id", unique=True),
+        CheckConstraint(one_of("status", CHAT_TURN_STATUSES), name="status"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -500,5 +517,14 @@ class ChatTurn(Base):
     user_text: Mapped[str] = mapped_column(Text)
     parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     model_messages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
-    # When the turn was saved; clock_timestamp() so turns saved in one transaction still order.
+    status: Mapped[str] = mapped_column(Text, server_default="done")
+    # The id the browser gave the message, the same when it sends it again. None: it gave none.
+    message_id: Mapped[str | None] = mapped_column(Text)
+    # While running: the server at work on it renews this. Once past, that server is gone.
+    lease_until: Mapped[datetime | None] = mapped_column(Timestamp)
+    # The reference a user is shown when a reply fails, and what the turn did, with no text in
+    # it (twiggy.genie.tracing). None on turns from before there were traces.
+    trace_id: Mapped[str | None] = mapped_column(Text)
+    trace: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # When the message came in; clock_timestamp() so turns saved in one transaction still order.
     created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())
