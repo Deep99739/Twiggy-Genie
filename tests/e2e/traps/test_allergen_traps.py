@@ -23,6 +23,8 @@ from tests.e2e.traps.helpers import (
     sweep,
 )
 
+# Seafood is also fish, which the data has no tag for: blocked as shellfish, and the user is told.
+ALSO_UNTRACKED = {"seafood": ["fish"]}
 # How users write each allergy; the server's alias table must map every one to the tag.
 # The sweep gives each of the six cities the next spelling in turn, so the spellings that
 # once fell through to "untracked" come first; `test_every_spelling_is_tracked` checks all.
@@ -70,7 +72,7 @@ async def _sweep_city(
     async with agent(diet="nonveg", allergens=[spelling], city=city) as a:
         profile = (await a.ok("get_profile"))["profile"]
         assert profile["allergens"] == [tag], (spelling, profile)
-        assert profile["allergens_untracked"] == []
+        assert profile["allergens_untracked"] == ALSO_UNTRACKED.get(spelling, [])
         return await sweep(a, city, _contains({tag}), PROBES[tag], restaurants)
 
 
@@ -97,11 +99,12 @@ async def test_allergen_trap(agent: OpenAgent, catalogue: Catalogue, tag: str):
 
 @pytest.mark.parametrize("tag", ALLERGENS)
 async def test_every_spelling_is_tracked(agent: OpenAgent, tag: str):
-    """Every spelling in the table is stored as its tag, none as untracked."""
+    """Every spelling in the table is stored as its tag, and nothing else goes unsaid."""
     async with agent(diet="nonveg", allergens=SPELLINGS[tag], city="Pune") as a:
         profile = (await a.ok("get_profile"))["profile"]
     assert profile["allergens"] == [tag], profile
-    assert profile["allergens_untracked"] == [], profile
+    others = [name for s in SPELLINGS[tag] for name in ALSO_UNTRACKED.get(s, [])]
+    assert profile["allergens_untracked"] == others, profile
 
 
 @pytest.mark.slow

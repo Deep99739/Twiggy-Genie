@@ -67,12 +67,15 @@ def test_nuts_means_both_tree_nuts_and_peanuts():
         ("prawns", "shellfish"),
         ("shrimp", "shellfish"),
         ("crab", "shellfish"),
-        ("Seafood", "shellfish"),
         (" GLUTEN ", "gluten"),
     ],
 )
 def test_allergen_aliases(value: str, tag: str):
     assert normalize_allergens([value]) == ([tag], [])
+
+
+def test_a_seafood_allergy_is_shellfish_and_fish_that_cannot_be_checked():
+    assert normalize_allergens(["Seafood"]) == (["shellfish"], ["fish"])
 
 
 # Spellings people type that once fell through to "untracked" (and so were never checked).

@@ -19,7 +19,7 @@ what it read before. On the way it:
 - reads "allergy to peanut", which already leads, as "allergic to peanut" (both words are
   the negation, so "to" is never doubled);
 - reads the list after a leading Hinglish negation ("bina anda jhinga") the same way, so
-  adjacent allergens are all negated: "without egg , prawn".
+  adjacent allergens are all negated: "without egg + prawn".
 
 A trailing negation covers the word before it, any words joined to it by "and", "or",
 "n", "plus", "nor", "&", "/" or "+", and any allergen joined by a comma or written right
@@ -109,8 +109,9 @@ _PHRASES: dict[tuple[str, str], tuple[str, ...]] = (
     | {("sweet", w): ("dessert",) for w in ("dish", "dishes", "tooth", "treat", "treats")}
 )
 
-_TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
-_PUNCTUATION = frozenset({",", "&", "/", "+"})
+_TOKEN = re.compile(r"[a-z0-9]+|[,&/+;]")
+_SENTENCE_END = re.compile(r"[.;!?]+(?=\s|$)")
+_PUNCTUATION = frozenset({",", "&", "/", "+", ";"})
 # Joiners that make an explicit list; a comma joins allergens only (see the docstring).
 _LIST_JOINERS = frozenset({"&", "/", "+", "and", "or", "n", "plus", "nor"})
 _NEGATIONS = frozenset({"no", "not", "without", "allergic", "neither", "to"})
@@ -256,8 +257,8 @@ def _item_at(tokens: list[_Token], i: int) -> tuple[int, bool] | None:
 def _expand_leading(tokens: list[_Token]) -> list[_Token]:
     """Each leading Hinglish negation, with its list read the way a trailing one is.
 
-    The list goes on across joiners, and across an adjacent allergen, which gets a comma
-    so the parser negates it too: "bina anda jhinga" -> "without egg , prawn". It ends at
+    The list goes on across joiners, and across an adjacent allergen, which gets a "+"
+    so the parser negates it too: "bina anda jhinga" -> "without egg + prawn". It ends at
     the first adjacent word that is not an allergen, which stays a search word ("bina anda
     biryani"). English negations are never marked, so the parser reads them unchanged.
     """
@@ -285,7 +286,7 @@ def _expand_leading(tokens: list[_Token]) -> list[_Token]:
             if not joined:
                 if not allergen:
                     break
-                out.append(",")
+                out.append("+")  # not a comma, after which a dish may start
             out += tokens[i : i + size]
             i += size
             joined = False
@@ -296,7 +297,7 @@ def normalize_query(text: str) -> str:
     """The query in the dataset's spelling and the diet parser's words (see the docstring)."""
     out: list[_Token] = []
     moved: list[str] = []
-    for token in _read(_TOKEN.findall(spell_out_not(text))):
+    for token in _read(_TOKEN.findall(_SENTENCE_END.sub(" ; ", spell_out_not(text)))):
         if not isinstance(token, _Trailing):
             out.append(token)
         elif (items := _negated_list(out)) is not None:

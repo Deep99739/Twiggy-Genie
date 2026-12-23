@@ -30,10 +30,16 @@ _NOT_MONEY = (
 )
 MIN_PRICE_LIMIT = 20  # "about 2 dosas" is a count
 LIST_JOINER = re.compile(r"[,&/+.]|\b(?:and|or|nor|please|thanks)\b", re.IGNORECASE)
+_NOT = r"(?:no|not|nothing|anything|never|cannot|without|dont|cant|wont|shouldnt|[a-z]+n['\u2019]t)"
 _CEILING = (
-    r"(?:(?:no|not|nothing|anything)\s+(?:more\s+than|over|above|beyond|costlier\s+than)"
+    # "should not be more than", "don't spend more than", "not a rupee over"
+    rf"(?:{_NOT}\s+(?:[a-z]+\s+){{0,4}}?"
+    r"(?:more\s+than|over|above|beyond|costlier\s+than|exceed(?:s|ing)?|cross(?:es|ing)?)"
+    r"|(?:i|we)\s+(?:only\s+have|have\s+(?:only|just|got)|can\s+(?:only\s+)?spend)"
+    r"|spend(?:ing)?(?:\s+(?:only|just))?"
     r"|(?:less|lower|cheaper|fewer)\s+than|under|below|within|up\s?to|at\s+most|max(?:imum)?(?:\s+of)?"
-    r"|(?:(?:my|a|the)\s+)?(?:budget|limit)(?:\s+(?:of|is|:))?|around|about|roughly)"
+    r"|(?:(?:my|a|the|our)\s+)?(?:budget|limit)(?:\s*[:=]|\s+(?:of|is|only|just|around|about|under"
+    r"|strictly)){0,4}|around|about|roughly)"
 )
 _FLOOR = re.compile(
     rf"\b(?:at\s*least|kam\s+se\s+kam|minimum(?:\s+of)?|min|more\s+than|over|above)\s*{_AMOUNT}\s*{_MONEY}?",
@@ -47,10 +53,17 @@ _CEILING_WORDS = re.compile(rf"\b{_CEILING}\s*{_AMOUNT}\s*{_MONEY}?{_NOT_MONEY}"
 _BETWEEN = re.compile(rf"\bbetween\s*{_AMOUNT}\s*(?:and|to|-)\s*{_AMOUNT}\s*{_MONEY}?", re.I)
 _AFTER = re.compile(
     rf"{_AMOUNT}\s*{_MONEY}?\s*(?:or\s+(?:less|under|below|cheaper)|max(?:imum)?\b|tops\b|budget\b"
-    r"|(?:ke|se)\s+(?:andar|under|kam|neeche|niche)\b|tak\b)",
+    r"|(?:ke|se)\s+(?:andar|under|kam|neeche|niche)\b|tak\b"
+    r"|each\b|apiece\b|per\s+(?:head|person|plate|dish|piece|item)\b)",
     re.I,
 )
 _PRICED = re.compile(rf"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|\b(\d[\d,]*)\s*{_MONEY}", re.I)
+
+# "200-250": the higher one is the limit. Not "30-40 minutes" (read first) or "2-3 dosas".
+_RANGE = re.compile(
+    rf"\b(\d{{2,5}})\s*(?:-|\u2013|to)\s*(\d{{2,5}})\b\s*{_MONEY}?{_NOT_MONEY}", re.I
+)
+MIN_RANGE = 50
 
 _MINUTES = r"(\d+(?:\.\d+)?)\s*-?\s*(min(?:ute)?s?|hours?|hrs?|ghant[ae])\b"
 _TIME_LEAD = (
@@ -88,6 +101,19 @@ _TENS = {
         ("ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"), 1
     )
 }
+_HINDI_UNITS = {
+    **{"ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6},
+    **{"chah": 6, "saat": 7, "aath": 8, "nau": 9, "dedh": 1.5, "dhai": 2.5, "adhai": 2.5},
+}
+_HINDI_AMOUNT = re.compile(rf"\b(?:({'|'.join(_HINDI_UNITS)})\s+)?(sau|hazaar|hazar)\b(?=\s)", re.I)
+_FIGURE_AMOUNT = re.compile(r"\b(\d{1,2})\s+(hundred|thousand)\b", re.I)
+_SPICE_LEVEL = re.compile(
+    r"\bspic(?:e|y)\s*level\s*(?:(?:of|is|:|max|at\s+most|(at\s+least|min(?:imum)?|above|over))\s*)?"
+    r"([1-5])\b(?:\s*(?:/\s*5|out\s+of\s+5))?"
+    r"(?:\s*(?:(or\s+(?:more|above|higher)|\+)|or\s+(?:less|below|lower|under)|max(?:imum)?))?",
+    re.I,
+)
+MAX_DIGITS = 9  # a longer number is no amount of money
 _WORD_AMOUNT = re.compile(
     rf"\b({'|'.join(_UNITS)})\s+(hundred|thousand)(?:\s+(?:and\s+)?({'|'.join(_TENS)}))?\b", re.I
 )
@@ -122,10 +148,25 @@ def _digits(text: str) -> str:
         scale = 100 if m[2].lower() == "hundred" else 1000
         return str(_UNITS[m[1].lower()] * scale + (_TENS[m[3].lower()] if m[3] else 0))
 
+    def hindi(m: re.Match[str]) -> str:
+        return str(round(_HINDI_UNITS[(m[1] or "ek").lower()] * (100 if m[2][0] in "sS" else 1000)))
+
+    text = _HINDI_AMOUNT.sub(hindi, text)
+    text = _FIGURE_AMOUNT.sub(
+        lambda m: str(int(m[1]) * (100 if m[2].lower() == "hundred" else 1000)), text
+    )
     text = _HALF_HOUR.sub("30 minutes", text)
     text = _AN_HOUR.sub("60 minutes", text)
     text = _WORD_AMOUNT.sub(amount, text)
     return _WORD_TENS.sub(lambda m: str(_TENS[m[1].lower()]), text)
+
+
+def _spice_words(m: re.Match[str]) -> str:
+    """A level as the words `read_spice` knows: "spice level 2 or less" is "mild"."""
+    level = int(m[2])
+    if m[1] or m[3]:
+        return " very spicy " if level >= VERY_SPICY else " spicy "
+    return " mild " if level <= MILD else " medium spicy " if level == MEDIUM else " spicy "
 
 
 def _rupees(written: str) -> int:
@@ -162,7 +203,11 @@ def _after_not_spicy(m: re.Match[str], text: str) -> str:
 def read_limits(query: str | None) -> QueryLimits:
     """The limits a query states, and the query without them. Two limits of one kind: the
     lower one counts (the higher, for a rating)."""
-    text = _digits(query or "")
+    # One space between words: two patterns that can each take a run of spaces try every way
+    # to share it, which takes minutes on a long one.
+    text = " ".join((query or "").split())
+    text = re.sub(rf"\d{{{MAX_DIGITS + 1},}}", " ", text)
+    text = _SPICE_LEVEL.sub(_spice_words, _digits(text))
     prices: list[int] = []
     etas: list[int] = []
     ratings: list[float] = []
@@ -175,8 +220,8 @@ def read_limits(query: str | None) -> QueryLimits:
 
     def price(m: re.Match[str]) -> str:
         amount = _rupees(next(g for g in reversed(m.groups()) if g))
-        if amount < MIN_PRICE_LIMIT and re.match(r"\s*(?:about|around|roughly)", m[0], re.I):
-            return m[0]
+        if amount < MIN_PRICE_LIMIT and not _CURRENCY.search(m[0]):
+            return m[0]  # "about 2", "within 5": a count
         prices.append(amount)
         return " "
 
@@ -195,7 +240,8 @@ def read_limits(query: str | None) -> QueryLimits:
     text = _TIME.sub(time, text)
     text = _BARE_TIME.sub(bare_time, text)
     text = _RATING.sub(rating, text)
-    text = _NOT_LESS.sub(" ", _BETWEEN.sub(price, text))
+    text = _NOT_LESS.sub(floor, _BETWEEN.sub(price, text))
+    text = _RANGE.sub(lambda m: price(m) if int(m[1]) >= MIN_RANGE else m[0], text)
     text = _CEILING_WORDS.sub(price, text)
     text = _AFTER.sub(price, text)
     text = _FLOOR.sub(floor, text)
@@ -262,7 +308,25 @@ REQUEST_WORDS = frozenset(
     {
         *("am", "is", "are", "be", "been", "it", "its", "this", "that", "these", "those", "which"),
         *("in", "on", "at", "to", "by", "as", "so", "if", "then", "than", "too", "very", "or"),
-        *("my", "we", "us", "our", "you", "your", "they", "them", "their", "he", "she", "ll", "m"),
+        *(
+            "my",
+            "we",
+            "us",
+            "our",
+            "you",
+            "your",
+            "they",
+            "them",
+            "their",
+            "he",
+            "she",
+            "him",
+            "her",
+            "his",
+            "hers",
+            "ll",
+            "m",
+        ),
         *("s", "t", "d", "ve", "re", "im", "ill", "id", "whats", "what", "who", "how", "when"),
         *("can", "could", "would", "will", "should", "shall", "may", "might", "must", "do", "does"),
         *("have", "has", "had", "having", "need", "needs", "like", "love", "wanna", "gonna"),
@@ -285,6 +349,26 @@ REQUEST_WORDS = frozenset(
         *("price", "priced", "cost", "costs", "costing", "budget", "limit", "cheap", "cheaper"),
         *("cheapest", "affordable", "lowest", "sasta", "saste", "sasti", "just", "only", "also"),
         *("about", "thanks", "thank", "hi", "hey", "hello", "ok", "okay", "yes", "but", "all"),
+        *("hate", "tired", "bored", "time", "times", "another", "elsewhere", "somewhere", "else"),
+        *("because", "since", "problem", "problems", "options", "option", "choice", "choices"),
+        *("son", "daughter", "brother", "sister", "mother", "father", "friend", "friends"),
+        *(
+            "severe",
+            "serious",
+            "feast",
+            "spread",
+            "sure",
+            "friendly",
+            "suitable",
+            "safe",
+            "last",
+            "highest",
+            "minimum",
+            "maximum",
+        ),
+        *("fastest", "quickest", "earliest", "soonest", "severely", "highly", "known", "very"),
+        *("khata", "khati", "khaati", "khaata", "khate", "mere", "meri", "mera", "bete", "beti"),
+        *("bachche", "ko", "main", "shuddh", "hume", "humein", "hum", "liye", "sab"),
         *("each", "per", "total", "kind", "type", "sort", "bit", "really", "not", "no"),
     }
 )
@@ -292,6 +376,9 @@ REQUEST_WORDS = frozenset(
 REFERS_BACK = frozenset({"same", "again", "that", "those", "usual", "previous", "last", "earlier"})
 CHEAPEST_WORDS = frozenset(
     {"cheap", "cheaper", "cheapest", "affordable", "lowest", "sasta", "saste", "sasti"}
+)
+FASTEST_WORDS = frozenset(
+    {"fastest", "quickest", "earliest", "soonest", "quick", "quickly", "fast", "asap", "jaldi"}
 )
 # What someone hopes the food is like. The menu data cannot say, so the caller is told.
 DESCRIPTIVE_WORDS = frozenset(
@@ -306,7 +393,6 @@ DESCRIPTIVE_WORDS = frozenset(
         "small",
         "big",
         "warm",
-        "healthy",
         "nutritious",
         "protein",
         "homemade",

@@ -15,7 +15,8 @@ and read left to right by a small state machine:
   ("," "&" "/" "+" "and" "or" "n" "plus" "nor"); anything else ends it without being
   consumed. A word joined to the list is part of it, so "no egg plus naan" negates naan.
 - JOINED: just read a joiner inside a negated list. The next word is another item, unless
-  it starts a new clause ("no peanuts, I am vegetarian").
+  it starts a new clause ("no peanuts, I am vegetarian") or, after a comma, a dish ("no egg,
+  chicken biryani please"; `_starts_a_dish`).
 
 An item is an allergen (excluded), meat ("no meat", "no non-veg": vegetarian only) or a food
 word, which cannot be filtered: it is
@@ -60,7 +61,8 @@ _WEAK_CLAUSE_STARTS = frozenset(
     {"it", "is", "my", "get", "order", "want", "please", "just", "in", "that", "under", "within"}
 )
 
-_TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
+_TOKEN = re.compile(r"[a-z0-9]+|[,&/+;]")
+_STOP = ";"  # the end of a sentence, and of any list in it
 _JOINERS = frozenset({",", "&", "/", "+", "and", "or"})
 # Inside a marker run only: "cheese n egg free". Elsewhere they are words ("mac n cheese").
 _RUN_JOINERS = _JOINERS | {"n", "plus"}
@@ -79,10 +81,44 @@ _MARKERS = frozenset({"free", "less"}) | _ALLERGY_WORDS  # "nut free", "I have a
 _NEGATED_FILLER = FILLER_WORDS | {
     *("to", "want", "wanting", "anything", "eat", "eating", "have", "having", "add", "adding"),
     *("include", "includes", "including", "contain", "contains", "containing", "put", "use"),
+    *("bad", "severe", "serious", "terrible", "certain", "other"),
+    *(
+        "tolerate",
+        "digest",
+        "stand",
+        "handle",
+        "touch",
+        "consume",
+        "process",
+        "go",
+        "near",
+        "exceed",
+    ),
     *("take", "like", "is", "are", "am", "be", "it", "my", "in", "that", "do", "give", "order"),
     *("send", "show", "make", "bring", "traces", "trace", "all", "too", "much", "extra", "added"),
 }
 _MEAT = frozenset({"meat", "meats"})
+# Words a dish or a kind of food is named by. Not one is an allergen (tested).
+DISH_HEADS = frozenset(
+    {
+        *("bhaji", "bhature", "bhel", "biryani", "bowl", "brownie", "chaat", "chikki", "chole"),
+        *("curry", "custard", "dabeli", "dal", "dosa", "fry", "hakka", "idli", "jamun", "josh"),
+        *("kathi", "khichdi", "makhani", "manchurian", "masala", "noodles", "noodle", "paratha"),
+        *("pav", "puri", "rasmalai", "rice", "rogan", "roll", "salad", "sambar", "thali", "tikka"),
+        *("upma", "vada", "burger", "pizza", "pasta", "sandwich", "soup", "naan", "roti", "kebab"),
+        *("cake", "coffee", "tea", "chai", "juice", "lassi", "momos", "dessert", "snack", "food"),
+        *("lunch", "dinner", "breakfast", "starter", "chinese", "indian", "street", "meal"),
+    }
+)
+_BEFORE_NAME = frozenset({"a", "an", "some", "the", "one", "something", "anything", "any"})
+_ENDS_NAME = (_RUN_JOINERS | FILLER_WORDS | {_STOP}) - {"food", "meal"}
+# "butter chicken", "chilli paneer": dishes named by two words that could each be an item.
+_DISH_PAIRS = frozenset(
+    {("butter", "chicken"), ("chilli", "paneer"), ("kadai", "paneer"), ("chettinad", "chicken")}
+    | {("pao", "chicken"), ("grilled", "chicken"), ("kung", "pao")}
+)
+_MEAT_WORDS = frozenset({"chicken", "mutton", "fish", "prawn", "prawns", "crab", "lamb"})
+_VEG_HERE = "\0veg"  # stands in the word lists where "veg" was, until the end
 _VEG_WORDS = frozenset({"veg", "vegetarian"})
 # "paneer less spicy" asks for milder food, not for no dairy.
 _TASTE_WORDS = frozenset({"spicy", "spice", "oil", "oily", "sweet", "salt", "salty", "sugar"})
@@ -98,10 +134,14 @@ class QueryDiet:
 
     veg_only: bool = False
     jain_only: bool = False
+    no_meat: bool = False  # "eggetarian": eggs are fine
+    meat_only: bool = False  # "a non-veg starter"
     exclude: tuple[Allergen, ...] = ()
     # Negated phrases that are not allergens ("no chicken"): reported, never applied.
     not_applied: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
+    # The same words, apart where a joiner stood: "2 dosas and a vada" names two dishes.
+    groups: tuple[tuple[str, ...], ...] = ()
 
     def describe(self) -> str:
         parts: list[str] = []
@@ -109,6 +149,10 @@ class QueryDiet:
             parts.append("vegetarian only")
         if self.jain_only:
             parts.append("Jain-friendly only")
+        if self.no_meat:
+            parts.append("no meat or fish")
+        if self.meat_only:
+            parts.append("non-vegetarian only")
         if self.exclude:
             parts.append(f"excluding {', '.join(a.replace('_', ' ') for a in self.exclude)}")
         return "; ".join(parts)
@@ -163,7 +207,21 @@ def _diet(tokens: list[str], i: int) -> tuple[str, int] | None:
         return "veg", 2 if after == "only" else 1
     if t in ("jain", "vegan"):
         return t, 1
+    if t in ("eggetarian", "eggitarian", "eggatarian"):
+        return "eggetarian", 1
     return None
+
+
+def _asks_for_meat(tokens: list[str], i: int, used: int) -> bool:
+    """Whether "non-veg" at tokens[i] describes the food ("a non-veg starter"), rather than the
+    person ("I am non-veg", "we eat veg and non-veg")."""
+    before = tokens[i - 1] if i else None
+    after = tokens[i + used] if i + used < len(tokens) else None
+    return (
+        after is not None
+        and after not in _JOINERS
+        and before not in _JOINERS | {"am", "im", "is", "are", "eat", "eats", "also", "both"}
+    )
 
 
 def _negation(tokens: list[str], i: int) -> int:
@@ -230,6 +288,23 @@ def _marked_run(tokens: list[str], i: int) -> tuple[_Run | None, int]:
     return (_Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None), j
 
 
+def _starts_a_dish(tokens: list[str], i: int) -> bool:
+    """Whether the words from tokens[i] name a dish, rather than one more thing to leave out:
+    after "no egg," the "chicken biryani" does, and "nuts" and "milk please" do not."""
+    while i < len(tokens) and tokens[i] in _BEFORE_NAME:
+        i += 1
+    run: list[str] = []
+    while i < len(tokens) and tokens[i] not in _ENDS_NAME:
+        run.append(tokens[i])
+        i += 1
+    if len(run) > 2 and run[-2] in ("is", "are") and run[-1] in ("ok", "okay", "fine", "good"):
+        return True  # "no beef, chicken is ok"
+    named = {w.removesuffix("s") for w in run} | set(run)
+    return bool(named & DISH_HEADS) or any(
+        p in _DISH_PAIRS for p in zip(run, run[1:], strict=False)
+    )
+
+
 def _ends_list(tokens: list[str], i: int) -> bool:
     """Whether tokens[i], after an item of a negated list, begins a new clause."""
     if tokens[i] in _CLAUSE_STARTS:
@@ -238,16 +313,19 @@ def _ends_list(tokens: list[str], i: int) -> bool:
 
 
 def _suffix_less(token: str) -> list[Allergen] | None:
-    """Tags for "<allergen>less" written as one word ("eggless", "nutless")."""
-    if len(token) > 4 and token.endswith("less") and (found := _allergen([token[:-4]], 0)):
-        return found[0]
+    """Tags for "<allergen>less" written as one word ("eggless", "nutfree")."""
+    if len(token) > 4 and token.endswith(("less", "free")):
+        found = _allergen([token[:-4]], 0)
+        return found[0] if found else None
     return None
 
 
 def parse_query_diet(query: str | None) -> QueryDiet:
     """Read diet and allergen words out of a search query (see the module docstring)."""
     tokens = _TOKEN.findall(spell_out_not(query or ""))
-    veg = jain = False
+    veg = jain = no_meat = meat_only = False
+    whole_veg = False  # "vegetarian", "veg only": of the whole request, not one dish
+    groups: list[list[str]] = [[]]
     exclude: set[Allergen] = set()
     not_applied: list[str] = []
     words: list[str] = []
@@ -261,13 +339,23 @@ def parse_query_diet(query: str | None) -> QueryDiet:
         found, unmarked = _marked_run(tokens, i)
         return found
 
+    def food(*found: str) -> None:
+        words.extend(found)
+        groups[-1].extend(found)
+
     while i < len(tokens):
         t = tokens[i]
+        if t == _STOP:
+            state, i = _State.FOOD, i + 1
+            groups.append([])
+            continue
         if state is not _State.FOOD:
             if t in _NEGATED_JOINERS:
                 # A negation straight before a joiner negates nothing; the joiner is stray.
                 state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
                 i += 1
+                if t == "," and state is _State.JOINED and _starts_a_dish(tokens, i):
+                    state = _State.FOOD
             elif state is _State.NEGATED and t in _NEGATED_FILLER:
                 i += 1
             elif state is not _State.NEGATED and _ends_list(tokens, i):
@@ -300,13 +388,18 @@ def parse_query_diet(query: str | None) -> QueryDiet:
         elif diet := _diet(tokens, i):
             kind, n = diet
             veg = veg or kind in ("veg", "vegan")
+            if kind == "veg":
+                whole_veg = whole_veg or t != "veg" or n == 2
+                food(_VEG_HERE)
+            no_meat = no_meat or kind == "eggetarian"
+            meat_only = meat_only or (kind == "nonveg" and _asks_for_meat(tokens, i, n))
             jain = jain or kind == "jain"
             if kind == "vegan":
                 exclude.update(("dairy", "egg"))
             i += n
         elif run := marked_run():
             exclude.update(run.exclude)
-            words += run.food_words
+            food(*run.food_words)
             i = run.end
         elif tags := _suffix_less(t):
             exclude.update(tags)
@@ -314,12 +407,26 @@ def parse_query_diet(query: str | None) -> QueryDiet:
         else:
             standalone_marker = _is_marker(tokens, i, 0)
             if not (t in _JOINERS or t in FILLER_WORDS or standalone_marker):
-                words.append(t)
+                food(t)
+            elif t in _JOINERS | {"with", "plus"}:
+                groups.append([])
             i += 1
+    if veg and not (whole_veg or jain) and _MEAT_WORDS & set(words):
+        # "a veg thali and a chicken biryani": the word is part of one dish.
+        veg, dish_word = False, ("veg",)
+    else:
+        dish_word = ()
+
+    def said(found: list[str]) -> tuple[str, ...]:
+        return tuple(w for f in found for w in (dish_word if f == _VEG_HERE else (f,)))
+
     return QueryDiet(
         veg_only=veg,
         jain_only=jain,
         exclude=tuple(sorted(exclude)),
         not_applied=tuple(dict.fromkeys(not_applied)),
-        words=tuple(words),
+        no_meat=no_meat,
+        meat_only=meat_only and not (veg or jain or no_meat),
+        words=said(words),
+        groups=tuple(g for g in map(said, groups) if g),
     )

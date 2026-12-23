@@ -75,6 +75,10 @@ _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
     "yoghurt": _DAIRY,
     "paneer": _DAIRY,
     "wheat": _GLUTEN,
+    "coeliac": _GLUTEN,
+    "celiac": _GLUTEN,
+    "coeliac disease": _GLUTEN,
+    "celiac disease": _GLUTEN,
     "maida": _GLUTEN,
     "atta": _GLUTEN,
     # Hindi and Hinglish names. Each only adds a tag; none can remove one.
@@ -110,6 +114,13 @@ _ALLERGEN_ALIASES: dict[str, list[Allergen]] = {
     "rava": _GLUTEN,
     "rawa": _GLUTEN,
 }
+
+# Every name above, to find one inside a sentence (core/wording.py).
+ALLERGEN_NAMES: frozenset[str] = frozenset(
+    {*_ALLERGEN_ALIASES, *(tag.replace("_", " ") for tag in _ALLERGENS)}
+)
+# Names that also cover food the menu data does not track.
+_ALSO_UNTRACKED = {"seafood": "fish", "sea food": "fish"}
 
 # Veg types each restricted diet accepts. `nonveg` is handled separately: it accepts any.
 _ALLOWED_VEG_TYPES: dict[str, frozenset[str]] = {
@@ -274,6 +285,9 @@ def normalize_allergens(values: Iterable[str]) -> tuple[list[Allergen], list[str
         found = _read_name(value)
         if found:
             tracked.update(found[0])
+        for name, other in _ALSO_UNTRACKED.items():
+            if name in _fold(value) and other not in untracked:
+                untracked.append(other)
         if (not found or found[1]) and key not in untracked:
             untracked.append(key)
     return sorted(tracked), untracked

@@ -128,12 +128,12 @@ def test_english_corpus_parses_the_same_after_normalising(query: str):
         # ...and a negation with nothing before it negates what follows
         ("nahi anda", "no egg"),
         # A leading Hinglish negation joins adjacent allergens with commas too (I1)...
-        ("bina anda jhinga", "without egg , prawn"),
-        ("bina jhinga anda biryani", "without prawn , egg biryani"),
-        ("bina kaju badam", "without cashew , almond"),
-        ("bina tree nut anda", "without tree nut , egg"),
-        ("nahi anda jhinga", "no egg , prawn"),
-        ("bina anda aur jhinga kaju", "without egg and prawn , cashew"),
+        ("bina anda jhinga", "without egg + prawn"),
+        ("bina jhinga anda biryani", "without prawn + egg biryani"),
+        ("bina kaju badam", "without cashew + almond"),
+        ("bina tree nut anda", "without tree nut + egg"),
+        ("nahi anda jhinga", "no egg + prawn"),
+        ("bina anda aur jhinga kaju", "without egg and prawn + cashew"),
         # ...but an English leading negation is left exactly as the parser reads it
         ("no egg prawn curry", "no egg prawn curry"),
         ("without egg peanut", "without egg peanut"),
