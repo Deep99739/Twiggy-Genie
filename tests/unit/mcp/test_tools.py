@@ -754,6 +754,22 @@ async def test_a_preview_says_to_stop_and_wait(run: Run, veg_dish: str):
     assert "a go-ahead they gave before seeing it does not count" in step
 
 
+async def test_a_search_says_to_choose_and_preview(
+    run: Run, veg: Ctx, sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+):
+    """Seen with a real model: three dishes listed, "which one?", and again after "you choose"."""
+    out = await run("search_restaurants", {"query": "masala dosa"})
+    assert "preview_order" in out["next_step"] and "you choose" in out["next_step"]
+    for query in ("something nice", "I have a bad allergy, get me a dosa"):
+        assert "next_step" not in await run("search_restaurants", {"query": query})
+    raw = {"query": "masala dosa"}
+    for via in ("genie", "web"):
+        shown = await run_tool(
+            sessionmaker, veg.user_id, "search_restaurants", raw, clock.now, via=via
+        )
+        assert shown["ok"] and "next_step" not in shown
+
+
 # --- a price limit from the search, checked at the preview -------------------------------------
 
 

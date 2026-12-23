@@ -160,8 +160,9 @@ WEATHER_UNAVAILABLE = Message(
 IDEAS_ONLY = Message(
     code="ideas_only",
     severity="info",
-    content="These are ideas, not something the user asked for. Unless they told you to choose, "
-    "offer one or two and let them pick before adding anything to the cart.",
+    content="These are ideas, not something the user asked for. Offer one, by name and price, as a "
+    "yes or no question. If they already told you to choose or to go ahead, do not ask which: add "
+    "the best fit for what they said, call preview_order and show them that.",
 )
 # Search messages worth passing on: the ones about the user's own safety.
 _PASSED_ON = frozenset({"allergen_untracked"})

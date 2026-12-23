@@ -45,6 +45,7 @@ from twiggy.core.catalog import (
     AppliedProfile,
     RestaurantHit,
     RestaurantInfo,
+    SearchResult,
     get_menu,
     search_restaurants,
 )
@@ -338,6 +339,7 @@ class SearchRestaurantsOutput(Envelope):
     applied: AppliedProfile | None = None
     similar_in_city: list[LocatedDishView] | None = None
     did_you_mean: list[CartRestaurantRef] | None = None
+    next_step: str | None = None
 
 
 class GetMenuOutput(Envelope):
@@ -442,9 +444,30 @@ def _call(fn: Callable[..., Awaitable[BaseModel]]) -> Handler:
 
 
 CART_NEXT_STEP = (
-    "Nothing is ordered yet. When the cart is what the user asked for, call preview_order, "
+    "Nothing is ordered yet, and the user has not seen a preview. Once everything they asked for "
+    "is in the cart, call preview_order now, in this same turn, without asking whether to. Then "
     "show them the preview and wait for their yes."
 )
+SEARCH_NEXT_STEP = (
+    "If the user wants to order, choose the dish that fits best, add it and call preview_order, "
+    "all in this turn: the preview is where they say yes or no. Do not make them pick from a list, "
+    "and never ask which one after 'you choose' or 'go ahead'. If they only asked what there is, "
+    "name up to three dishes with prices."
+)
+# With one of these the user has to be asked, or told, something first.
+_ASK_FIRST = frozenset({"request_open_ended", "allergy_unclear", "no_such_restaurant"})
+
+
+class _SearchStep(SearchResult):
+    next_step: str | None
+
+
+async def _search(ctx: Ctx, args: BaseModel) -> BaseModel:
+    """search_restaurants, saying what comes next to an assistant that has none of our prompts."""
+    result = await search_restaurants(ctx, **args.model_dump())
+    told_to_ask = any(m.code in _ASK_FIRST for m in result.messages)
+    step = ctx.via == "agent" and result.restaurants and not told_to_ask
+    return _SearchStep(**dict(result), next_step=SEARCH_NEXT_STEP if step else None)
 
 
 class _CartStep(CartResult):
@@ -527,7 +550,7 @@ TOOLS: list[ToolDef] = [
         input=SearchRestaurantsInput,
         output=SearchRestaurantsOutput,
         annotations=_hints(True, False, True),
-        run=_call(search_restaurants),
+        run=_search,
     ),
     ToolDef(
         name="get_menu",
