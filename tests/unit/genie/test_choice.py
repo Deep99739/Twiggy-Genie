@@ -115,3 +115,10 @@ def test_a_dish_named_earlier_still_stands():
     assert adds("anywhere is fine", wanted=["masala", "dosa"])
     assert not adds("try again", wanted=["dessert"])
     assert not adds("a dessert instead", wanted=["masala", "dosa"])
+
+
+@pytest.mark.parametrize(
+    "text", ["my usual please", "same as last time", "repeat my last order", "pichla order phir se"]
+)
+def test_an_order_they_made_before_is_asked_for(text: str):
+    assert adds(text)  # even if the intent model calls it an order

@@ -55,7 +55,7 @@ type Call = Callable[..., Awaitable[dict[str, Any]]]
 type Envelope = dict[str, Any]
 
 DRAFT_ORDER = "draft_order"
-ADDING = frozenset({DRAFT_ORDER, "add_to_cart"})
+ADDING = frozenset({DRAFT_ORDER, "add_to_cart", "reorder"})  # they put dishes in the cart
 PREVIEW = "preview_order"
 ADD = "add_to_cart"
 SEARCH = "search_restaurants"
@@ -141,7 +141,7 @@ class Held:
             # Only the first: with nothing found, the model may look wider for what to offer.
             if first and self.fill_search:
                 return filled_search(self.brief, args, self.restaurants), None
-        elif name == ADD and not self.may_add:
+        elif name in ADDING and not self.may_add:
             return args, _refused(SUGGEST)
         elif name == ADD and self.dish is not None:
             try:

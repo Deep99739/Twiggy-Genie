@@ -27,6 +27,12 @@ _LEFT_TO_GENIE = re.compile(
     r"|\b(?:tum|aap|tu|tumhi)\s+(?:hi\s+)?(?:choose|decide|pick|dekh)\b|\bapni\s+pasand\s+(?:se|ka|ki)\b",
     re.IGNORECASE,
 )
+# "My usual", "same as last time": an order they have made before.
+_AGAIN = re.compile(
+    r"\busual\b|\blast\s+(?:time|order)\b|\bre-?\s?order\b|\brepeat\b|\bsame\s+(?:as|order|again)\b"
+    r"|\border\s+again\b|\bphir\s+se\b|\bpichh?l[aie]\b",
+    re.IGNORECASE,
+)
 # An answer to dishes that were just shown: "yes, go ahead", "the first one", "that works".
 _TAKES_IT = re.compile(
     r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|haan|han|ji|theek|thik|done|perfect|great)\b"
@@ -74,7 +80,7 @@ def may_add(
     question."""
     if intent.kind in {"edit_cart", "reorder", "checkout"}:
         return True
-    if _LEFT_TO_GENIE.search(message):
+    if _LEFT_TO_GENIE.search(message) or _AGAIN.search(message):
         return True
     if (offered or asked) and _NOT_THAT.search(message) is None:
         picked = _TAKES_IT.search(message) is not None or classify_reply(message) == "yes"

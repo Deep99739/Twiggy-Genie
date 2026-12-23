@@ -286,6 +286,19 @@ async def test_the_model_has_no_way_to_add_what_was_not_asked_for(
     assert (await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"] == []
 
 
+async def test_nor_does_a_past_order_fill_it(chat: Chat, token: str, rest: Any):  # noqa: F811
+    await previewed(chat, token)
+    assert (await chat(token, "yes")).of("order")
+    order_id = (await rest(token, "GET", "/api/v1/orders")).json()["orders"][0]["order_id"]
+    again = {"tool_calls": [{"name": "reorder", "args": {"order_id": order_id}}]}
+    mood = {"intent": ORDER, "steps": [again, says("Which one?")]}
+    await chat(token, "kuch chatpata khaane ka man hai", mood)
+    assert (await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"] == []
+    t = await chat(token, "same as last time", {"intent": ORDER, "steps": [again, says("Done.")]})
+    assert "reorder" in t.tool_calls
+    assert len((await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"]) == 1
+
+
 # --- stopping a reply ---------------------------------------------------------------------------
 
 
