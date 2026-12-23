@@ -40,6 +40,9 @@ class Intent(BaseModel):
     max_total: int | None = None
     max_eta_minutes: int | None = None
     declared_allergens: list[str] = []  # allergies stated in this message
+    dish: str | None = None  # the food named, in the message's own words
+    restaurant: str | None = None  # the restaurant named, likewise
+    drops: list[Literal["price", "time", "spice", "restaurant"]] = []  # taken back in this message
     language: Literal["english", "hinglish", "hindi"] | None = None  # None: not read
 
 
@@ -75,12 +78,19 @@ null.
 - declared_allergens: only allergies the user states in this message ("I'm allergic to \
 peanuts" -> ["peanut"]). Never guess, infer or invent an allergen from a dish, a cuisine, \
 the earlier assistant message or anything else. If none is stated, return [].
+- dish: the dish, cuisine or meal the message names, copied word for word ("masala dosa", \
+"dessert"), without the restaurant, price or number; otherwise null.
+- restaurant: the restaurant the message names, copied word for word; otherwise null.
+- drops: which standing requests (listed below) this message takes back: "price" ("jitna bhi \
+ho", "it's ok if it costs more"), "time" ("no hurry"), "spice" ("spice doesn't matter") or \
+"restaurant" ("kahin se bhi", "any other place"). Not one it only replaces with a new value. \
+"You choose", "anything" and "go ahead" take nothing back. Usually [].
 - language: hinglish if the message has Hindi words in Latin letters ("kuch teekha", \
 "mangwa do"), hindi if it is in Devanagari, otherwise english. Names of dishes, cuisines \
 and places do not count: "jain food" and "2 paneer biryanis in Pune" are english.
 
-The context below (cart size, the assistant's previous message) only helps you read \
-words like "it" or "two"; label the user's message, not the context.\
+The context below (cart size, standing requests, the assistant's previous message) only \
+helps you read words like "it" or "two"; label the user's message, not the context.\
 """
 
 # How long each model of the chain has to label a message. It usually takes about a second,
@@ -108,10 +118,11 @@ def stated_allergens(text: str) -> list[str]:
     return list(tags)
 
 
-def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str) -> str:
+def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str, standing: str) -> str:
     previous = last_assistant_text.strip() or "(none)"
     return (
         f"Items in the cart: {cart_item_count}\n"
+        f"Standing requests: {standing or '(none)'}\n"
         f"Assistant's previous message:\n<previous>\n{previous}\n</previous>\n\n"
         f"User's message:\n<message>\n{text}\n</message>"
     )
@@ -123,14 +134,21 @@ async def parse_intent(
     *,
     cart_item_count: int,
     last_assistant_text: str,
+    standing: str = "",
     usage: RunUsage | None = None,
 ) -> Intent:
     """The intent of `text`, or `FALLBACK_INTENT` if the model's output does not validate.
 
-    `usage`, if given, is the caller's counter: this call's requests and tokens are added
+    `standing` says what earlier messages asked for (`Brief`), so `drops` can name it. `usage`,
+    if given, is the caller's counter: this call's requests and tokens are added
     to it.
     """
-    prompt = _prompt(text, cart_item_count=cart_item_count, last_assistant_text=last_assistant_text)
+    prompt = _prompt(
+        text,
+        cart_item_count=cart_item_count,
+        last_assistant_text=last_assistant_text,
+        standing=standing,
+    )
     try:
         result = await _agent.run(
             prompt,

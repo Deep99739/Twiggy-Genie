@@ -230,3 +230,10 @@ def test_my_usual_acts_when_there_are_past_orders():
     assert decide(same, TurnState(**{**EMPTY, "has_past_orders": True})).action == "act"
     # With no past orders there is nothing to repeat: ask, as before.
     assert decide(same, TurnState(**EMPTY)).slot == "referent"
+
+
+def test_what_the_user_already_said_is_not_asked_for_again():
+    """ "A dosa under 300", then "try again": the brief knows, so there is nothing to ask."""
+    vague = Intent(kind="order", has_target=False, has_constraints=False, refers_to_previous=False)
+    assert decide(vague, TurnState(**EMPTY)).slot == "what"
+    assert decide(vague, TurnState(**EMPTY, known=True)).action == "act"

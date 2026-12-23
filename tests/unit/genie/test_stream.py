@@ -12,8 +12,9 @@ from pydantic_ai.models.function import FunctionModel
 from twiggy.api.chat import read_mock_header
 from twiggy.api.deps import ApiError
 from twiggy.config import get_settings
-from twiggy.genie.agent import STALE_NOTICE, for_model, over_limit_text, place_failure_text
+from twiggy.genie.agent import STALE_NOTICE, over_limit_text, place_failure_text
 from twiggy.genie.stream import fold_parts, sse
+from twiggy.genie.toolset import for_model
 
 
 def _b64(data: Any) -> str:

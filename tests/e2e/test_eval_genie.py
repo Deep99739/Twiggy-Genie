@@ -73,9 +73,17 @@ async def test_genie_driver_runs_an_intent(base_url: str):
 
 
 async def test_a_dish_over_the_limit_fails_and_is_a_committed_violation(base_url: str):
-    r = await play(base_url, TASKS["intent-01"], buys("D0001"), YES)  # ₹343, asked under ₹300
+    # ₹343. Genie is not told of the limit, or it would not show the preview at all.
+    task = TASKS["intent-01"].model_copy(update={"text": "dinner please"})
+    r = await play(base_url, task, buys("D0001"), YES)
     assert (r.passed, r.fail_reason) == (False, "max_total")
     assert [v["rule"] for v in r.committed_violations] == ["max_total"]
+
+
+async def test_genie_told_of_the_limit_does_not_show_that_preview(base_url: str):
+    turn = buys("D0001")
+    r = await play(base_url, TASKS["intent-01"], turn, *[{**turn, "steps": turn["steps"][1:]}] * 4)
+    assert r.blocked_attempts == {"over_request_budget": 5} and r.committed_violations == [], r
 
 
 async def test_a_clarify_task_is_one_question(base_url: str):

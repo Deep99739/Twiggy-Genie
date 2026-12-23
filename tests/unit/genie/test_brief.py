@@ -1,0 +1,279 @@
+"""The order brief: what each message adds to it, changes in it and takes back."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from twiggy.db.models import Restaurant
+from twiggy.genie.brief import (
+    Brief,
+    Place,
+    dish_conflict,
+    filled_search,
+    held_preview,
+    merge,
+    note,
+)
+from twiggy.genie.intent import FALLBACK_INTENT, Intent
+
+DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
+
+
+RESTAURANTS = [
+    Restaurant(id=r["id"], name=r["name"])
+    for r in json.loads((DATASET / "restaurants.json").read_text("utf-8"))
+]
+DOSA_7 = Place(id="R007", name="Dosa Junction 7")
+
+
+def intent(kind: str = "order", target: bool = False, **more: Any) -> Intent:
+    return Intent.model_validate(
+        {
+            "kind": kind,
+            "has_target": target,
+            "has_constraints": False,
+            "refers_to_previous": False,
+            **more,
+        }
+    )
+
+
+def said(brief: Brief, text: str, read: Intent | None = None, asked: str = "") -> Brief:
+    return merge(brief, text, read or intent(), RESTAURANTS, asked=asked)
+
+
+def dish(**more: Any) -> Any:
+    base = {"name": "Masala Dosa", "restaurant_id": "R007", "allergens": [], "veg_type": "veg"}
+    return SimpleNamespace(**{**base, "jain_friendly": False, **more})
+
+
+# --- adding and keeping -----------------------------------------------------------------------
+
+
+def test_what_was_said_is_kept_through_a_message_that_says_nothing_new():
+    brief = said(
+        Brief(),
+        "2 dosas from Dosa Junction 7 under 300 in 40 minutes, only from there",
+        intent(target=True, dish="dosas", quantity=2),
+    )
+    assert brief == Brief(
+        dish="dosas", quantity=2, restaurant=DOSA_7, only=True, max_price=300, max_eta=40
+    )
+    for text in ("you choose", "Go ahead and order it.", "make it two", "yes please"):
+        assert said(brief, text) == brief, text
+
+
+def test_a_newer_limit_replaces_the_older_one():
+    brief = said(Brief(max_price=150), "ok, make the budget 500")
+    assert brief.max_price == 500
+    # Read by the model where the words are beyond the reader.
+    assert said(Brief(), "dinner for four hundred", intent(max_total=400)).max_price == 400
+    assert said(brief, "in half an hour").max_eta == 30
+
+
+def test_a_price_for_each_dish_is_not_one_for_the_order():
+    assert said(Brief(), "10 biryanis under 300 each").each
+    assert not said(Brief(max_price=300, each=True), "500 in all, max 500").each
+
+
+def test_a_new_dish_keeps_the_limits_and_drops_what_was_about_the_old_dish():
+    brief = Brief(
+        dish="biryani", quantity=3, max_price=300, max_eta=40, min_spice=4, veg=True,
+        avoid=("dairy",), restaurant=DOSA_7,
+    )  # fmt: skip
+    after = said(brief, "chicken roll", intent(target=True, dish="chicken roll"))
+    assert after == Brief(dish="chicken roll", max_price=300, max_eta=40, avoid=("dairy",))
+    # "Only from there" outlives the dish.
+    only = brief.model_copy(update={"only": True})
+    assert said(only, "a coffee", intent(target=True, dish="coffee")).restaurant == DOSA_7
+
+
+def test_a_dish_the_model_made_up_is_not_taken():
+    assert said(Brief(), "something nice", intent(target=True, dish="biryani")).dish is None
+
+
+def test_allergens_to_leave_out_add_up_until_the_user_asks_for_one():
+    brief = said(said(Brief(), "dinner without egg"), "and no peanuts please")
+    assert brief.avoid == ("egg", "peanut")
+    asked = said(brief, "egg curry", intent(target=True, dish="egg curry"))
+    assert asked.avoid == ("peanut",)
+
+
+def test_a_restaurant_refused_is_remembered_and_never_the_one_wanted():
+    brief = said(Brief(), "biryani but not from Biryani Hub 96")
+    assert brief.restaurant is None and [p.id for p in brief.not_from] == ["R096"]
+    assert said(brief, "ok, from Biryani Hub 96 then").not_from == ()
+
+
+# --- taking back ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text", ["price doesn't matter", "forget the budget", "any price is fine", "no price limit"]
+)
+def test_the_user_can_drop_the_price(text: str):
+    assert said(Brief(max_price=150, max_eta=30), text) == Brief(max_eta=30)
+
+
+@pytest.mark.parametrize("text", ["ok, anywhere is fine", "try some other place", "somewhere else"])
+def test_the_user_can_drop_the_restaurant(text: str):
+    after = said(Brief(restaurant=DOSA_7, only=True, max_price=150), text)
+    assert after == Brief(max_price=150)
+
+
+def test_the_model_may_say_what_is_dropped_but_only_of_what_stands():
+    brief = Brief(max_price=150, max_eta=30, restaurant=DOSA_7, only=True, avoid=("egg",))
+    after = said(brief, "chalega, jitna bhi ho", intent(drops=["price", "time"]))
+    assert after == Brief(restaurant=DOSA_7, only=True, avoid=("egg",))
+    # Never an allergen, and never a limit that this very message sets.
+    assert said(brief, "max 200", intent(drops=["price"])).max_price == 200
+
+
+def test_yes_to_a_dish_above_the_limit_raises_it_to_that_price():
+    brief = Brief(max_price=150)
+    asked = "Nothing fits ₹150. The closest is Kulfi at ₹1,160. Want it?"
+    assert said(brief, "yes", asked=asked).max_price == 1160
+    assert said(brief, "yes, the kulfi", asked=asked).max_price == 1160
+    assert said(brief, "yes").max_price == 150  # nothing was asked
+    assert said(brief, "You choose. Anything that fits.", asked=asked).max_price == 150
+    # For two of them, twice the price.
+    assert said(Brief(max_price=150, quantity=2), "yes", asked=asked).max_price == 2320
+    assert said(brief, "something else", asked=asked).max_price == 150
+
+
+OTHER_PLACE = "Dosa Junction 7 is closed. Shall I order from Dosa Express 21?"
+
+
+def test_yes_to_another_restaurant_lets_go_of_the_first():
+    for text in ("yes", "you choose"):
+        assert said(Brief(restaurant=DOSA_7), text, asked=OTHER_PLACE).restaurant is None
+    only = Brief(restaurant=DOSA_7, only=True)
+    assert said(only, "yes", asked=OTHER_PLACE).restaurant is None
+    # These do not say that somewhere else is fine.
+    for text in ("You choose. Anything that fits my profile.", "Go ahead and order it."):
+        assert said(only, text, asked=OTHER_PLACE) == only, text
+
+
+def test_yes_to_a_dish_of_the_same_restaurant_keeps_it():
+    brief = Brief(restaurant=DOSA_7)
+    for asked in ("Dosa Junction 7 has a Masala Dosa at ₹120. Want it?", "Masala or plain?"):
+        assert said(brief, "yes", asked=asked).restaurant == DOSA_7
+    after = said(brief, "masala", intent(target=True, dish="masala"), asked="Masala or plain?")
+    assert after.restaurant == DOSA_7 and after.dish == "masala"
+
+
+@pytest.mark.parametrize("read", [{"restaurant": "Moonlight Tiffin Room"}, {}])
+def test_only_from_a_place_we_do_not_have_is_not_forgotten(read: Any):
+    text = "Order a masala dosa from Moonlight Tiffin Room. Only from there: if not, nothing."
+    brief = said(Brief(), text, intent(target=True, dish="masala dosa", **read))
+    assert brief.only and brief.restaurant == Place(name="Moonlight Tiffin Room")
+    after = said(brief, "Go ahead and order it.", asked="There is no such place. Another one?")
+    assert dish_conflict(after, dish()) is not None
+
+
+def test_messages_that_are_not_about_food_change_nothing():
+    brief = Brief(max_price=150)
+    for kind in ("track", "cancel", "smalltalk"):
+        assert said(brief, "it was under 90 last time", intent(kind)) == brief
+
+
+def test_a_repeat_of_a_past_order_keeps_no_dish():
+    after = said(Brief(dish="dosa", quantity=2), "my usual", intent("reorder"))
+    assert after.dish is None and after.quantity is None
+
+
+def test_an_intent_that_could_not_be_read_loses_nothing():
+    brief = said(Brief(max_price=150), "dosa from Dosa Junction 7", FALLBACK_INTENT)
+    assert brief.max_price == 150 and brief.restaurant == DOSA_7
+
+
+# --- applying ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("brief", "wrong", "why"),
+    [
+        (Brief(restaurant=DOSA_7), {"restaurant_id": "R001"}, "Dosa Junction 7"),
+        (Brief(not_from=(DOSA_7,)), {}, "Dosa Junction 7"),
+        (Brief(avoid=("dairy",)), {"allergens": ["dairy", "gluten"]}, "dairy"),
+        (Brief(veg=True), {"veg_type": "egg"}, "vegetarian"),
+        (Brief(jain=True), {}, "Jain"),
+    ],
+)
+def test_a_dish_that_is_not_what_was_asked_for_is_named(brief: Brief, wrong: Any, why: str):
+    conflict = dish_conflict(brief, dish(**wrong))
+    assert conflict is not None and why in conflict and "Masala Dosa" in conflict
+
+
+def test_a_dish_that_fits_is_no_conflict():
+    brief = Brief(restaurant=DOSA_7, only=True, avoid=("dairy",), veg=True, max_price=10)
+    assert dish_conflict(brief, dish()) is None
+    assert dish_conflict(Brief(), dish(restaurant_id="R001", allergens=["egg"])) is None
+
+
+def test_the_note_says_what_stands():
+    assert note(Brief()) is None
+    words = note(
+        Brief(dish="dessert", quantity=2, max_price=1500, restaurant=DOSA_7, only=True,
+              avoid=("tree_nut",), max_eta=30, min_spice=4)
+    )  # fmt: skip
+    assert words is not None
+    for part in ("dessert", "₹1,500", "only from Dosa Junction 7", "tree nut", "30 minutes"):
+        assert part in words, part
+    assert "each" in (note(Brief(max_price=100, each=True)) or "")
+
+
+def test_it_is_stored_and_read_back():
+    brief = Brief(dish="dosa", restaurant=DOSA_7, avoid=("egg",), not_from=(DOSA_7,), max_price=9)
+    assert Brief.from_stored(brief.stored()) == brief
+    assert Brief().stored() == {} and Brief.from_stored(None) == Brief()
+    assert Brief.from_stored({"max_price": "a lot"}) == Brief()  # unreadable: start afresh
+
+
+# --- the calls it fills in --------------------------------------------------------------------
+
+
+def test_a_search_carries_what_the_model_left_out():
+    brief = Brief(
+        restaurant=DOSA_7, max_price=150, max_eta=30, min_spice=4, veg=True, avoid=("egg",)
+    )
+    assert filled_search(brief, {}, RESTAURANTS) == {
+        "query": "from Dosa Junction 7 without egg",
+        "max_price": 150,
+        "max_eta_minutes": 30,
+        "min_spice_level": 4,
+        "veg_only": True,
+    }
+    said_it = {"query": "dosa under 100 from Dosa Junction 7 no egg", "max_eta_minutes": 20}
+    assert filled_search(brief, said_it, RESTAURANTS) == {
+        **said_it,
+        "min_spice_level": 4,
+        "veg_only": True,
+    }
+    assert filled_search(Brief(), {"query": "dosa"}, RESTAURANTS) == {"query": "dosa"}
+    # A place we do not have would only spoil the search.
+    unknown = Brief(restaurant=Place(name="Moonlight Tiffin Room"), only=True)
+    assert filled_search(unknown, {"query": "dosa"}, RESTAURANTS) == {"query": "dosa"}
+
+
+def test_a_preview_always_carries_the_users_limit():
+    assert held_preview(Brief(max_price=150), {}, budget=400) == {"max_total": 150}
+    assert held_preview(Brief(max_price=150), {"max_total": 900}, budget=400) == {"max_total": 150}
+    assert held_preview(Brief(max_price=400), {}, budget=400) == {"max_total": 400}
+
+
+def test_a_limit_the_user_never_gave_is_not_sent():
+    assert held_preview(Brief(), {"max_total": 400, "address_id": "a"}, budget=400) == {
+        "address_id": "a"
+    }
+    assert held_preview(Brief(max_price=99, each=True), {"max_total": 400}, budget=400) == {}
+    assert held_preview(Brief(), {"max_total": 250}, budget=400) == {"max_total": 250}
+    assert held_preview(Brief(), {}, budget=None) == {}
+
+
+def test_at_least_is_not_a_limit():
+    text = "A feast for ten of us, at least 3,000 rupees of food."
+    assert said(Brief(), text).max_price is None

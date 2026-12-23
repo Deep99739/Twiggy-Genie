@@ -25,13 +25,15 @@ The turn, in order (see `_Turn.play`):
    A typed no to `shown`: say nothing was ordered and ask what to change; that question
    counts as asked, so the next turn acts.
 5. Read the intent. Allergies the user states are added to the profile first (never
-   removed), with a notice.
+   removed), with a notice. The message is merged into the chat's order brief (what they
+   asked for so far, see twiggy.genie.brief), which is stored at once.
 6. Ask or act (`decide`). Asking is one question, and stops the turn.
 7. Run the model with the system prompt, the last turns as history (the two most recent
    whole, older ones as plain text, see twiggy.genie.history), the toolset (no
-   ordering tools; a preview's confirmation id is removed from what it sees) and a cap
-   of MODEL_CALL_LIMIT model calls. Tool calls the model makes in one step run one at a
-   time, in its order (they share one cart).
+   ordering tools, every call held to the brief, a preview's confirmation id removed from
+   what it sees, see twiggy.genie.toolset) and a cap of MODEL_CALL_LIMIT model calls. Tool
+   calls the model makes in one step run one at a time, in its order (they share one cart).
+   Once a preview is up, the last line is written by code, not asked of the model.
 8. Emit `usage`, store the turn, emit `done`.
 
 The models are GENIE_INTENT_MODEL and GENIE_MODEL, each backed by its fallback setting
@@ -60,14 +62,13 @@ import dataclasses
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
-from pydantic_ai import Agent, ModelRetry, RunContext
+from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, UsageLimitExceeded
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -83,7 +84,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model
-from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -95,17 +95,17 @@ from twiggy.core.quotes import PendingQuote, get_pending_quote, get_quote_outcom
 from twiggy.core.tokens import new_id
 from twiggy.core.types import Ctx
 from twiggy.core.users import get_profile, update_profile
-from twiggy.db.models import ChatTurn
+from twiggy.db.models import ChatTurn, Dish, Restaurant
 from twiggy.db.models import Profile as ProfileRow
 from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
+from twiggy.genie.brief import Brief, merge, note, standing
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
-from twiggy.genie.limits import limit_hint, stated_limit, without_profile_limit
-from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
+from twiggy.genie.mcp_client import TwiggyConnection, connect_twiggy
 from twiggy.genie.models import (
     TracedModel,
     failure_kind,
@@ -118,6 +118,16 @@ from twiggy.genie.models import (
 from twiggy.genie.prompt import build_system_prompt
 from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 from twiggy.genie.swaps import swap_note
+from twiggy.genie.toolset import (
+    DRAFT_ORDER,
+    PREVIEW,
+    Closing,
+    GenieTools,
+    Held,
+    Step,
+    closing_line,
+    genie_tools,
+)
 from twiggy.genie.tracing import Trace, log_as
 from twiggy.genie.tracing import ms_since as _ms_since
 
@@ -198,12 +208,6 @@ PLACE_FAILED = f"I couldn't place that order, {NOT_PLACED}"
 TURN_LIMIT_NOTICE = (
     "I stopped there: that needed more steps than one reply allows. Tell me how to carry on."
 )
-# What the model reads in place of preview_order's own next_step, which names place_order.
-PREVIEW_NEXT_STEP = (
-    "The app shows this preview to the user as a card. Say the total in one short sentence "
-    "and stop. The user confirms by typing yes, and the app places the order."
-)
-
 # Turns run in their own tasks (see `run_turn`); keep a reference until each finishes.
 _running: set[asyncio.Task[None]] = set()
 
@@ -211,19 +215,6 @@ _agent: Agent[None, str] = Agent(name="genie", retries={"tools": TOOL_RETRIES})
 
 
 # --- pure helpers ----------------------------------------------------------------------------
-
-
-def for_model(name: str, result: dict[str, Any]) -> dict[str, Any]:
-    """What the model is shown of a tool result: a preview without its confirmation id.
-
-    The model cannot place orders, so it has no use for the id, and the next_step that
-    tells a client to call place_order is replaced. Everything else is passed as is.
-    """
-    if name != "preview_order" or result.get("ok") is not True:
-        return result
-    shown = {k: v for k, v in result.items() if k != "confirmation_id"}
-    shown["next_step"] = PREVIEW_NEXT_STEP
-    return shown
 
 
 def preview_data(result: dict[str, Any]) -> dict[str, Any]:
@@ -319,15 +310,25 @@ def _offered_dishes(turns: Iterable[list[dict[str, Any]]]) -> bool:
     return False
 
 
+def _standing_brief(turns_: Iterable[tuple[list[dict[str, Any]], Any]]) -> Brief:
+    """The newest brief of `turns_` (parts and stored brief, newest first) since the last order.
+    One in a turn that failed or was cut off counts: the user did say it."""
+    for parts, brief in turns_:
+        if any(p.get("type") == "order" for p in parts):
+            return Brief()
+        if brief is not None:
+            return Brief.from_stored(brief)
+    return Brief()
+
+
 @dataclass
 class _Previous:
     """What the turn needs from the one before it, read from its stored parts."""
 
     parts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
-    limit: int | None = None  # the price limit still standing in this chat (`stated_limit`)
+    brief: Brief = field(default_factory=Brief)  # as of the last message, since the last order
     asked_what: bool = False  # WHAT_QUESTION was asked in this chat since the last order
     offered_dishes: bool = False  # see `_offered_dishes`
-    said: list[str] = field(default_factory=list[str])  # the user's messages, newest first
 
     @property
     def asked(self) -> bool:
@@ -368,46 +369,6 @@ class _Snapshot:
     orders: list[dict[str, Any]]
     usual: dict[str, Any] | None  # from list_orders; None when there is none or memory is off
     pending: PendingQuote | None
-
-
-# --- the model's toolset ---------------------------------------------------------------------
-
-
-@dataclass
-class _Tools(WrapperToolset[Any]):
-    """The model's tools: every result kept for the stream, the model shown `for_model`.
-
-    A tool that refuses (`ok: false`) is returned as a result, not raised, so the model
-    explains it instead of spending its retry budget on it. `checked` has the last word on
-    the arguments (`without_profile_limit`).
-    """
-
-    call: Callable[..., Awaitable[dict[str, Any]]] = field(kw_only=True)
-    checked: Callable[[dict[str, Any]], dict[str, Any]] = field(default=dict, kw_only=True)
-    results: dict[str, tuple[dict[str, Any], int]] = field(
-        default_factory=dict[str, tuple[dict[str, Any], int]], kw_only=True
-    )
-
-    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
-        """Every tool as a `sequential` barrier, so one step's calls run one at a time in the
-        model's order (pydantic-ai runs them in parallel otherwise, racing on the cart)."""
-        tools = await super().get_tools(ctx)
-        return {
-            name: dataclasses.replace(
-                tool, tool_def=dataclasses.replace(tool.tool_def, sequential=True)
-            )
-            for name, tool in tools.items()
-        }
-
-    async def call_tool(
-        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
-    ) -> Any:
-        if name in MODEL_HIDDEN_TOOLS:  # never listed, so never reached; refuse regardless
-            raise ModelRetry(f"Unknown tool name: {name!r}.")
-        started = time.perf_counter()
-        result = await self.call(name, **self.checked(tool_args))
-        self.results[ctx.tool_call_id or name] = (result, _ms_since(started))
-        return for_model(name, result)
 
 
 # --- one turn --------------------------------------------------------------------------------
@@ -564,7 +525,7 @@ class _Turn:
                     select(
                         ChatTurn.parts,
                         ChatTurn.model_messages,
-                        ChatTurn.user_text,
+                        ChatTurn.brief,
                         ChatTurn.status,
                     )
                     .where(
@@ -586,13 +547,11 @@ class _Turn:
         self.history = build_history(replayed)
         if not rows:
             return _Previous()
-        limit = stated_limit((row.user_text, row.parts) for row in rows)
         return _Previous(
             parts=list(rows[0].parts) if rows[0].status != turns.INTERRUPTED else [],
-            limit=limit,
+            brief=_standing_brief((r.parts, r.brief) for r in rows),
             asked_what=_asked_what(r.parts for r in rows),
             offered_dishes=_offered_dishes(r.parts for r in ended[:FULL_HISTORY_TURNS]),
-            said=[r.user_text for r in rows],
         )
 
     # -- the turn
@@ -602,7 +561,8 @@ class _Turn:
         prev = await self._previous()
         reply = classify_reply(self.message)
         hint: str | None = None
-        read_limit: int | None = None
+        brief = prev.brief
+        intent: Intent | None = None
 
         if prev.shown is not None and reply in {"yes", "no"}:
             pending = snap.pending
@@ -639,8 +599,10 @@ class _Turn:
                 self.message,
                 cart_item_count=int(snap.cart.get("item_count") or 0),
                 last_assistant_text=prev.assistant_text,
+                standing=standing(prev.brief),
                 usage=self.usage,
             )
+            brief = await self._merge(prev, intent)
             if intent.declared_allergens:
                 added, profile = await self._add_allergens(intent.declared_allergens)
                 if profile is not None:
@@ -650,7 +612,6 @@ class _Turn:
                         f"I've added {_join(added)} to your allergies. "
                         "You can change this in Settings.",
                     )
-            read_limit = intent.max_total
             decision = decide(
                 intent,
                 TurnState(
@@ -659,22 +620,34 @@ class _Turn:
                     asked_last_turn=prev.asked,
                     has_past_orders=bool(snap.orders),
                     asked_what_before=prev.asked_what,
+                    known=bool(standing(brief)),
                 ),
             )
             if decision.action == "ask" and decision.question is not None:
                 yield ev.clarify(decision.question, decision.chips)
                 yield ev.text(decision.question)
                 return
-            hint = " ".join(filter(None, (limit_hint(prev.limit), language_hint(intent)))) or None
+            hint = language_hint(intent)
 
-        checked = partial(
-            without_profile_limit,
-            budget=snap.profile.get("budget"),
-            said=[self.message, *prev.said],
-            read=read_limit,
-        )
-        async for event in self._run_model(tw, snap, hint, checked):
+        hint = " ".join(filter(None, (note(brief), hint))) or None
+        async for event in self._run_model(tw, snap, hint, brief, intent):
             yield event
+
+    async def _restaurants(self) -> list[Restaurant]:
+        async with self.maker() as session:
+            return list(await session.scalars(select(Restaurant).order_by(Restaurant.id)))
+
+    async def _dish(self, dish_id: str) -> Dish | None:
+        async with self.maker() as session:
+            return await session.get(Dish, dish_id)
+
+    async def _merge(self, prev: _Previous, intent: Intent) -> Brief:
+        """The chat's brief with this message in it, stored."""
+        asked = prev.assistant_text if prev.asked else ""
+        brief = merge(prev.brief, self.message, intent, await self._restaurants(), asked=asked)
+        async with self.maker() as session:
+            await turns.note_brief(session, self.turn_id, brief.stored())
+        return brief
 
     async def _placed_order(self, confirmation_id: str) -> str | None:
         """The order the shown quote placed, if it was placed (read only)."""
@@ -819,10 +792,31 @@ class _Turn:
         tw: TwiggyConnection,
         snap: _Snapshot,
         hint: str | None,
-        checked: Callable[[dict[str, Any]], dict[str, Any]],
+        brief: Brief,
+        intent: Intent | None,
     ) -> AsyncIterator[dict[str, Any]]:
         model = self.model or genie_model()
         self.use_model(model)
+        held = Held(
+            brief=brief,
+            restaurants=await self._restaurants(),
+            budget=snap.profile.get("budget"),
+            fill_search=intent is None or intent.kind != "question",
+            dish=self._dish,
+        )
+        tools = genie_tools(tw.toolset, call=tw.call, held=held, trace=self.trace)
+        language = intent.language if intent is not None else None
+
+        city = str(snap.profile.get("city") or "your city")
+
+        def last_line(said: str) -> str | None:
+            done = tools.progress
+            if done.previewed is None:
+                return None
+            owed = swap_note(done.first_search, f"{said} {done.note}", city=city)
+            return closing_line(done.previewed, [owed or "", done.note], brief, language)
+
+        closing = Closing(TracedModel(model), last_line)
         prompt = build_system_prompt(
             profile=snap.profile,
             cart=snap.cart,
@@ -832,7 +826,6 @@ class _Turn:
             now=self.now(),
             hint=hint,
         )
-        tools = _Tools(tw.toolset, call=tw.call, checked=checked)
         usage = RunUsage()  # of every attempt, so the call limit holds for the whole turn
         finished: list[ModelMessage] = []  # this turn's messages before the last break
         breaks = 0
@@ -840,7 +833,7 @@ class _Turn:
             while True:
                 async with _agent.run_stream_events(
                     None if finished else self.message,
-                    model=TracedModel(model),
+                    model=closing,
                     instructions=prompt,
                     message_history=[*self.history, *finished] or None,
                     usage=usage,
@@ -862,16 +855,14 @@ class _Turn:
                 if self.events and self.events[-1]["type"] == ev.TEXT:
                     yield ev.retract()
             self.model_messages = _without_instructions([*finished, *run.new_messages()])
-            if note := swap_note(self.events, city=str(snap.profile.get("city") or "your city")):
-                said = any(e["type"] == "text" for e in self.events)
-                yield ev.text(f" {note}" if said else note)
         except UsageLimitExceeded:
             logger.info("a Genie turn reached the limit of %d model calls", MODEL_CALL_LIMIT)
             yield ev.notice("turn_limit", TURN_LIMIT_NOTICE)
         finally:
+            usage.requests -= closing.wrote
             self.usage.incr(usage)
 
-    def _translate(self, event: Any, tools: _Tools) -> Iterator[dict[str, Any]]:
+    def _translate(self, event: Any, tools: GenieTools) -> Iterator[dict[str, Any]]:
         """Stream events for one agent event (most produce none)."""
         if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
             if event.part.content:
@@ -881,6 +872,8 @@ class _Turn:
                 yield ev.text(event.delta.content_delta)
         elif isinstance(event, FunctionToolCallEvent):
             name = event.part.tool_name
+            if name == DRAFT_ORDER:  # shown as the calls it makes, once it has made them
+                return
             try:
                 args = event.part.args_as_dict()
             except Exception:  # args the model sent that are not a JSON object
@@ -889,20 +882,21 @@ class _Turn:
             yield ev.tool_start(event.tool_call_id, name, args)
         elif isinstance(event, FunctionToolResultEvent):
             name = event.part.tool_name
-            kept = tools.results.pop(event.tool_call_id, None)
-            if kept is None:  # bounced before reaching the server (unknown tool, bad args)
-                result: dict[str, Any] = {
-                    "ok": False,
-                    "error": {"code": "invalid_call", "message": str(event.part.content)},
-                    "messages": [],
-                }
-                ms = 0
-                self.trace.tool(name, ms, "invalid_call")
-            else:
-                result, ms = kept
-            yield ev.tool_end(event.tool_call_id, name, result, ms)
-            if name == "preview_order" and result.get("ok") is True:
-                yield ev.preview("confirm", preview_data(result))
+            steps = tools.progress.steps.pop(event.tool_call_id, None)
+            if steps is None:  # bounced before reaching the server (unknown tool, bad args)
+                self.trace.tool(name, 0, "invalid_call")
+                if name == DRAFT_ORDER:
+                    return
+                error = {"code": "invalid_call", "message": str(event.part.content)}
+                result = {"ok": False, "error": error, "messages": []}
+                steps = [Step(event.tool_call_id, name, {}, result, 0)]
+            for step in steps:
+                if name == DRAFT_ORDER:
+                    self.tool_names.append(step.name)
+                    yield ev.tool_start(step.id, step.name, step.args)
+                yield ev.tool_end(step.id, step.name, step.result, step.ms)
+                if step.name == PREVIEW and step.result.get("ok") is True:
+                    yield ev.preview("confirm", preview_data(step.result))
 
     # -- storing
 

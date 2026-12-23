@@ -525,6 +525,9 @@ class ChatTurn(Base):
     # The reference a user is shown when a reply fails, and what the turn did, with no text in
     # it (twiggy.genie.tracing). None on turns from before there were traces.
     trace_id: Mapped[str | None] = mapped_column(Text)
+    # What the user has asked for in this chat as of this message (twiggy.genie.brief). None:
+    # this message was not read for it.
+    brief: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     trace: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # When the message came in; clock_timestamp() so turns saved in one transaction still order.
     created_at: Mapped[datetime] = mapped_column(Timestamp, server_default=func.clock_timestamp())

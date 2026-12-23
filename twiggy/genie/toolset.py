@@ -1,0 +1,365 @@
+"""The model's tools, held to what the user asked for, and how a turn ends after a preview.
+
+The model gets the MCP server's tools, less the ones that place or cancel an order, and
+`draft_order`: put these dishes in the cart and show the preview, as one step. Behind it are
+ordinary `add_to_cart` and `preview_order` calls to the server, each checked, recorded and
+shown to the user as if the model had made it. It saves two model calls an order.
+
+Every call passes `Held` first, which applies the chat's `Brief`: the first search is given
+what the model left out, a dish that is not what was asked for is refused before it reaches
+the cart, and the user's limit goes with every preview. The refusal reads like the server's
+own, so the model explains it like one.
+
+Once a preview is on screen there is nothing left for the model to decide, so `Closing` ends
+the turn with a line written by code (`closing_line`) instead of asking the model for one.
+"""
+
+import dataclasses
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from pydantic import BaseModel, Field
+from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ModelResponseStreamEvent,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.toolsets import (
+    AbstractToolset,
+    CombinedToolset,
+    FunctionToolset,
+    ToolsetTool,
+    WrapperToolset,
+)
+
+from twiggy.db.models import Dish, Restaurant
+from twiggy.genie.brief import Brief, cart_conflict, dish_conflict, filled_search, held_preview
+from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS
+from twiggy.genie.tracing import Trace, ms_since
+
+type Call = Callable[..., Awaitable[dict[str, Any]]]
+type Envelope = dict[str, Any]
+
+DRAFT_ORDER = "draft_order"
+PREVIEW = "preview_order"
+ADD = "add_to_cart"
+SEARCH = "search_restaurants"
+MAX_DRAFT_DISHES = 10
+MAX_NOTE = 240
+# These leave the preview on screen as it was.
+READ_ONLY = frozenset(
+    {
+        "search_restaurants",
+        "get_menu",
+        "view_cart",
+        "get_profile",
+        "list_orders",
+        "track_order",
+        "get_suggestions",
+        "get_group_order",
+    }
+)
+
+# What the model reads in place of preview_order's own next_step, which names place_order.
+PREVIEW_NEXT_STEP = (
+    "The app shows this preview to the user as a card and asks them to confirm it. The user "
+    "confirms by typing yes, and the app places the order."
+)
+
+
+def for_model(name: str, result: Envelope) -> Envelope:
+    """What the model is shown of a tool result: a preview without its confirmation id.
+
+    The model cannot place orders, so it has no use for the id, and the next_step that
+    tells a client to call place_order is replaced. Everything else is passed as is.
+    """
+    if name != PREVIEW or result.get("ok") is not True:
+        return result
+    shown = {k: v for k, v in result.items() if k != "confirmation_id"}
+    shown["next_step"] = PREVIEW_NEXT_STEP
+    return shown
+
+
+# --- holding a call to the brief --------------------------------------------------------------
+
+
+def _refused(message: str) -> Envelope:
+    error = {"code": "not_as_asked", "message": message, "details": {}}
+    return {"ok": False, "error": error, "messages": []}
+
+
+@dataclass
+class Held:
+    """The chat's brief, applied to the model's calls of one turn."""
+
+    brief: Brief = field(default_factory=Brief)
+    restaurants: Sequence[Restaurant] = ()
+    budget: int | None = None  # the profile's
+    fill_search: bool = True  # not for a plain question, which may be about anything
+    dish: Callable[[str], Awaitable[Dish | None]] | None = None
+    _searched: bool = False
+
+    async def check(
+        self, call: Call, name: str, args: dict[str, Any]
+    ) -> tuple[dict[str, Any], Envelope | None]:
+        """The arguments to send, and a refusal if the call must not be made."""
+        if name == SEARCH:
+            first, self._searched = not self._searched, True
+            # Only the first: with nothing found, the model may look wider for what to offer.
+            if first and self.fill_search:
+                return filled_search(self.brief, args, self.restaurants), None
+        elif name == ADD and self.dish is not None:
+            dish = await self.dish(str(args.get("dish_id")))
+            conflict = dish_conflict(self.brief, dish) if dish is not None else None
+            if conflict is not None:
+                return args, _refused(conflict)
+        elif name == PREVIEW:
+            if self.brief.restaurant is not None or self.brief.avoid:
+                cart = (await call("view_cart")).get("cart") or {}
+                if (conflict := cart_conflict(self.brief, cart)) is not None:
+                    return args, _refused(conflict)
+            return held_preview(self.brief, args, budget=self.budget), None
+        return args, None
+
+
+# --- the toolset ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """One call to the server, as the user is shown it."""
+
+    id: str
+    name: str
+    args: dict[str, Any]
+    result: Envelope
+    ms: int
+
+
+@dataclass
+class Progress:
+    """What a turn's calls have come to so far. In an object of its own because pydantic-ai
+    works on copies of a toolset."""
+
+    steps: dict[str, list[Step]] = field(default_factory=dict[str, list[Step]])  # not shown yet
+    previewed: Envelope | None = None  # the preview on screen, if nothing has changed since
+    note: str = ""  # the model's own words to go with it
+    first_search: tuple[dict[str, Any], Envelope] | None = None  # as the model asked for it
+
+
+class DraftDish(BaseModel):
+    dish_id: str = Field(description="Dish id from a search or a menu, e.g. 'D0001'.")
+    quantity: int = Field(1, description="How many, 1-20. Default 1.")
+
+
+@dataclass
+class GenieTools(WrapperToolset[Any]):
+    """The model's tools: every result kept for the stream, the model shown `for_model`.
+
+    A tool that refuses (`ok: false`) is returned as a result, not raised, so the model
+    explains it instead of spending its retry budget on it.
+    """
+
+    call: Call = field(kw_only=True)
+    held: Held = field(default_factory=Held, kw_only=True)
+    trace: Trace | None = field(default=None, kw_only=True)
+    progress: Progress = field(default_factory=Progress, kw_only=True)
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
+        """Every tool as a `sequential` barrier, so one step's calls run one at a time in the
+        model's order (pydantic-ai runs them in parallel otherwise, racing on the cart)."""
+        tools = await super().get_tools(ctx)
+        return {
+            name: dataclasses.replace(
+                tool, tool_def=dataclasses.replace(tool.tool_def, sequential=True)
+            )
+            for name, tool in tools.items()
+        }
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
+    ) -> Any:
+        if name in MODEL_HIDDEN_TOOLS:  # never listed, so never reached; refuse regardless
+            raise ModelRetry(f"Unknown tool name: {name!r}.")
+        if name == DRAFT_ORDER:
+            return await self._draft(ctx.tool_call_id or name, **tool_args)
+        return for_model(name, await self._step(ctx.tool_call_id or name, name, tool_args))
+
+    async def _step(
+        self, call_id: str, name: str, args: dict[str, Any], *, of: str | None = None
+    ) -> Envelope:
+        started = time.perf_counter()
+        asked = args
+        args, refusal = await self.held.check(self.call, name, args)
+        if refusal is not None and self.trace is not None:
+            self.trace.tool(name, ms_since(started), str(refusal["error"]["code"]))
+        result = refusal if refusal is not None else await self.call(name, **args)
+        step = Step(call_id, name, args, result, ms_since(started))
+        self.progress.steps.setdefault(of or call_id, []).append(step)
+        if name == SEARCH and self.progress.first_search is None:
+            self.progress.first_search = (asked, result)
+        if name not in READ_ONLY:
+            shown = name == PREVIEW and result.get("ok") is True
+            self.progress.previewed, self.progress.note = (result if shown else None), ""
+        return result
+
+    async def _draft(
+        self, call_id: str, dishes: list[DraftDish], replace_cart: bool = False, note: str = ""
+    ) -> Envelope:
+        for i, dish in enumerate(dishes):
+            args: dict[str, Any] = {"dish_id": dish.dish_id, "quantity": dish.quantity}
+            if replace_cart and i == 0:
+                args["replace_cart"] = True
+            result = await self._step(f"{call_id}-{i}", ADD, args, of=call_id)
+            if result.get("ok") is not True:
+                return {**result, "not_added": [d.dish_id for d in dishes[i:]]}
+        preview = await self._step(f"{call_id}-{len(dishes)}", PREVIEW, {}, of=call_id)
+        if preview.get("ok") is True:
+            self.progress.note = " ".join(note.split())[:MAX_NOTE]
+        return for_model(PREVIEW, preview)
+
+
+async def _draft_order(
+    dishes: Annotated[
+        list[DraftDish],
+        Field(min_length=1, max_length=MAX_DRAFT_DISHES, description="The dishes to add."),
+    ],
+    replace_cart: Annotated[
+        bool,
+        Field(
+            description="Empty a cart that holds another restaurant's dishes first. Only after "
+            "the user agreed to lose that cart. Default false."
+        ),
+    ] = False,
+    note: Annotated[
+        str,
+        Field(
+            description="One short sentence for the user, in their language, on what you chose "
+            "for them or had to replace, and why. No price or total: the app adds that. Empty if "
+            "they got exactly what they named."
+        ),
+    ] = "",
+) -> dict[str, Any]:
+    """Add dishes to the cart and show the user the preview to confirm, in one step. Use it for
+    every new order once you know the dish ids. If a dish is refused, nothing after it is added
+    and no preview is shown: read why, then go on."""
+    raise NotImplementedError  # `GenieTools` runs it
+
+
+def genie_tools(
+    server: AbstractToolset[Any], *, call: Call, held: Held, trace: Trace
+) -> GenieTools:
+    drafts: FunctionToolset[Any] = FunctionToolset(id="genie")
+    drafts.add_function(_draft_order, name=DRAFT_ORDER, takes_ctx=False)
+    return GenieTools(CombinedToolset([server, drafts]), call=call, held=held, trace=trace)
+
+
+# --- the last line of a turn that shows a preview -----------------------------------------------
+
+
+_CLOSING = {
+    "hinglish": ("Total ₹{total} hai. Order kar doon?", "Isme lagbhag {eta} minute lagenge."),
+    "hindi": ("कुल ₹{total} है। ऑर्डर कर दूँ?", "इसमें लगभग {eta} मिनट लगेंगे।"),
+    "english": (
+        "That comes to ₹{total}. Shall I place the order?",
+        "It should take about {eta} minutes, longer than you asked for.",
+    ),
+}
+
+
+def closing_line(
+    preview: Envelope, notes: Sequence[str], brief: Brief, language: str | None
+) -> str:
+    """What goes under the card: what the user should know first, a late delivery, the total."""
+    order = preview["order_preview"]
+    total, late = _CLOSING[language or "english"]
+    eta = order.get("eta_minutes")
+    said = [n if n[-1] in ".!?।" else f"{n}." for n in notes if n]
+    if brief.max_eta is not None and isinstance(eta, int) and eta > brief.max_eta:
+        said.append(late.format(eta=eta))
+    said.append(total.format(total=f"{order['bill']['total']:,}"))
+    return " ".join(said)
+
+
+def _said(messages: Sequence[ModelMessage]) -> str:
+    """The model's words in this turn: after the user's last message."""
+    words: list[str] = []
+    for message in messages:
+        if isinstance(message, ModelResponse):
+            words += [part.content for part in message.parts if isinstance(part, TextPart)]
+        elif any(isinstance(part, UserPromptPart) for part in message.parts):
+            words.clear()
+    return " ".join(words).strip()
+
+
+@dataclass
+class _Written(StreamedResponse):
+    """A reply written by code, in the shape of a model's. It used no tokens."""
+
+    text: str = field(kw_only=True)
+    at: datetime = field(default_factory=lambda: datetime.now(UTC), kw_only=True)
+
+    async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
+        for event in self._parts_manager.handle_text_delta(
+            vendor_part_id="text", content=self.text
+        ):
+            yield event
+
+    async def close_stream(self) -> None:
+        pass
+
+    @property
+    def model_name(self) -> str:
+        return "twiggy"
+
+    @property
+    def provider_name(self) -> str | None:
+        return None
+
+    @property
+    def provider_url(self) -> str | None:
+        return None
+
+    @property
+    def timestamp(self) -> datetime:
+        return self.at
+
+
+class Closing(WrapperModel):
+    """The model, except that once `line` has something to say, it says that instead. `line` is
+    given what the model has said in this turn."""
+
+    def __init__(self, wrapped: Model, line: Callable[[str], str | None]) -> None:
+        super().__init__(wrapped)
+        self._line = line
+        self.wrote = 0  # replies written here: requests no model was sent
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        said = _said(messages)
+        line = self._line(said)
+        if line is not None:
+            self.wrote += 1
+            line = f" {line}" if said else line
+            yield _Written(model_request_parameters=model_request_parameters, text=line)
+            return
+        async with super().request_stream(
+            messages, model_settings, model_request_parameters, run_context
+        ) as stream:
+            yield stream

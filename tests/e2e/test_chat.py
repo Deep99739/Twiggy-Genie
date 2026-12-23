@@ -160,6 +160,11 @@ def preview_steps(quantity: int = 1) -> list[dict[str, Any]]:
     ]
 
 
+def drafts(*dish_ids: str, note: str = "", **more: Any) -> dict[str, Any]:
+    args = {"dishes": [{"dish_id": d} for d in dish_ids], "note": note, **more}
+    return {"tool_calls": [{"name": "draft_order", "args": args}]}
+
+
 async def previewed(chat: Chat, token: str, quantity: int = 1) -> Turn:
     mock = {"intent": ORDER, "steps": preview_steps(quantity)}
     t = await chat(token, "one mysore masala dosa", mock)
@@ -202,13 +207,14 @@ async def test_a_replacement_is_never_shown_without_a_word(chat: Chat, token: st
     steps = [find, *preview_steps()[:2], {"text": "The total is ₹343."}]
     t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": steps})
     assert len(t.of("preview")) == 1
+    total = "That comes to ₹343. Shall I place the order?"
     assert t.text == (
-        "The total is ₹343. "
-        "I couldn't find “paneer biryani” in Bengaluru, so this is the closest match."
+        "I couldn't find “paneer biryani” in Bengaluru, so this is the closest match. " + total
     )
-    honest = [*steps[:3], {"text": "No paneer biryani is available here, so here is a dosa."}]
-    t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": honest})
-    assert t.text == honest[-1]["text"]
+    honest = "No paneer biryani is available here, so here is a dosa."
+    draft = drafts("D0001", note=honest)
+    t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": [find, draft]})
+    assert t.text == f"{honest} That comes to ₹686. Shall I place the order?"  # two by now
 
 
 async def test_a_reply_that_breaks_off_is_taken_back_and_said_again(
@@ -295,7 +301,7 @@ async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Ord
     assert t.tool_calls == ["add_to_cart", "preview_order"]
     assert [e["ok"] for e in t.of("tool_end")] == [True, True]
     assert all(e["ms"] >= 0 for e in t.of("tool_end"))
-    assert t.text == "Here is your order."
+    assert t.text == "That comes to ₹343. Shall I place the order?"
     # The preview carries the server's real confirmation id (the model never sees it).
     preview = t.of("preview")[0]["preview"]
     assert preview["confirmation_id"].startswith("cnf_")
@@ -304,7 +310,7 @@ async def test_order_flow_stops_at_a_preview(chat: Chat, token: str, orders: Ord
         == 343 + preview["order_preview"]["bill"]["delivery_fee"]
     )
     usage = t.usage
-    assert usage["model_calls"] == 4  # intent + three agent steps
+    assert usage["model_calls"] == 3  # the intent and two steps; the last line is code's
     assert usage["model"] == "mock"
     for key in ("input_tokens", "output_tokens", "cached_input_tokens", "ms", "ttft_ms"):
         assert isinstance(usage[key], int) and usage[key] >= 0, key
@@ -1181,16 +1187,15 @@ async def test_voice_false_is_the_plain_stream(chat: Chat, base_url: str, token:
 async def test_a_503_on_the_primary_model_still_completes_the_turn(
     chat: Chat, token: str, orders: Orders
 ):
-    """The primary model is unavailable for two of the three calls; the fallback serves them
-    (tool calls and the streamed text included) and the turn ends as if nothing happened."""
+    """The primary model is unavailable for one of the calls; the fallback serves it and the
+    turn ends as if nothing happened."""
     steps = preview_steps()
-    steps[0] = {**steps[0], "primary_fails_with": 503}
-    steps[2] = {**steps[2], "primary_fails_with": 503}
+    steps[1] = {**steps[1], "primary_fails_with": 503}
     t = await chat(token, "one mysore masala dosa", {"intent": ORDER, "steps": steps})
     assert t.of("error") == [] and t.of("notice") == []
     assert t.tool_calls == ["add_to_cart", "preview_order"]
     assert [e["ok"] for e in t.of("tool_end")] == [True, True]
     assert [p["stage"] for p in t.of("preview")] == ["confirm"]
-    assert t.text == "Here is your order."
+    assert t.text == "That comes to ₹343. Shall I place the order?"
     assert t.usage["model"] == "mock-fallback"  # the model that served the last call
     assert await orders(token) == []

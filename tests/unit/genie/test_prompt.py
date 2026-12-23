@@ -124,7 +124,7 @@ def test_rules_use_the_real_field_names(fixture: dict[str, Any]):
     for name in (
         "safe_alternatives",
         "preview_order",
-        "max_total",
+        "draft_order",
         "update_cart_item",
         "spice_level",
         "price_band",
@@ -369,22 +369,11 @@ def _rule(p: str, start: str) -> str:
     return p[p.index(start) :].split(" - ", 1)[0]
 
 
-def test_max_total_is_only_a_budget_the_user_states(fixture: dict[str, Any]):
-    """Row 8: the model passed the profile budget as max_total, so preview_order refused
-    and no preview was shown. The server checks the profile budget itself."""
-    rule = _rule(_flat(fixture), "- To order:")
-    assert "Pass max_total only for a budget the user states in the chat" in rule
-    # "A dessert under 150", none there, "you choose": it ordered noodles for ₹228.
-    assert "It holds in every later search (max_price) and preview" in rule
-    assert "never the profile budget" in rule
-
-
 def test_tools_are_called_one_at_a_time(fixture: dict[str, Any]):
     """Row 12: reorder and preview_order in one step ran side by side, so the preview showed
     the old cart while the reply described the usual."""
     rule = _rule(_flat(fixture), "- To order:")
-    assert "Call one tool at a time" in rule
-    assert "preview only after the call that changed the cart has returned" in rule
+    assert "call preview_order once that call has returned" in rule
 
 
 def test_reorder_says_when_it_replaced_another_restaurants_cart(fixture: dict[str, Any]):
@@ -421,7 +410,7 @@ def test_a_built_cart_is_previewed_without_asking_first(fixture: dict[str, Any])
     """Rows 8 and 14, second run: the model built (or offered) a cart, then asked "shall I
     preview it?" instead of calling preview_order, so every yes came one turn late."""
     rule = _rule(_flat(fixture), "- To order:")
-    assert "Once the cart is built, preview it; never ask first" in rule
+    assert "shows the preview; never ask before it" in rule
 
 
 def test_restaurants_are_named_only_as_a_tool_names_them(fixture: dict[str, Any]):

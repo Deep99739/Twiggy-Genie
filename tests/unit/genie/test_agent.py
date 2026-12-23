@@ -23,12 +23,12 @@ from twiggy.core.live import Subscription
 from twiggy.genie.agent import (  # pyright: ignore[reportPrivateUsage]
     _agent,
     _Previous,
-    _Tools,
     _Turn,
     already_placed_on_no,
     language_hint,
 )
 from twiggy.genie.intent import FALLBACK_INTENT
+from twiggy.genie.toolset import GenieTools
 
 CALLS = [("add_to_cart", {"dish_id": "D0001"}), ("add_to_cart", {"dish_id": "D0002"})]
 
@@ -111,13 +111,13 @@ async def test_without_the_switch_the_two_calls_overlap():
 async def test_the_turns_toolset_runs_tool_calls_one_at_a_time():
     for streamed in (True, False):
         recorder = Recorder()
-        tools = _Tools(definitions(Recorder()), call=recorder.call)
+        tools = GenieTools(definitions(Recorder()), call=recorder.call)
         await run(tools, streamed=streamed)
         assert recorder.log == SEQUENTIAL, streamed
 
 
 async def test_every_tool_the_model_sees_is_marked_sequential():
-    tools = _Tools(definitions(Recorder()), call=Recorder().call)
+    tools = GenieTools(definitions(Recorder()), call=Recorder().call)
     seen: dict[str, bool] = {}
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -215,6 +215,8 @@ async def test_an_allergen_saved_from_the_chat_wakes_the_live_stream(
         model=None,
         intent_model=None,
         sessionmaker=sessionmaker,
+        turn_id="turn_t",
+        trace_id="tw_0123456789",
     )
     changes = Subscription(turn.user_id)
     try:

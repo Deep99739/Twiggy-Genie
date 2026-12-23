@@ -122,6 +122,13 @@ async def renew(session: AsyncSession, turn_id: str, trace: dict[str, Any]) -> b
     return await _while_running(session, turn_id, trace=trace)
 
 
+async def note_brief(session: AsyncSession, turn_id: str, brief: dict[str, Any]) -> None:
+    """Store what the chat's order brief is after this message, at once: it was said, whatever
+    becomes of the reply."""
+    await session.execute(update(ChatTurn).where(ChatTurn.id == turn_id).values(brief=brief))
+    await session.commit()
+
+
 async def note_placement(session: AsyncSession, turn_id: str, start: dict[str, Any]) -> bool:
     """Store that an order is about to be placed (`start`, the call's `tool_start`). Only when
     this is True may the call be made."""

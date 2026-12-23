@@ -6,7 +6,6 @@ the dish was missing or ruled out, so the explanation does not have to depend on
 """
 
 import re
-from collections.abc import Sequence
 from typing import Any
 
 MAX_NAME = 60
@@ -28,26 +27,19 @@ def _asked_for(args: dict[str, Any]) -> str:
     return "what you asked for"
 
 
-def swap_note(events: Sequence[dict[str, Any]], *, city: str) -> str | None:
-    """The sentence a turn still owes the user, or None.
+def swap_note(
+    first_search: tuple[dict[str, Any], dict[str, Any]] | None, said: str, *, city: str
+) -> str | None:
+    """The sentence that a preview still owes the user, or None.
 
-    Only the turn's first search counts: it is for what the user asked, and any later one
-    looks for a replacement.
+    `first_search` is the turn's first search, its arguments and its result: it is for what the
+    user asked, and any later one looks for a replacement. `said` is Genie's own words so far.
     """
-    if not any(e["type"] == "preview" for e in events):
+    if first_search is None or _EXPLAINED.search(said):
         return None
-    if _EXPLAINED.search("".join(e["delta"] for e in events if e["type"] == "text")):
-        return None
-    start = next(
-        (e for e in events if e["type"] == "tool_start" and e["name"].startswith("search_")), None
-    )
-    if start is None:
-        return None
-    end = next((e for e in events if e["type"] == "tool_end" and e["id"] == start["id"]), None)
-    result = end.get("result") if end is not None else None
-    messages = result.get("messages") if isinstance(result, dict) else None
-    codes = {m.get("code") for m in messages or [] if isinstance(m, dict)}
-    asked = _asked_for(start["input"])
+    args, result = first_search
+    codes = {m.get("code") for m in result.get("messages") or [] if isinstance(m, dict)}
+    asked = _asked_for(args)
     if "all_matches_blocked" in codes:
         # It does not say that this one is safe: the card carries what could not be checked.
         return f"Nothing for {asked} fits your diet and allergies, so I picked something else."

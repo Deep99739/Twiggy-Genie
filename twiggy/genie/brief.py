@@ -1,0 +1,349 @@
+"""What the user has asked for so far in a chat: one typed brief that every step is held to.
+
+"A dessert under 150, only from Dosa Junction 7", then "you choose": a model that reads the
+second message on its own picks something for ₹399 from somewhere else. So each message is
+merged into a saved brief (`merge`), and code applies it: the first search of a turn carries
+it (`filled_search`), a dish that breaks it is not added (`dish_conflict`), and the preview is
+held to its price limit. The model is told what stands (`note`) but cannot change it.
+
+Who decides what:
+
+- The words are read by the same reader that search uses (`read_request`), so the brief and
+  a search never disagree about "300 ke andar".
+- The intent model only fills in what that reader cannot see (a dish's name, "four hundred"),
+  and proposes what a message takes back (`Intent.drops`). A dish it names must be in the
+  message, and an allergen is never dropped on its word.
+- A new dish keeps the limits and forgets what was about the old dish (its quantity, how
+  spicy, vegetarian) and the restaurant, unless the user said only that one would do. A dish
+  named in answer to a question ("masala or plain?") is still the same request.
+- "Only from there" ends when the user says so: another place, anywhere, or a plain yes to one
+  Genie named. "You choose" is not that. It holds for a place this service does not have, too.
+- An order ends the brief: the next request starts afresh (the caller does this).
+
+The saved profile is not in here. The server enforces it whatever was said.
+"""
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from twiggy.core.catalog import read_request
+from twiggy.core.policy import normalize_allergens
+from twiggy.core.query_limits import CHOOSE_FOR_ME
+from twiggy.db.models import Dish, Restaurant
+from twiggy.genie.confirm import classify_reply
+from twiggy.genie.intent import Intent
+
+ABOUT_FOOD = frozenset({"order", "edit_cart", "checkout", "reorder", "question"})
+
+_ONLY = re.compile(
+    r"\bonly\s+(?:from|at|there)\b|\b(?:from|at)\s[^.;!?]*\bonly\b|\bnowhere\s+else\b"
+    r"|\bno\s+other\s+(?:place|restaurant)\b|\bnot\s+(?:from\s+)?anywhere\s+else\b|\bsirf\b",
+    re.IGNORECASE,
+)
+_EACH = re.compile(
+    r"\b(?:each|apiece|per\s+(?:dish|person|head|plate|piece|item))\b", re.IGNORECASE
+)
+_ANY_PRICE = re.compile(
+    r"\b(?:price|budget|cost|money)\b[^.;!?]*\b(?:does\s*n['\u2019]?o?t\s+matter|no\s+(?:issue|bar))"
+    r"|\bforget\s+(?:about\s+)?(?:the|my)\s+(?:price|budget|limit)\b"
+    r"|\bany\s+(?:price|budget)\b|\bno\s+(?:price|budget)?\s*limit\b",
+    re.IGNORECASE,
+)
+_ANYWHERE = re.compile(
+    r"\bany\s*where\b(?!\s+(?:but|except|else\s+but))|\bsome\s*where\s+else\b"
+    r"|\b(?:any|another|some)\s+(?:other\s+)?(?:place|restaurant)\b",
+    re.IGNORECASE,
+)
+# What Genie says when the restaurant asked for will not do.
+_UNAVAILABLE = re.compile(
+    r"\b(?:closed|unavailable|not\s+(?:open|available|found)|no\s+(?:such|restaurant)|instead"
+    r"|(?:could|can|does|is|do|are)(?:n['\u2019]t|\s*not))\b",
+    re.IGNORECASE,
+)
+_YES = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|haan)\b", re.IGNORECASE)
+_BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNORECASE)
+# "from Moonlight Tiffin Room": a name, for when the intent model did not read the message.
+_FROM_NAME = re.compile(
+    r"\b(?:from|at|From|At)\s+([A-Z][\w'\u2019&]*(?:\s+[A-Z0-9][\w'\u2019&]*)*)"
+)
+_RUPEES = re.compile(r"₹\s*(\d[\d,]*)")
+_WORDS = re.compile(r"\w+")
+
+
+class Place(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str = ""  # empty: no restaurant here has this name
+    name: str
+
+
+class Brief(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    dish: str | None = None  # in the user's words
+    quantity: int | None = None
+    restaurant: Place | None = None
+    only: bool = False  # no other restaurant will do
+    not_from: tuple[Place, ...] = ()
+    max_price: int | None = None
+    each: bool = False  # the limit is for each dish, not for the order
+    max_eta: int | None = None
+    min_spice: int | None = None
+    max_spice: int | None = None
+    veg: bool = False
+    jain: bool = False
+    avoid: tuple[str, ...] = ()  # allergens to leave out of this order; not in the profile
+
+    def stored(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_defaults=True)
+
+    @classmethod
+    def from_stored(cls, data: Any) -> "Brief":
+        try:
+            return cls.model_validate(data or {})
+        except ValidationError:
+            return cls()
+
+
+# --- merging a message ------------------------------------------------------------------------
+
+
+def merge(
+    brief: Brief, text: str, intent: Intent, restaurants: Sequence[Restaurant], *, asked: str = ""
+) -> Brief:
+    """`brief` after the user's message `text`. `asked` is what Genie said right before it, if
+    that was a question or an offer."""
+    if intent.kind not in ABOUT_FOOD:
+        return brief
+    read = read_request(text, restaurants)
+    words = set(_WORDS.findall(text.lower()))
+    dish = _named_in(text, intent.dish) if intent.has_target else None
+    agreed = bool(asked) and _YES.match(text) is not None and _BUT.search(text) is None
+    agreed = agreed or (bool(asked) and classify_reply(text) == "yes")
+    new: dict[str, Any] = {}
+
+    if intent.kind == "reorder" or (dish and intent.kind == "order"):
+        new.update(dish=dish, min_spice=None, max_spice=None, veg=False, jain=False)
+        if not asked:
+            new["quantity"] = None
+            if not brief.only:
+                new["restaurant"] = None
+    if intent.quantity is not None and intent.quantity > 0:
+        new["quantity"] = intent.quantity
+
+    # Where from.
+    named = _place(read.named) if read.named is not None else None
+    only = _ONLY.search(text) is not None
+    if named is None and only:
+        named = _unknown_place(text, intent.restaurant)
+    offered = _offers_another(asked, brief.restaurant, restaurants)
+    if named is not None:
+        new.update(restaurant=named, only=only)
+    elif only and brief.restaurant is not None:
+        new.update(restaurant=brief.restaurant, only=True)
+    elif (
+        _ANYWHERE.search(text)
+        or "restaurant" in intent.drops
+        or (offered and agreed)
+        or (offered and not brief.only and words & CHOOSE_FOR_ME)
+    ):
+        new.update(restaurant=None, only=False)
+    refused = {p.id: p for p in (*brief.not_from, *map(_place, read.left_out))}
+    if named is not None:
+        refused.pop(named.id, None)
+    new["not_from"] = tuple(refused.values())
+
+    # How much, how soon, how hot.
+    price = read.limits.max_price if read.limits.max_price is not None else intent.max_total
+    if price is not None:
+        new.update(max_price=price, each=_EACH.search(text) is not None)
+    elif _ANY_PRICE.search(text) or "price" in intent.drops:
+        new.update(max_price=None, each=False)
+    elif agreed and brief.max_price is not None:
+        count = 1 if brief.each else brief.quantity or 1
+        new["max_price"] = max([brief.max_price, *(n * count for n in _prices(asked))])
+    eta = read.limits.max_eta if read.limits.max_eta is not None else intent.max_eta_minutes
+    if eta is not None:
+        new["max_eta"] = eta
+    elif "time" in intent.drops:
+        new["max_eta"] = None
+    if read.spice.minimum is not None or read.spice.maximum is not None:
+        new.update(min_spice=read.spice.minimum, max_spice=read.spice.maximum)
+    elif "spice" in intent.drops:
+        new.update(min_spice=None, max_spice=None)
+
+    # What must not be in it.
+    if read.diet.veg_only:
+        new["veg"] = True
+    if read.diet.jain_only:
+        new["jain"] = True
+    excluded = set(read.diet.exclude)
+    wanted = set(normalize_allergens([dish])[0]) if dish else set[str]()
+    new["avoid"] = tuple(sorted((set(brief.avoid) - wanted) | excluded))
+    return brief.model_copy(update=new)
+
+
+def _unknown_place(text: str, name: str | None) -> Place | None:
+    """A restaurant the user named that is not one of ours."""
+    if name and _named_in(text, name):
+        return Place(name=" ".join(name.split()))
+    found = _FROM_NAME.search(text)
+    return Place(name=found[1]) if found else None
+
+
+def _offers_another(asked: str, wanted: Place | None, restaurants: Sequence[Restaurant]) -> bool:
+    """Whether Genie's question was about ordering from somewhere else than `wanted`."""
+    if not asked or wanted is None:
+        return False
+    found = read_request(asked, restaurants)
+    named = [r for r in (found.named, *found.not_searched) if r is not None]
+    return any(r.id != wanted.id for r in named) or _UNAVAILABLE.search(asked) is not None
+
+
+def _place(restaurant: Restaurant) -> Place:
+    return Place(id=restaurant.id, name=restaurant.name)
+
+
+def _named_in(text: str, dish: str | None) -> str | None:
+    """`dish` if the message really has those words."""
+    words = _WORDS.findall((dish or "").lower())
+    return " ".join(words) if words and set(words) <= set(_WORDS.findall(text.lower())) else None
+
+
+def _prices(text: str) -> list[int]:
+    return [int(found.replace(",", "")) for found in _RUPEES.findall(text)]
+
+
+# --- applying it ------------------------------------------------------------------------------
+
+
+def dish_conflict(brief: Brief, dish: Dish) -> str | None:
+    """Why `dish` is not what the user asked for in this chat, for the model to act on."""
+    refused = next((p for p in brief.not_from if p.id == dish.restaurant_id), None)
+    unwanted = sorted(set(brief.avoid) & set(dish.allergens))
+    if brief.restaurant is not None and dish.restaurant_id != brief.restaurant.id:
+        why = f"is not from {brief.restaurant.name}, where the user asked to order"
+        why += " and nowhere else" if brief.only else ""
+    elif refused is not None:
+        why = f"is from {refused.name}, which the user asked to avoid"
+    elif unwanted:
+        why = f"contains {_spoken(unwanted)}, which the user asked to leave out"
+    elif brief.veg and dish.veg_type != "veg":
+        why = "is not vegetarian, which the user asked for"
+    elif brief.jain and not dish.jain_friendly:
+        why = "is not Jain-friendly, which the user asked for"
+    else:
+        return None
+    return (
+        f"{dish.name} {why}. Nothing was added. Find a dish that fits. If there is none, say so "
+        "and ask whether another one is fine, naming one."
+    )
+
+
+def cart_conflict(brief: Brief, cart: Mapping[str, Any]) -> str | None:
+    """The same for what is already in a cart, by where it is from and what must not be in it.
+    Not by "vegetarian": that was said of one dish, and another may be there on purpose. A
+    group's dishes are each guest's own business."""
+    place = cart.get("restaurant") or {}
+    lines = [line for line in cart.get("lines") or [] if not line.get("for_group_member")]
+    if not lines:
+        return None
+    wanted = brief.restaurant
+    if wanted is not None and place.get("id") != wanted.id:
+        return (
+            f"The cart holds dishes from {place.get('name')}, and the user asked to order from "
+            f"{wanted.name}. No preview was made. Say so, and ask what they would like to do."
+        )
+    for line in lines:
+        if unwanted := sorted(set(brief.avoid) & set(line.get("allergens") or [])):
+            return (
+                f"{line.get('name')} is in the cart and contains {_spoken(unwanted)}, which the "
+                "user asked to leave out. No preview was made. Take it out, or ask them."
+            )
+    return None
+
+
+def filled_search(
+    brief: Brief, args: Mapping[str, Any], restaurants: Sequence[Restaurant]
+) -> dict[str, Any]:
+    """A `search_restaurants` call's arguments, with what stands and the model left out."""
+    out = dict(args)
+    query = str(out.get("query") or "")
+    read = read_request(query, restaurants)
+    if brief.restaurant is not None and brief.restaurant.id and read.named is None:
+        query = f"{query} from {brief.restaurant.name}"
+    if missing := [tag for tag in brief.avoid if tag not in read.diet.exclude]:
+        query = f"{query} without {' and '.join(tag.replace('_', ' ') for tag in missing)}"
+    if query.strip():
+        out["query"] = query.strip()
+    if read.limits.max_price is None:
+        _at_most(out, "max_price", brief.max_price)
+    if read.limits.max_eta is None:
+        _at_most(out, "max_eta_minutes", brief.max_eta)
+    levels = ("min_spice_level", "max_spice_level")
+    if read.spice.minimum is read.spice.maximum is None and all(out.get(n) is None for n in levels):
+        given = zip(levels, (brief.min_spice, brief.max_spice), strict=True)
+        out.update({name: level for name, level in given if level is not None})
+    if brief.veg:
+        out["veg_only"] = True
+    return out
+
+
+def held_preview(brief: Brief, args: Mapping[str, Any], *, budget: int | None) -> dict[str, Any]:
+    """A `preview_order` call's arguments. The user's limit is always sent. One the user did not
+    give is not, when it is only the profile's `budget`: the server checks that itself, and
+    asks for a second yes."""
+    out = dict(args)
+    if brief.max_price is not None and not brief.each:
+        _at_most(out, "max_total", brief.max_price)
+    elif out.get("max_total") == budget:
+        out.pop("max_total", None)
+    return out
+
+
+def _at_most(args: dict[str, Any], name: str, limit: int | None) -> None:
+    given = args.get(name)
+    if limit is not None:
+        args[name] = min(given, limit) if isinstance(given, int) else limit
+
+
+def _spoken(tags: Sequence[str]) -> str:
+    return ", ".join(tag.replace("_", " ") for tag in tags)
+
+
+def standing(brief: Brief) -> str:
+    """What stands, in a few words; empty if nothing does."""
+    parts: list[str] = []
+    if brief.dish:
+        count = f"{brief.quantity} × " if brief.quantity else ""
+        parts.append(f"{count}“{brief.dish}”")
+    if brief.restaurant is not None:
+        parts.append(f"{'only ' if brief.only else ''}from {brief.restaurant.name}")
+    if brief.not_from:
+        parts.append(f"nothing from {', '.join(p.name for p in brief.not_from)}")
+    if brief.max_price is not None:
+        parts.append(f"at most ₹{brief.max_price:,} {'for each dish' if brief.each else 'in all'}")
+    if brief.max_eta is not None:
+        parts.append(f"delivered within {brief.max_eta} minutes")
+    if brief.min_spice is not None or brief.max_spice is not None:
+        parts.append(f"spice level {brief.min_spice or 1} to {brief.max_spice or 5}")
+    if brief.veg or brief.jain:
+        parts.append("Jain-friendly" if brief.jain else "vegetarian")
+    if brief.avoid:
+        parts.append(f"without {_spoken(brief.avoid)}")
+    return "; ".join(parts)
+
+
+def note(brief: Brief) -> str | None:
+    """The same, for the model of a turn."""
+    stands = standing(brief)
+    if not stands:
+        return None
+    return (
+        f"What the user has asked for in this chat, still standing: {stands}. The app "
+        'holds every order to it, even after "you choose" or "anything". If nothing fits, add '
+        "nothing: say so, name the closest dish with its price, and ask if they want it instead."
+    )
