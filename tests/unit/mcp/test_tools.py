@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
 from tests.support import Clock, find_dish
+from tests.unit.mcp.test_envelope import without_reference
 from twiggy.config import get_settings
 from twiggy.core import cart, catalog, groups, orders, quotes
 from twiggy.core.audit import list_audit
@@ -534,15 +535,7 @@ async def test_validation_error_inside_core_is_internal_error_and_rolls_back(
     with caplog.at_level(logging.ERROR):
         out = await run("cancel_order", {"order_id": order["order_id"]})
     # Not invalid_input: the caller's arguments were fine; the server failed.
-    assert out == {
-        "ok": False,
-        "error": {
-            "code": "internal_error",
-            "message": "Something went wrong on our side. Try again.",
-            "severity": "recoverable",
-        },
-        "messages": [],
-    }
+    assert without_reference(out) == INTERNAL
     assert any(r.exc_info for r in caplog.records)  # logged server-side, with the traceback
     # cancel_order had flushed cancelled_at before the view failed: rolled back.
     async with sessionmaker() as s:
@@ -575,8 +568,8 @@ async def test_run_tool_never_raises(run: Run, caplog: pytest.LogCaptureFixture)
     with caplog.at_level(logging.ERROR):
         unhashable = await run(["add_to_cart"], {})  # type: ignore[arg-type]
         exploding = await run("view_cart", _ExplodingArgs(a=1))
-    assert unhashable == INTERNAL
-    assert exploding == INTERNAL
+    assert without_reference(unhashable) == INTERNAL
+    assert without_reference(exploding) == INTERNAL
     assert any(r.exc_info for r in caplog.records)
 
 
@@ -638,6 +631,13 @@ async def test_audit_records_internal_errors(
         ("track_order", "error", "internal_error"),
     ]
     assert events[-2].detail["args"] == {"order_id": order["order_id"]}
+    assert events[-2].detail["reference"].startswith("err_")
+
+
+async def test_the_answer_and_the_audit_row_share_a_reference(run: Run, veg: Ctx):
+    out = await run("list_orders", {}, now=lambda: NAIVE_NOW)
+    (event,) = await list_audit(veg)
+    assert event.detail["reference"] == out["error"]["details"]["reference"]
 
 
 async def test_one_audit_row_per_call(run: Run, sessionmaker: async_sessionmaker[AsyncSession]):
@@ -790,9 +790,18 @@ async def test_an_old_or_used_limit_is_not_brought_up(run: Run, veg_dish: str, c
     assert not any(m["code"] == "above_search_limit" for m in preview["messages"])
 
 
-async def test_an_allergy_named_in_a_search_is_remembered(run: Run):
+@pytest.mark.parametrize(
+    "query",
+    [
+        "dinner for my son, he is allergic to dairy",
+        "avoid Biryani Hub 96 and dairy",  # the restaurant's name is part of how it reads
+    ],
+)
+async def test_an_allergy_named_in_a_search_is_remembered(run: Run, query: str):
     """It is not in the saved profile, so only the search knew of it."""
-    await run("search_restaurants", {"query": "dinner for my son, he is allergic to dairy"})
+    await run("search_restaurants", {"query": query})
+    for _ in range(31):  # searches that say nothing do not push it out
+        await run("search_restaurants", {})
     menu = await run("get_menu", {"restaurant_id": "R017"})
     fits = [d for d in menu["dishes"] if d["compatible"]]
     safe = next(d for d in fits if "dairy" not in d["allergens"])

@@ -725,15 +725,17 @@ async def run_tool(
     now: Callable[[], datetime],
     *,
     via: Via = "agent",
+    trace: str | None = None,
 ) -> dict[str, Any]:
     """Run one tool call for `user_id` and return its envelope as a JSON-ready dict.
 
     Never raises (cancellation aside): anything unexpected, wherever it happens, becomes
     an `internal_error` envelope. An unknown tool is `not_found` and is not audited: its
-    name is caller-controlled text with no tool behind it.
+    name is caller-controlled text with no tool behind it. `trace` is the reference of the
+    Genie reply the call belongs to; it is kept in the audit row.
     """
     try:
-        return await _run_tool(sessionmaker, user_id, name, raw, now, via)
+        return await _run_tool(sessionmaker, user_id, name, raw, now, via, trace)
     except Exception as e:
         return dump(fail_internal(Envelope, e))
 
@@ -745,6 +747,7 @@ async def _run_tool(
     raw: Any,
     now: Callable[[], datetime],
     via: Via,
+    trace: str | None,
 ) -> dict[str, Any]:
     tool = TOOLS_BY_NAME.get(name)
     if tool is None:
@@ -756,6 +759,8 @@ async def _run_tool(
         return dump(fail(Envelope, unknown))
 
     detail: dict[str, Any] = {"tool": tool.name}
+    if trace is not None:
+        detail["trace"] = trace
     try:
         args = tool.input.model_validate(raw)
     except ValidationError as e:
@@ -781,6 +786,8 @@ async def _run_tool(
         done = _Done(fail_internal(tool.output, e), "error", "internal_error")
         result = dump(done.envelope)
 
+    if done.code == "internal_error":
+        detail["reference"] = result["error"]["details"]["reference"]
     await _audit(sessionmaker, user_id, done, detail, now)
     return result
 

@@ -1,4 +1,6 @@
 import json
+import re
+from typing import Any
 
 import jsonschema
 import pytest
@@ -18,11 +20,18 @@ CART = CartView(
     eta_minutes=None,
     item_count=0,
 )
-INTERNAL = {
+INTERNAL: dict[str, object] = {
     "code": "internal_error",
     "message": "Something went wrong on our side. Try again.",
     "severity": "recoverable",
 }
+
+
+def without_reference(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` without its reference, which is new each time, once it looks like one."""
+    error = dict(out["error"])
+    assert re.fullmatch(r"err_[0-9a-f]{10}", error.pop("details")["reference"])
+    return {**out, "error": error}
 
 
 class CartEnvelope(Envelope):
@@ -64,7 +73,7 @@ def test_ok_and_fail():
         "messages": [],
     }
     leak = dump(fail(CartEnvelope, RuntimeError("asyncpg: connection refused at 10.0.0.3")))
-    assert leak["error"] == INTERNAL
+    assert without_reference(leak)["error"] == INTERNAL
 
 
 def test_schema_is_a_flat_object():
@@ -238,13 +247,13 @@ def test_validation_error_for_a_missing_field_names_it():
 def test_value_error_becomes_internal_error_without_leaking_its_text():
     err = ValueError("now() returned a naive datetime: 2026-12-21 10:00:00")
     out = dump(fail(CartEnvelope, err))
-    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    assert without_reference(out) == {"ok": False, "error": INTERNAL, "messages": []}
     assert "naive" not in json.dumps(out)
 
 
 def test_unexpected_exception_text_never_appears_anywhere():
     out = dump(fail(CartEnvelope, KeyError("postgres://user:pw@db.internal/twiggy")))
-    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    assert without_reference(out) == {"ok": False, "error": INTERNAL, "messages": []}
     assert "postgres" not in json.dumps(out)
 
 
@@ -261,17 +270,26 @@ def test_error_body_shape():
 def test_fail_with_an_unknown_domain_code_is_internal_error_not_a_crash():
     err = DomainError("made_up_code", "whatever")  # type: ignore[arg-type]
     out = dump(fail(CartEnvelope, err))
-    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    assert without_reference(out) == {"ok": False, "error": INTERNAL, "messages": []}
 
 
 def test_fail_with_unserialisable_details_is_internal_error_not_a_crash():
     err = DomainError("not_found", "Missing", details={"x": object()})
     out = dump(fail(CartEnvelope, err))
-    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    assert without_reference(out) == {"ok": False, "error": INTERNAL, "messages": []}
 
 
 def test_fail_internal_never_maps_a_validation_error_to_invalid_input():
     err = _validation_error({"lines": "nope"})
     out = dump(fail_internal(CartEnvelope, err))
-    assert out == {"ok": False, "error": INTERNAL, "messages": []}
+    assert without_reference(out) == {"ok": False, "error": INTERNAL, "messages": []}
     _assert_matches_schema(CartEnvelope, out)
+
+
+def test_the_reference_in_the_answer_is_in_the_log(caplog: pytest.LogCaptureFixture):
+    first, second = (
+        dump(fail_internal(CartEnvelope, RuntimeError("boom")))["error"]["details"]["reference"]
+        for _ in range(2)
+    )
+    assert first != second
+    assert first in caplog.text and second in caplog.text

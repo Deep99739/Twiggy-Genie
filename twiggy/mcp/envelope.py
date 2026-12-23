@@ -9,6 +9,7 @@ Pure Pydantic: no transport imports, so the API layer can share it.
 """
 
 import logging
+import secrets
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -61,11 +62,13 @@ def fail[E: Envelope](model: type[E], err: Exception) -> E:
 def fail_internal[E: Envelope](model: type[E], err: BaseException) -> E:
     """An `internal_error` envelope for `err`, whatever its type, logged with its traceback.
 
+    The answer carries a reference that is also in the log line and the audit row, so a
+    user's "it said err_1a2b3c4d5e" leads straight to what went wrong.
+
     For failures that are the server's fault even when they look like something else, such
     as a `ValidationError` raised while building a view model: that is not bad input.
     """
-    logger.error("unexpected error in tool call", exc_info=err)
-    return model(ok=False, error=_internal(), messages=[])
+    return model(ok=False, error=_internal("unexpected error in tool call", err), messages=[])
 
 
 def dump(env: Envelope) -> dict[str, Any]:
@@ -83,8 +86,15 @@ def dump(env: Envelope) -> dict[str, Any]:
     return out
 
 
-def _internal() -> ErrorBody:
-    return ErrorBody(code="internal_error", message=INTERNAL_ERROR_MESSAGE, severity="recoverable")
+def _internal(what: str, err: BaseException) -> ErrorBody:
+    reference = f"err_{secrets.token_hex(5)}"
+    logger.error("%s [%s]", what, reference, exc_info=err)
+    return ErrorBody(
+        code="internal_error",
+        message=INTERNAL_ERROR_MESSAGE,
+        severity="recoverable",
+        details={"reference": reference},
+    )
 
 
 def _error_body(err: Exception) -> ErrorBody:
@@ -96,8 +106,7 @@ def _error_body(err: Exception) -> ErrorBody:
             body.model_dump(mode="json")  # details must serialise, or dump() would raise later
         except Exception as bad:
             # An unknown code or unserialisable details is a server bug, not the caller's.
-            logger.error("malformed DomainError %r", err.code, exc_info=bad)
-            return _internal()
+            return _internal(f"malformed DomainError {err.code!r}", bad)
         return body
     if isinstance(err, ValidationError):
         # Only the path and pydantic's message: input values may be huge or sensitive.
@@ -111,5 +120,4 @@ def _error_body(err: Exception) -> ErrorBody:
             severity="recoverable",
             details={"errors": errors},
         )
-    logger.error("unexpected error in tool call", exc_info=err)
-    return _internal()
+    return _internal("unexpected error in tool call", err)

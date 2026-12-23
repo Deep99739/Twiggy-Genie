@@ -28,6 +28,7 @@ elicitation, see `twiggy.mcp.elicit`), and preview_order carries an MCP Apps wid
 """
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -38,7 +39,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.resources.types import TextResource
 from fastmcp.server.auth import AccessToken
-from fastmcp.server.dependencies import get_access_token, get_context
+from fastmcp.server.dependencies import get_access_token, get_context, get_http_headers
 from fastmcp.tools.base import InputRequiredToolResult, Tool, ToolResult
 from fastmcp.utilities.mime import UI_MIME_TYPE
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -94,6 +95,9 @@ CORS_ALLOW_HEADERS = [
 ]
 CORS_EXPOSE_HEADERS = ["mcp-session-id"]
 CORS_METHODS = ["GET", "POST", "DELETE", "OPTIONS"]
+
+TRACE_HEADER = "x-twiggy-trace"
+TRACE_ID = re.compile(r"tw_[A-Za-z0-9_-]{6,24}")
 
 # The MCP Apps view of preview_order's result: self-contained HTML, no external requests.
 ORDER_PREVIEW_URI = "ui://twiggy/order-preview.html"
@@ -325,6 +329,7 @@ class RegistryTool(Tool):
             arguments,
             self._runtime.now,
             via="genie" if genie else "agent",
+            trace=_trace(get_http_headers()) if genie else None,
         )
 
     async def _place_order(self, user_id: str, arguments: dict[str, Any]) -> ToolResult:
@@ -361,6 +366,12 @@ class RegistryTool(Tool):
                 # The asking call rolled back, so nothing was ordered; say so plainly.
                 return _result(dump(fail_internal(Envelope, err)))
         return _result(envelope)
+
+
+def _trace(headers: Mapping[str, str]) -> str | None:
+    """The reference of the Genie reply this call belongs to (see `twiggy.trace`)."""
+    value = headers.get(TRACE_HEADER, "")
+    return value if TRACE_ID.fullmatch(value) else None
 
 
 def _result(envelope: dict[str, Any]) -> ToolResult:

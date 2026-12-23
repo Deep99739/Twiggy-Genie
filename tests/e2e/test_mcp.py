@@ -14,6 +14,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from mcp_types import CallToolResult, TextContent
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.e2e.conftest import (
@@ -29,6 +30,7 @@ from tests.e2e.conftest import (
     run_server,
     wait_until,
 )
+from twiggy.db.models import AuditEvent
 from twiggy.mcp.server import MCP_MAX_BODY_BYTES
 from twiggy.mcp.tools import TOOLS, TOOLS_BY_NAME
 
@@ -487,3 +489,26 @@ def _rpc_result(r: httpx.Response) -> dict[str, Any]:
         data = [ln[5:].strip() for ln in r.text.splitlines() if ln.startswith("data:")]
         return json.loads(data[-1])["result"]
     return r.json()["result"]
+
+
+@local_only
+async def test_only_genies_calls_carry_a_trace(
+    base_url: str,
+    mint_internal: MintInternal,
+    sessionmaker: async_sessionmaker[AsyncSession],
+):
+    """A reply's reference is kept with its tool calls; a stranger cannot write one."""
+    user = (await post_token(base_url, VEG)).json()
+    trace = {"x-twiggy-trace": "tw_0123456789"}
+    genie = mint_internal(user["user_id"], datetime.now(UTC))
+    for token, headers in (
+        (genie, trace),
+        (genie, {"x-twiggy-trace": "tw_<script>"}),
+        (user["token"], trace),
+    ):
+        transport = StreamableHttpTransport(f"{base_url}/mcp", auth=token, headers=headers)
+        async with Client(transport, timeout=30) as client:
+            await client.call_tool("view_cart", {})
+    async with sessionmaker() as s:
+        rows = await s.scalars(select(AuditEvent).order_by(AuditEvent.at, AuditEvent.id))
+        assert [row.detail.get("trace") for row in rows] == ["tw_0123456789", None, None]
