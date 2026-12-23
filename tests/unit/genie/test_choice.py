@@ -133,6 +133,29 @@ def test_a_group_order_is_closed_when_the_user_says_so(text: str):
 
 
 def test_a_group_order_is_not_closed_by_a_mood():
-    for text in ("kuch chatpata khaane ka man hai", "who has added what?", "yes"):
+    for text in (
+        "kuch chatpata khaane ka man hai",
+        "who has added what?",
+        "yes",
+        "don't lock it yet",
+        "is everyone done?",
+        "wait, do not close the group order",
+        "abhi band mat karo",
+        "what is the final price of the dosa",
+    ):
         assert not may_lock(text, asked=False)
-    assert may_lock("yes", asked=True)
+    assert may_lock("yes", asked=True) and not may_lock("no, not yet", asked=True)
+    assert may_lock("can you close the group order?", asked=False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "don't add it",
+        "do not order that one",
+        "I don't want you to choose",
+        "wait, that one is dear",
+    ],
+)
+def test_a_refusal_is_not_a_pick(text: str):
+    assert not adds(text, offered=True, asked=True)

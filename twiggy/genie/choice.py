@@ -43,7 +43,7 @@ _TAKES_IT = re.compile(
     re.IGNORECASE,
 )
 _NOT_THAT = re.compile(
-    r"\b(?:but|no|not|nahi|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao))\b",
+    r"\b(?:but|no|not|nahi|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao)|dont|mat|wait|later)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
 
@@ -56,15 +56,24 @@ SUGGEST = (
 
 
 _CLOSES_GROUP = re.compile(
-    r"\b(?:lock|close|finish|wrap\s+up|end|done|final\w*|checkout|check\s+out)\b"
+    r"\b(?:lock|close|finish|finali[sz]e|end|wrap\s+up)\b[^.?!]{0,20}\b(?:it|group|order|cart|this|up)\b"
     r"|\beveryone(?:['\u2019]?s|\s+is|\s+has)?\s+(?:in|done|added|ready|chosen|picked)\b"
-    r"|\bgroup\b[^.?!]*\b(?:order|place|preview)\b|\b(?:band|khatam)\s+kar",
+    r"|\bwe(?:['\u2019]?re|\s+are)\s+(?:all\s+)?(?:done|ready|set)\b|\b(?:band|khatam)\s+kar",
     re.IGNORECASE,
 )
+_REFUSES = re.compile(
+    r"\b(?:do\s+not|dont|not|never|no|wait|hold\s+on|later|nahi|nahin|nhi|mat|ruko|abhi\s+nahi)\b"
+    r"|n['\u2019]t\b",
+    re.IGNORECASE,
+)
+_CAN_YOU = re.compile(r"\b(?:can|could|will|would)\s+(?:you|we)\b|\bplease\b", re.IGNORECASE)
 
 
 def may_lock(message: str, *, asked: bool) -> bool:
-    """Whether the user said to close the group order, or agreed to it when asked."""
+    """Whether the user said to close the group order, or agreed to it when asked. Not "don't
+    lock it yet", nor "is everyone done?"."""
+    if _REFUSES.search(message) or ("?" in message and not _CAN_YOU.search(message)):
+        return False
     agrees = asked and (classify_reply(message) == "yes" or _TAKES_IT.search(message) is not None)
     return agrees or _CLOSES_GROUP.search(message) is not None
 
@@ -94,7 +103,8 @@ def may_add(
     question."""
     if intent.kind in {"edit_cart", "reorder", "checkout"}:
         return True
-    if _LEFT_TO_GENIE.search(message) or _AGAIN.search(message):
+    left = _LEFT_TO_GENIE.search(message) or _AGAIN.search(message)
+    if left and _REFUSES.search(message[: left.start()]) is None:
         return True
     if (offered or asked) and _NOT_THAT.search(message) is None:
         picked = _TAKES_IT.search(message) is not None or classify_reply(message) == "yes"
