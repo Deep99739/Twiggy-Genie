@@ -93,7 +93,7 @@ test("streams a reply with an expandable tool trace", async ({ page }) => {
   await script(page, { intent: ORDER, steps: previewSteps() });
   await send(page, "one mysore masala dosa");
 
-  await expect(page.getByText("Here is your order.")).toBeVisible();
+  await expect(page.getByText(/^That comes to ₹\d+\. Shall I place the order\?$/)).toBeVisible();
   const added = page.getByText("Added 1 × Mysore Masala Dosa");
   await expect(added).toBeVisible();
   await expect(page.getByText(/^Order ready to confirm: ₹\d/)).toBeVisible();

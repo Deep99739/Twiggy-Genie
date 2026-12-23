@@ -81,7 +81,7 @@ test("usual chip → preview → Confirm places the same basket", async ({ page 
   await usualChip(page).click();
   await expect(page.getByTestId("user-message").last()).toHaveText("my usual");
   await expect(page.getByRole("region", { name: "Confirm your order" })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("Your usual is ready to confirm.")).toBeVisible();
+  await expect(page.getByText(/^That comes to ₹\d+\. Shall I place the order\?$/)).toBeVisible();
   // The chips belong to an empty chat only.
   await expect(page.getByRole("group", { name: "Ways to start" })).toHaveCount(0);
   expect(await orders(page)).toHaveLength(2); // nothing ordered before Confirm
