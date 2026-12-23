@@ -68,7 +68,7 @@ export function ChatPage() {
 
   useEffect(() => {
     if (chat.turns.length > 0) end.current?.scrollIntoView({ block: "end" });
-  }, [chat.turns, status.lines.length]);
+  }, [chat.turns, status.lines.length, streaming]);
 
   // Back to the box once a reply finishes, if the focus was on something that has gone.
   const wasStreaming = useRef(false);

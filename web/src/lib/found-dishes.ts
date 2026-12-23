@@ -91,13 +91,17 @@ export function foundDishes(name: string, result: Envelope, said = ""): Dish[] {
 }
 
 /** The dishes a reply names from what was found earlier in the chat (`earlier`, newest first),
- * when Genie answered from memory: "yes, there is gulab jamun for ₹148". */
+ * when Genie answered from memory: "yes, Dosa Junction 7 has gulab jamun for ₹148". Only from a
+ * place it names too: several may have that dish, and one of them is no more meant than another. */
 export function recalledDishes(earlier: readonly Part[], said: string): Dish[] {
-  if (!said) return [];
+  const text = said.toLowerCase();
   const known = new Map<string, Dish>();
   for (const part of earlier) {
     if (part.type !== "tool_end" || !part.ok || !FINDS.has(part.name)) continue;
-    for (const d of everyDish(part.name, part.result)) if (d.compatible && !known.has(d.id)) known.set(d.id, d);
+    for (const d of everyDish(part.name, part.result)) {
+      const place = d.restaurant_name?.toLowerCase();
+      if (d.compatible && place && text.includes(place) && !known.has(d.id)) known.set(d.id, d);
+    }
   }
   const seen = new Set<string>();
   return namedIn([...known.values()], said).filter((d) => !seen.has(d.id) && seen.add(d.id));

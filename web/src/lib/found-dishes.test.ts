@@ -149,7 +149,8 @@ describe("cards that say what the reply says", () => {
 
   it("recalls only the dishes named, from earlier in the chat", () => {
     const earlier = [found("a", [regular, small, dish("D3", "Dabeli")])];
-    expect(ids(recalledDishes(earlier, "Yes, the Chicken Kathi Roll is ₹92 there."))).toEqual(["D2"]);
+    expect(ids(recalledDishes(earlier, "Yes, Urban Junction 109 has the Chicken Kathi Roll for ₹92."))).toEqual(["D2"]);
     expect(recalledDishes(earlier, "Your total is ₹184.")).toEqual([]);
+    expect(recalledDishes(earlier, "Your cart has 4 Chicken Kathi Rolls.")).toEqual([]); // from where?
   });
 });

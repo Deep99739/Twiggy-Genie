@@ -186,8 +186,8 @@ export function TurnView({ turn, latest, live, streaming, earlier, previews, onS
         <Mark size={32} className="hidden nav:block" />
         <div className="flex min-w-0 flex-col gap-4 nav:pt-0.5">
           <span className="sr-only">Genie:</span>
-          {reply}
           <DishShelf dishes={recalled} label="Dishes Genie mentions" />
+          {reply}
           {thinking && <Thinking key={turn.parts.length} />}
           {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
         </div>
