@@ -397,7 +397,13 @@ def test_hinglish_words_that_name_no_food(text: str):
         ("dosa, no cheez", {"dairy"}, ()),
         ("bina cheez dosa", {"dairy"}, ()),
         ("dosa cheez nahi", {"dairy"}, ()),
+        ("dosa, no egg or cheez", {"egg", "dairy"}, ()),
+        ("dosa without any cheez", {"dairy"}, ()),
+        ("allergic to egg and cheez, a dosa", {"egg", "dairy"}, ()),
+        ("doodh wali cheez nahi, dosa", {"dairy"}, ()),
         ("bina mirchi ya anda, biryani", {"egg"}, ()),
+        ("bina mirchi, eggless cake", {"egg"}, ()),
+        ("bina masala, vegan dessert", {"egg", "dairy"}, ()),
         ("bina mirchi, moongfali", {"peanut"}, ()),
         ("biryani bina mirchi ya chicken", set(), ("chicken",)),
         ("biryani bina masala aur gosht", set(), ("mutton",)),
@@ -414,3 +420,18 @@ def test_hinglish_refusals_reach_past_the_spice(
 
 def test_no_meat_after_no_chilli_is_vegetarian():
     assert read("bina mirchi ya meat, biryani").diet.veg_only
+
+
+@pytest.mark.parametrize("text", ["bina mirchi, veg biryani", "bina mirchi aur veg biryani"])
+def test_a_diet_after_no_chilli_is_still_a_diet(text: str):
+    out = read(text)
+    assert out.diet.veg_only and out.words == ["biryani"] and out.spice.maximum == 2
+    assert read("bina mirchi, jain thali").diet.jain_only
+    assert read("bina mirchi, chicken biryani").words == ["chicken", "biryani"]
+
+
+@pytest.mark.parametrize("text", ["meat ki cheez nahi, biryani", "chicken ki cheez nahi, dosa"])
+def test_cheez_is_also_a_thing(text: str):
+    out = read(text)
+    assert "dairy" not in out.diet.exclude
+    assert out.diet.veg_only or out.diet.not_applied == ("no chicken",)

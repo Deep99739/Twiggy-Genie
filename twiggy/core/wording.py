@@ -55,13 +55,6 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(?<!\w)w/o\b\.?", "without"),
         (r"\bpea\s+nut", "peanut"),
         (r"\bdiary\b(?!\s*milk\s*bar)", "dairy"),
-        # "Cheez" is cheese where it is refused, and "thing" in "doodh wali cheez nahi".
-        (r"\b(no|without|avoid|bina)\s+cheez\b", r"\1 cheese"),
-        (
-            r"(?<!\bwali\s)(?<!\bbani\s)(?<!\bkoi\s)(?<!\baisi\s)\bcheez\s+(?=(?:nahi|nahin|nhi|mat|free"
-            r"|ke\s+bina)\b)",
-            "cheese ",
-        ),
         # How many will eat is not what to eat, nor a restaurant's number.
         (
             r"\b(?:for|(?:party|table|group|family|team)\s+of|feeds?|feeding|serves?)\s+(?:about\s+|around\s+"
@@ -424,6 +417,23 @@ _OPENING = re.compile(r"[\[({]")
 _CLOSING = re.compile(r"[\])}]")
 
 
+# "Cheez" is cheese in a list of what is refused and right before "nahi"; it is "thing" after a
+# word that describes it: "doodh wali cheez nahi", "meat ki cheez nahi", "kuch aur cheez".
+_CHEEZ = re.compile(
+    r"(?<!\bkuch\saur\s)(?<!\bkoi\saur\s)\b(no|any|extra|the|or|and|nor|without|bina|avoid|to|aur|ya|of)\s+cheez\b"
+    r"|([,&/+]\s*)cheez\b"
+    r"|(?<!\bwali\s)(?<!\bwala\s)(?<!\bwale\s)(?<!\bki\s)(?<!\bke\s)(?<!\bka\s)(?<!\bbani\s)(?<!\bbana\s)"
+    r"(?<!\bkoi\s)(?<!\baisi\s)(?<!\baur\s)\bcheez(?=\s+(?:nahi|nahin|nhi|mat|free|less|ke\s+bina|se\s+\w+)\b)",
+    re.IGNORECASE,
+)
+
+
+def _read_cheez(text: str) -> str:
+    if not _LEAVING_OUT.search(text):
+        return text
+    return _CHEEZ.sub(lambda m: f"{m[1]} cheese" if m[1] else f"{m[2] or ''}cheese", text)
+
+
 def _spell_allergens(text: str) -> str:
     """ "No penuts": an allergen misspelt where something is being left out."""
     if not _LEAVING_OUT.search(text):
@@ -451,7 +461,7 @@ def plain_wording(text: str) -> str:
     """The sentence with everything to leave out said as "allergic to" or "without"."""
     text = _from_hindi(text).replace("\u0964", ". ").replace("\n", " . ")
     text = _QUOTES.sub(" ", _OPENING.sub(" ", _CLOSING.sub(" ; ", text))).replace("_", " ")
-    text = _without_denials(_spell_allergens(text))
+    text = _without_denials(_spell_allergens(_read_cheez(text)))
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
     text = _ELISION.sub(r"\1 free", text)

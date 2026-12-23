@@ -35,7 +35,7 @@ diet check runs on dish tags, never on names.
 import re
 
 from twiggy.core.policy import allergen_tags
-from twiggy.core.query_diet import spell_out_not
+from twiggy.core.query_diet import DISH_HEADS, spell_out_not
 
 FOOD_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("biriyani", "briyani", "biryanee", "biriani", "biryaani"), "biryani"),
@@ -108,6 +108,10 @@ _CONNECTIVES: dict[str, str] = {
     **dict.fromkeys(("mansahari", "maansahari"), "nonveg"),
 }
 
+_DIETS = frozenset(
+    {"veg", "vegetarian", "vegan", "jain", "eggetarian", "nonveg", "non", "pure", "shuddh"}
+)
+_MEATS = frozenset({"meat", "chicken", "mutton", "fish", "lamb", "beef", "pork"})
 _HOT = ("teekha", "teekhi", "tikha", "chatpata", "chatpati", "masaledar")
 _VERY = ("bahut", "bohot", "bohat", "zyada", "jyada", "ekdum", "khoob")
 # "kam teekha" = less spicy. Two-word phrases, read before single words.
@@ -150,6 +154,22 @@ _STOP = _Stop()
 type _Token = str | _Trailing | _Leading | _Stop
 
 
+def _refusal_goes_on(tokens: list[str], i: int) -> bool:
+    """Whether tokens[i], after "bina mirchi", joins one more thing to leave out to it: "ya
+    gosht", ", moongfali". Not a diet ("aur veg thali"), another refusal (", eggless cake"), or,
+    after a comma, the dish itself (", chicken biryani")."""
+    if i + 1 >= len(tokens) or tokens[i] not in _LIST_JOINERS | {",", "aur", "ya"}:
+        return False
+    item = FOOD_SYNONYMS.get(tokens[i + 1]) or _CONNECTIVES.get(tokens[i + 1]) or tokens[i + 1]
+    after = tokens[i + 2] if i + 2 < len(tokens) else ""
+    refused = item in _NEGATIONS | _TRAILING_NO | {"bina", "avoid"}
+    if item in _DIETS or refused or item.endswith(("less", "free")) or after in _MARKERS:
+        return False
+    if after.removesuffix("s") in DISH_HEADS or item.removesuffix("s") in DISH_HEADS:
+        return False
+    return tokens[i] != "," or _is_allergen([item]) or item in _MEATS
+
+
 def _read(tokens: list[str]) -> list[_Token]:
     """Phrases, synonyms, connectives and negations; fillers dropped or kept as stops."""
     out: list[_Token] = []
@@ -160,8 +180,8 @@ def _read(tokens: list[str]) -> list[_Token]:
         if after is not None and (phrase := _PHRASES.get((t, after))):
             out += phrase
             i += 2
-            if t == "bina" and i < len(tokens) and tokens[i] in _LIST_JOINERS | {",", "aur", "ya"}:
-                out.append(_Leading("without"))  # "bina mirchi ya gosht": the list goes on
+            if t == "bina" and _refusal_goes_on(tokens, i):
+                out.append(_Leading("without"))  # "bina mirchi ya gosht"
                 i += 1
             continue
         if t in ("ke", "ki", "ka") and after == "bina":
