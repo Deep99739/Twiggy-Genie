@@ -288,7 +288,7 @@ _ONLY_FROM = re.compile(
     r"\b(?:but|except|than)(?:\s+(?:from|at|the))*\s*$",
     re.IGNORECASE,
 )
-_NEXT_IN_LIST = re.compile(r"\s*(,|&|/|\+|\band\b|\bor\b|\bnor\b)\s*", re.IGNORECASE)
+_NEXT_IN_LIST = re.compile(r"((?:\s*(?:[,&/+]|\b(?:and|or|nor)\b))+)\s*", re.IGNORECASE)
 
 
 def _start_of_refusal(before: str) -> int | None:
@@ -308,7 +308,7 @@ def _after_refused(after: str, restaurants: Iterable[Restaurant]) -> str:
     if joiner is None:
         return after
     rest = after[joiner.end() :]
-    comma = joiner[1] == ","  # "not from X, egg biryani please": the comma starts the dish
+    comma = joiner[1].strip() == ","  # "not from X, egg biryani please": the comma starts the dish
     another = _named_restaurant(rest, restaurants)
     goes_on = another is not None and not comma and _split(another[1]) in ([], ["from"])
     if goes_on or any(names_allergen(item, whole=comma) for item in LIST_JOINER.split(rest)):

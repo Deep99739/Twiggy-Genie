@@ -997,6 +997,8 @@ async def test_a_head_count_is_not_a_restaurants_number(veg: Ctx):
     [
         ("avoid Biryani Hub 96 and peanuts", {"peanut"}),
         ("avoid peanuts and Biryani Hub 96", {"peanut"}),
+        ("avoid Biryani Hub 96, and peanuts", {"peanut"}),
+        ("not from Biryani Hub 96, or eggs", {"egg"}),
         ("not from Biryani Hub 96, dairy or eggs", {"dairy", "egg"}),
         ("not from Biryani Hub 96, egg biryani please", set[str]()),
     ],
