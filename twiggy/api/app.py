@@ -19,10 +19,12 @@ from twiggy.api import events as events_routes
 from twiggy.api import groups as groups_routes
 from twiggy.api import oauth as oauth_routes
 from twiggy.api import v1 as v1_routes
+from twiggy.api.cleanup import cleaning_up
 from twiggy.api.deps import (
     ApiError,
     api_error_handler,
     genie_turn_allowed,
+    get_clock,
     request_sessionmaker,
 )
 from twiggy.api.shutdown import Shutdown
@@ -90,7 +92,11 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
         # FastMCP's lifespan starts its session manager; without it /mcp cannot answer. Turns
         # call /mcp, so they end before it does.
-        async with mcp.lifespan(app) as state, shutdown.let_turns_finish():
+        async with (
+            mcp.lifespan(app) as state,
+            cleaning_up(sessionmaker, get_clock()),
+            shutdown.let_turns_finish(),
+        ):
             yield state
 
     app = FastAPI(title="Twiggy", lifespan=lifespan)
