@@ -36,6 +36,7 @@ lists fail closed.
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
+from functools import lru_cache
 
 from twiggy.core.policy import allergen_tags
 from twiggy.core.types import Allergen
@@ -126,13 +127,16 @@ def spell_out_not(text: str) -> str:
     return re.sub(r"n['\u2019]t\b", " not", text)
 
 
+_tags = lru_cache(maxsize=4096)(allergen_tags)  # a long message asks for the same words often
+
+
 def _allergen(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
     """Tracked tags named at tokens[i] ("tree nut", "nuts", "egg"), with the words used."""
     for length in (2, 1):
         if i + length <= len(tokens):
             term = " ".join(tokens[i : i + length])
             for candidate in (term, f"{term}s"):
-                if tags := allergen_tags(candidate):
+                if tags := _tags(candidate):
                     return tags, length
     return None
 
@@ -189,8 +193,9 @@ class _Run:
     end: int
 
 
-def _marked_run(tokens: list[str], i: int) -> _Run | None:
-    """Allergens from tokens[i] up to a marker, joined or adjacent, or None.
+def _marked_run(tokens: list[str], i: int) -> tuple[_Run | None, int]:
+    """Allergens from tokens[i] up to a marker, joined or adjacent, or None; and where the
+    allergens end. With no marker there, none that starts later among them has one either.
 
     A dish word whose tags are not all the marked allergen's (the one right before the
     marker) is kept as a food word instead of being excluded, unless the run reads as a
@@ -209,7 +214,7 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
             break
         j = k
     if not terms:
-        return None
+        return None, i
     marked = set(terms[-1][0])
     comma_list = len(terms) >= _COMMA_LIST_ITEMS and "," in tokens[terms[0][2] : j]
     exclude: list[Allergen] = []
@@ -222,7 +227,7 @@ def _marked_run(tokens: list[str], i: int) -> _Run | None:
         else:
             exclude += tags
             kept += 1
-    return _Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None
+    return (_Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None), j
 
 
 def _ends_list(tokens: list[str], i: int) -> bool:
@@ -247,6 +252,15 @@ def parse_query_diet(query: str | None) -> QueryDiet:
     not_applied: list[str] = []
     words: list[str] = []
     state, negation, i = _State.FOOD, "", 0
+    unmarked = 0  # no allergen before this word is followed by a marker
+
+    def marked_run() -> _Run | None:
+        nonlocal unmarked
+        if i < unmarked:
+            return None
+        found, unmarked = _marked_run(tokens, i)
+        return found
+
     while i < len(tokens):
         t = tokens[i]
         if state is not _State.FOOD:
@@ -290,7 +304,7 @@ def parse_query_diet(query: str | None) -> QueryDiet:
             if kind == "vegan":
                 exclude.update(("dairy", "egg"))
             i += n
-        elif run := _marked_run(tokens, i):
+        elif run := marked_run():
             exclude.update(run.exclude)
             words += run.food_words
             i = run.end
