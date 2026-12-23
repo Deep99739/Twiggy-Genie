@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -223,6 +224,25 @@ async def test_unknown_restaurant_is_not_substituted(veg: Ctx):
     assert "R079" in [r.id for r in out.did_you_mean]  # Spice Kitchen 79 shares a word
     assert len(out.did_you_mean) <= 3
     assert all(r.id in {"R007", "R013", "R049", "R079"} for r in out.did_you_mean)
+
+
+async def test_an_agent_is_told_what_to_offer_for_an_unknown_restaurant(veg: Ctx):
+    out = await search_restaurants(veg, query="order from Spice House 7, whatever they recommend")
+    note = next(m for m in out.messages if m.code == "no_such_restaurant")
+    assert note.severity == "requires_buyer_input"
+    assert "'spice house 7'" in note.content.lower()
+    assert "Dosa Junction 7 (R007)" in note.content and "get_menu" in note.content
+    # The closest name is closed: offer the next one that is open.
+    out = await search_restaurants(veg, query="Spicy Junction 13")
+    note = next(m for m in out.messages if m.code == "no_such_restaurant")
+    assert "R013" not in note.content
+    # Genie's own instructions cover this, and a found restaurant needs none of it.
+    genie = replace(veg, via="genie")
+    assert "no_such_restaurant" not in _codes(
+        await search_restaurants(genie, query="Spice House 7")
+    )
+    out = await search_restaurants(veg, query="Dosa Junction 7")
+    assert "no_such_restaurant" not in _codes(out)
 
 
 async def test_did_you_mean_shows_closed_restaurants(veg: Ctx):

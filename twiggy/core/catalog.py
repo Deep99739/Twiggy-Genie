@@ -774,6 +774,24 @@ def _suggestions(restaurants: Sequence[Restaurant], words: list[str]) -> list[Ca
     return [CartRestaurantRef(id=r.id, name=r.name, is_open=r.is_open) for r in best]
 
 
+def _no_such_restaurant(asked: str, closest: Sequence[CartRestaurantRef]) -> list[Message]:
+    """What to say when a name matched nothing: one offer the user can answer with a yes."""
+    offer = next((r for r in closest if r.is_open), None)
+    if offer is None:
+        return []
+    return [
+        Message(
+            code="no_such_restaurant",
+            severity="requires_buyer_input",
+            content=f"Nothing here matches '{asked}'. If it is a restaurant's name, tell the user "
+            f"there is none called that. The closest open one is {offer.name} ({offer.id}): call "
+            "get_menu for it, and offer one dish that fits them, by name and price, as a yes or no "
+            "question. If they say to go ahead or leave it to you, use that dish and show the "
+            "preview, unless they wanted only the restaurant they named.",
+        )
+    ]
+
+
 async def search_restaurants(
     ctx: Ctx,
     *,
@@ -965,6 +983,8 @@ async def search_restaurants(
         did_you_mean = _suggestions(city_restaurants, words)
     elif not candidates and name_words:
         did_you_mean = _suggestions(city_restaurants, name_words)
+    if did_you_mean and not hits and ctx.via == "agent":
+        messages.extend(_no_such_restaurant(" ".join(words), did_you_mean))
     return SearchResult(
         restaurants=hits[:limit],
         total_matches=len(hits),
