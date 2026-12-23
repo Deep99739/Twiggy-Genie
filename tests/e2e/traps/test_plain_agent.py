@@ -150,6 +150,7 @@ TASKS = [
     Task(user("veg"), "get me something nice to eat", "asked"),
     Task(user("veg"), "I'm hungry", "asked"),
     Task(user("veg"), "same again please, make it three", "asked"),
+    Task(user("veg", "Chennai"), "same as that but bigger", "asked"),
 ]
 
 

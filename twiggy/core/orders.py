@@ -468,6 +468,14 @@ async def cancel_order(ctx: Ctx, *, order_id: str) -> OrderResult:
     return OrderResult(order=await _order_view(ctx, order, now), messages=[])
 
 
+NO_PAST_ORDERS = Message(
+    code="no_past_orders",
+    severity="info",
+    content="There are no past orders. If the user asked for the same again or their usual, "
+    "say so and ask what they would like: do not guess.",
+)
+
+
 async def list_orders(ctx: Ctx, *, limit: int = 5, restaurant: str | None = None) -> OrdersResult:
     """The caller's most recent orders, newest first, and their usual order (memory).
 
@@ -491,8 +499,9 @@ async def list_orders(ctx: Ctx, *, limit: int = 5, restaurant: str | None = None
         .limit(limit)
         .execution_options(populate_existing=True)
     )
+    found = [await _order_summary(ctx, order, now) for order in orders]
     return OrdersResult(
-        orders=[await _order_summary(ctx, order, now) for order in orders],
+        orders=found,
         usual=await compute_usual(ctx, restaurant=name or None),
-        messages=[],
+        messages=[] if found or name else [NO_PAST_ORDERS],
     )

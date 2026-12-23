@@ -28,7 +28,7 @@ _NOT_MONEY = (
     r"(?!\d)(?!\s*-?\s*(?:min|hour|hr|km|star|people|person|pax|friends|dish|item|plate|order))"
 )
 MIN_PRICE_LIMIT = 20  # "about 2 dosas" is a count
-_JOINER = re.compile(r"[,&/+.]|\b(?:and|or|nor|please|thanks)\b")
+LIST_JOINER = re.compile(r"[,&/+.]|\b(?:and|or|nor|please|thanks)\b", re.IGNORECASE)
 _CEILING = (
     r"(?:(?:no|not|nothing|anything)\s+(?:more\s+than|over|above|beyond|costlier\s+than)"
     r"|(?:less|lower|cheaper|fewer)\s+than|under|below|within|up\s?to|at\s+most|max(?:imum)?(?:\s+of)?"
@@ -142,13 +142,13 @@ def _after_not_spicy(m: re.Match[str], text: str) -> str:
     "no spice or peanuts" and "without spice, nuts and egg" still exclude nuts and egg. In
     "not too spicy, egg curry" the comma starts the dish, so nothing is negated.
     """
-    joiner = (m[1] or "").strip()
+    joiner = (m[1] or "").strip().lower()
     if not joiner:
         return " "
     # "no spice, egg curry" may be a list of things to leave out, so it is read as one; in
     # "not too spicy, egg curry" the comma starts the dish.
     dish_may_follow = not re.search(r"spices?$", m[0][: m.start(1) - m.start()].rstrip(), re.I)
-    listed = _JOINER.split(text[m.end() :])
+    listed = LIST_JOINER.split(text[m.end() :])
     if joiner in ("or", "nor", "/") or any(
         names_allergen(item, whole=dish_may_follow) for item in listed
     ):
@@ -278,6 +278,8 @@ REQUEST_WORDS = frozenset(
         *("each", "per", "total", "kind", "type", "sort", "bit", "really", "not", "no"),
     }
 )
+# Words that point at an earlier order or message.
+REFERS_BACK = frozenset({"same", "again", "that", "those", "usual", "previous", "last", "earlier"})
 CHEAPEST_WORDS = frozenset(
     {"cheap", "cheaper", "cheapest", "affordable", "lowest", "sasta", "saste", "sasti"}
 )

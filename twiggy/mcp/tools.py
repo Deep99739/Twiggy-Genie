@@ -185,11 +185,11 @@ class NoInput(ToolInput):
 class SearchRestaurantsInput(ToolInput):
     query: Text | None = Field(
         None,
-        description="What the user asked for, in their own words: a dish, cuisine or "
-        "restaurant name, e.g. 'paneer biryani' or 'nut free desserts'. Diet words ('veg', "
-        "'jain', 'vegan', 'no peanuts') and limits ('under 300', 'in 30 minutes', 'spicy') "
-        "only narrow results. Up to 200 characters. "
-        "Omit to list restaurants in the user's city.",
+        description="The user's request in their own words; a whole sentence is fine, e.g. "
+        "'dinner under 300 for my son, he is allergic to peanuts'. Always keep every allergy, "
+        "diet, price, time and spice limit they mentioned: each one is applied, and one left "
+        "out here is not. A dish, cuisine or restaurant name works too. Up to 200 characters. "
+        "Omit only to list restaurants in the user's city.",
     )
     cuisine: Text | None = Field(
         None, description="Only restaurants of this cuisine, e.g. 'South Indian'."
@@ -454,10 +454,11 @@ def _call_cart(fn: Callable[..., Awaitable[CartResult]]) -> Handler:
 
     async def run(ctx: Ctx, args: BaseModel) -> BaseModel:
         result = await fn(ctx, **args.model_dump())
+        warnings = [m.content for m in result.messages if m.code == "asked_to_avoid"]
         return _CartStep(
             cart=result.cart,
             messages=result.messages,
-            next_step=CART_NEXT_STEP if result.cart.lines else None,
+            next_step=" ".join([*warnings, CART_NEXT_STEP]) if result.cart.lines else None,
         )
 
     return run

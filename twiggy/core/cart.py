@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from twiggy.core.asked import asked_to_avoid, what_was_asked
 from twiggy.core.catalog import (
     ASK_BEFORE_SWITCHING,
     restaurant_messages,
@@ -591,7 +592,9 @@ async def add_to_cart(
     cart.restaurant_id = dish.restaurant_id
     cart.version += 1
     await ctx.session.flush()
-    return await cart_result(ctx, profile)
+    result = await cart_result(ctx, profile)
+    result.messages.extend(asked_to_avoid(await what_was_asked(ctx), [dish]))
+    return result
 
 
 async def update_cart_item(

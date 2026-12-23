@@ -958,10 +958,17 @@ async def test_query_words_never_widen_the_profile(veg: Ctx, query: str):
         ("dosa from anywhere but Dosa Junction 7", None, ["R007"]),
         ("dosa, don't order from Dosa Junction 7", None, ["R007"]),
         ("a dosa from Dosa Junction 7, not from Biryani Hub 96", "R007", ["R096"]),
+        ("I don't want anything from Dosa Junction 7", None, ["R007"]),
+        ("do not order anything from Dosa Junction 7", None, ["R007"]),
+        ("dosa, not from Dosa Junction 7 or Biryani Hub 96", None, ["R007", "R096"]),
+        ("no eggs and no Dosa Junction 7, a dosa please", None, ["R007"]),
+        ("avoid peanuts and Dosa Junction 7", None, ["R007"]),
         # Turned round: these want that restaurant and nothing else.
         ("dosa, and don't order from anywhere but Dosa Junction 7", "R007", []),
         ("dosa. If it is not from Dosa Junction 7, order nothing", "R007", []),
+        ("why not Dosa Junction 7?", "R007", []),
         ("no peanuts, a dosa from Dosa Junction 7", "R007", []),
+        ("no peanuts and order from Dosa Junction 7", "R007", []),
         ("something without dairy from Dosa Junction 7", "R007", []),
     ],
 )
@@ -983,3 +990,26 @@ async def test_a_second_restaurant_is_said_to_be_unsearched(veg: Ctx):
 async def test_a_head_count_is_not_a_restaurants_number(veg: Ctx):
     found = await search_restaurants(veg, query="dinner for 7")
     assert "request_open_ended" in {m.code for m in found.messages}
+
+
+@pytest.mark.parametrize(
+    ("query", "excluded"),
+    [
+        ("avoid Biryani Hub 96 and peanuts", {"peanut"}),
+        ("avoid peanuts and Biryani Hub 96", {"peanut"}),
+        ("not from Biryani Hub 96, dairy or eggs", {"dairy", "egg"}),
+        ("not from Biryani Hub 96, egg biryani please", set[str]()),
+    ],
+)
+async def test_leaving_out_a_restaurant_never_loses_an_allergen(
+    veg: Ctx, query: str, excluded: set[str]
+):
+    request = read_request(query, await veg.session.scalars(select(Restaurant)))
+    assert [r.id for r in request.left_out] == ["R096"]
+    assert set(request.diet.exclude) == excluded
+
+
+async def test_a_search_with_no_words_asks_for_them(veg: Ctx):
+    assert "search_had_no_words" in _codes(await search_restaurants(veg))
+    assert "search_had_no_words" not in _codes(await search_restaurants(veg, max_price=200))
+    assert "search_had_no_words" not in _codes(await search_restaurants(veg, cuisine="Chinese"))

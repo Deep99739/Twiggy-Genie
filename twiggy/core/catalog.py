@@ -37,12 +37,14 @@ from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
 from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import check_dish
-from twiggy.core.query_diet import QueryDiet, parse_query_diet
+from twiggy.core.query_diet import QueryDiet, names_allergen, parse_query_diet
 from twiggy.core.query_limits import (
     CHEAPEST_WORDS,
     CHOOSE_FOR_ME,
     DESCRIPTIVE_WORDS,
+    LIST_JOINER,
     MEAL_WORDS,
+    REFERS_BACK,
     REQUEST_WORDS,
     QueryLimits,
     Spice,
@@ -76,6 +78,15 @@ OPEN_ENDED = Message(
     content="The user has not said what they want to eat. Unless they already told you to "
     "choose, do not pick for them: ask one short question, such as what kind of food or how "
     "much to spend, and end your turn.",
+)
+
+NO_WORDS = Message(
+    code="search_had_no_words",
+    severity="info",
+    content="This search carried nothing the user said. If their message mentioned any food, "
+    "price, time, allergy or person to order for, search again with that message as query, "
+    "word for word, so that it is applied. If it did not, ask one short question and end your "
+    "turn.",
 )
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -236,6 +247,7 @@ class Request:
     """What a search sentence asks for."""
 
     named: Restaurant | None  # a restaurant named in full
+    refers_back: bool  # "same as that": to something this server has not seen
     left_out: tuple[Restaurant, ...]  # "not from Biryani Hub 96"
     not_searched: tuple[Restaurant, ...]  # named as well as `named`
     limits: QueryLimits
@@ -262,26 +274,56 @@ _NOT_FROM = re.compile(
 )
 
 
-# ... unless it turns the sentence round: "if it is not from X, don't order", "do not order
-# from anywhere but X". Both want X and nothing else.
-_ONLY_FROM = re.compile(
-    r"\b(?:if|unless)\b[^.,;:!?]*$"
-    r"|\b(?:not|don['\u2019]?t|never|no|nothing)\b[^.,;:!?]*"
-    r"\b(?:any|else|elsewhere|anywhere|anyone|anything|nothing|other)\b[^.,;:!?]*$",
+# "avoid peanuts and Dosa Junction 7": the name ends a list that a negation began.
+_LISTED_WITH_NOT = re.compile(
+    r"\b(?:do\s+not|don['\u2019]?t|not|no|never|except|excluding|exclude|avoid|skip|without)\b"
+    r"[^.;:!?]*?(\s*(?:\b(?:and|or|nor)\b|[&/+])\s*)$",
     re.IGNORECASE,
 )
+# Sentences where "not from X" wants X and nothing else: "if it is not from X, don't order",
+# "do not order from anywhere but X", "why not X".
+_ONLY_FROM = re.compile(
+    r"\b(?:if|unless|why)\b[^.,;:!?]*$"
+    r"|\b(?:not|don['\u2019]?t|never|no|nothing|nowhere)\b[^.,;:!?]*"
+    r"\b(?:but|except|than)(?:\s+(?:from|at|the))*\s*$",
+    re.IGNORECASE,
+)
+_NEXT_IN_LIST = re.compile(r"\s*(,|&|/|\+|\band\b|\bor\b|\bnor\b)\s*", re.IGNORECASE)
 
 
 def _start_of_refusal(before: str) -> int | None:
     """Where "not from" starts, if the restaurant named after `before` is not wanted."""
-    refused = _NOT_FROM.search(before)
-    return None if refused is None or _ONLY_FROM.search(before) else refused.start()
+    if _ONLY_FROM.search(before):
+        return None
+    if refused := _NOT_FROM.search(before):
+        return refused.start()
+    listed = _LISTED_WITH_NOT.search(before)
+    return listed.start(1) if listed else None
+
+
+def _after_refused(after: str, restaurants: Iterable[Restaurant]) -> str:
+    """The text after a refused name, still negated where its list goes on: "not from X or Y",
+    "avoid X and peanuts"."""
+    joiner = _NEXT_IN_LIST.match(after)
+    if joiner is None:
+        return after
+    rest = after[joiner.end() :]
+    comma = joiner[1] == ","  # "not from X, egg biryani please": the comma starts the dish
+    another = _named_restaurant(rest, restaurants)
+    goes_on = another is not None and not comma and _split(another[1]) in ([], ["from"])
+    if goes_on or any(names_allergen(item, whole=comma) for item in LIST_JOINER.split(rest)):
+        return f" no {rest}"
+    return after
+
+
+def _first_longest(m: re.Match[str]) -> tuple[int, int]:
+    return m.start(), -m.end()
 
 
 def _named_restaurant(
     query: str, restaurants: Iterable[Restaurant]
 ) -> tuple[Restaurant, str, str] | None:
-    """The restaurant whose whole name is in the query, and the text before and after it."""
+    """The first restaurant whose whole name is in the query, and the text around the name."""
     lowered = query.lower()
     best: tuple[Restaurant, re.Match[str]] | None = None
     for r in restaurants:
@@ -290,7 +332,7 @@ def _named_restaurant(
             continue
         pattern = r"\b" + r"\W+".join(map(re.escape, name_words)) + r"\b"
         found = re.search(pattern, lowered)
-        if found and (best is None or len(found[0]) > len(best[1][0])):
+        if found and (best is None or _first_longest(found) < _first_longest(best[1])):
             best = (r, found)
     if best is None:
         return None
@@ -312,6 +354,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         if refused_at is not None:
             left_out.append(restaurant)
             before = before[:refused_at]
+            after = _after_refused(after, restaurants)
         elif named is None:
             named = restaurant
         else:
@@ -338,6 +381,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
     )
     return Request(
         named=named,
+        refers_back=bool(said & REFERS_BACK),
         left_out=tuple(left_out),
         not_searched=tuple(not_searched),
         limits=limits,
@@ -789,8 +833,11 @@ async def search_restaurants(
 
     messages = untracked_message(profile)
     messages.extend(_request_messages(request))
-    if request.open_ended and not cuisine_words and filters == _DishFilters():
-        messages.append(OPEN_ENDED)
+    if not cuisine_words and min_rating is None and filters == _DishFilters():
+        if request.open_ended:
+            messages.append(OPEN_ENDED)
+        elif ctx.via == "agent" and not (query or "").strip():
+            messages.append(NO_WORDS)
     # Full sentences are common ("order 10 paneer biryanis for the office"). Words that
     # match nothing in the catalogue are skipped for the food match, and numbers never
     # count as food. With no known word left, the query counts as none; otherwise every
@@ -808,6 +855,8 @@ async def search_restaurants(
                 "These are other options nearby, not a match for what was asked.",
             )
         )
+        if request.refers_back:
+            messages.append(OPEN_ENDED)
     elif unknown:
         messages.append(
             Message(

@@ -790,6 +790,23 @@ async def test_an_old_or_used_limit_is_not_brought_up(run: Run, veg_dish: str, c
     assert not any(m["code"] == "above_search_limit" for m in preview["messages"])
 
 
+async def test_an_allergy_named_in_a_search_is_remembered(run: Run):
+    """It is not in the saved profile, so only the search knew of it."""
+    await run("search_restaurants", {"query": "dinner for my son, he is allergic to dairy"})
+    menu = await run("get_menu", {"restaurant_id": "R017"})
+    fits = [d for d in menu["dishes"] if d["compatible"]]
+    safe = next(d for d in fits if "dairy" not in d["allergens"])
+    risky = next(d for d in fits if "dairy" in d["allergens"])
+
+    out = await run("add_to_cart", {"dish_id": safe["id"]})
+    assert out["next_step"].startswith("Nothing is ordered yet")
+    for name, raw in (("add_to_cart", {"dish_id": risky["id"]}), ("preview_order", {})):
+        out = await run(name, raw)
+        note = next(m for m in out["messages"] if m["code"] == "asked_to_avoid")
+        assert note["severity"] == "requires_buyer_review" and "contains dairy" in note["content"]
+        assert out["next_step"].startswith(note["content"])
+
+
 async def test_our_own_app_is_not_told_about_search_limits(
     run: Run, veg: Ctx, sessionmaker: async_sessionmaker[AsyncSession], clock: Clock, veg_dish: str
 ):

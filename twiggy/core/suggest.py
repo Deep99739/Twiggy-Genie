@@ -157,6 +157,12 @@ WEATHER_UNAVAILABLE = Message(
     severity="info",
     content="The weather is not available right now; suggestions go by the time of day.",
 )
+IDEAS_ONLY = Message(
+    code="ideas_only",
+    severity="info",
+    content="These are ideas, not something the user asked for. Unless they told you to choose, "
+    "offer one or two and let them pick before adding anything to the cart.",
+)
 # Search messages worth passing on: the ones about the user's own safety.
 _PASSED_ON = frozenset({"allergen_untracked"})
 
@@ -227,5 +233,5 @@ async def suggest(ctx: Ctx, *, fetch: Fetch = default_fetch) -> SuggestResult:
     return SuggestResult(
         context=SuggestContext(meal_slot=slot, weather=weather),
         suggestions=suggestions,
-        messages=messages,
+        messages=[*messages, IDEAS_ONLY] if ctx.via == "agent" and suggestions else messages,
     )

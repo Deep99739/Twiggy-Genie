@@ -18,7 +18,7 @@ from typing import Literal, cast
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select, update
 
-from twiggy.core.asked_limit import asked_limit
+from twiggy.core.asked import above_search_limit, asked_to_avoid, what_was_asked
 from twiggy.core.cart import (
     LoadedCart,
     bill_for,
@@ -268,17 +268,6 @@ def _next_step(total: int, reasons: list[AckReason], budget: int | None) -> str:
     )
 
 
-def _above_search_limit(total: int, limit: int) -> Message:
-    return Message(
-        code="above_search_limit",
-        severity="requires_buyer_review",
-        content=f"The last search was limited to ₹{limit:,}, and this order comes to "
-        f"₹{total:,}. If ₹{limit:,} was the user's limit for the whole order, change the cart "
-        "and preview again before asking them to confirm. Otherwise tell them the total is "
-        "above it.",
-    )
-
-
 async def preview_order(
     ctx: Ctx, *, address_id: str | None = None, max_total: int | None = None
 ) -> PreviewResult:
@@ -366,11 +355,12 @@ async def preview_order(
     eta = eta_for(loaded.lines, travel)
     assert eta is not None  # the cart has lines and the travel time is known
     next_step = _next_step(total, reasons, profile.budget)
-    # A limit sent as max_total was checked above; Genie keeps its own record of limits.
-    limit = await asked_limit(ctx) if max_total is None and ctx.via == "agent" else None
-    over_limit = [_above_search_limit(total, limit)] if limit is not None and total > limit else []
+    asked = await what_was_asked(ctx)
+    not_as_asked = asked_to_avoid(asked, (d for line, d in loaded.lines if line.added_for is None))
+    if max_total is None:  # one that was sent was checked above
+        not_as_asked += above_search_limit(asked, total)
     messages = [
-        *over_limit,
+        *not_as_asked,
         *restaurant_messages(restaurant, km, travel),
         *untracked_message(profile),
         *guest_untracked_messages(loaded.lines),
@@ -391,7 +381,7 @@ async def preview_order(
         ),
         requires_acknowledgment=bool(reasons),
         acknowledgment_reasons=reasons,
-        next_step=" ".join([*(m.content for m in over_limit), next_step]),
+        next_step=" ".join([*(m.content for m in not_as_asked), next_step]),
         messages=messages,
     )
 
