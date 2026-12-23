@@ -162,6 +162,18 @@
       .then(function () { state.busy = false; tick(); });
   }
 
+  // These two messages are written for the assistant; the reader here is the user.
+  function refusal(error) {
+    var page = error.details && error.details.approval_url;
+    if (error.code === "approval_required" && page) {
+      return "Nothing is ordered yet. Open " + page + " and approve it on Twiggy, then place it here again.";
+    }
+    if (error.code === "token_cannot_order") {
+      return "This assistant can't place orders for you. You can place this one on the Twiggy website.";
+    }
+    return error.message || "The order was not placed.";
+  }
+
   function showPlaced(result) {
     var body = structured(result);
     if (!body) { status("Unexpected answer from Twiggy.", true); return; }
@@ -173,7 +185,7 @@
       return;
     }
     var error = body.error || {};
-    status(error.message || "The order was not placed.", true);
+    status(refusal(error), true);
     var total = error.details && error.details.total;
     if (error.code === "budget_ack_required" && typeof total === "number") {
       var ack = byId("ack");

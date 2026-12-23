@@ -531,10 +531,17 @@ async def _take_request(
 
 
 async def approve(
-    session: AsyncSession, handle: str, browser: str | None, user_id: str, now: datetime
+    session: AsyncSession,
+    handle: str,
+    browser: str | None,
+    user_id: str,
+    now: datetime,
+    *,
+    can_order: bool = True,
 ) -> str | None:
     """The user said yes: issue a code; return where to send the browser. None if the
-    request is unknown, expired or already answered; ConsentMismatch from another browser."""
+    request is unknown, expired or already answered; ConsentMismatch from another browser.
+    `can_order` is the page's "Can place orders" choice, kept for the code's token."""
     request = await _take_request(session, handle, browser, now)
     if request is None:
         return None
@@ -548,6 +555,7 @@ async def approve(
             redirect_uri=request.redirect_uri,
             code_challenge=request.code_challenge,
             resource=request.resource,
+            can_order=can_order,
             created_at=now,
             expires_at=now + CODE_TTL,
         )
@@ -694,6 +702,7 @@ async def exchange_code(
         now,
         ttl=ACCESS_TOKEN_TTL,
         audience=row.resource,
+        can_order=row.can_order,
     )
     token_id = await session.scalar(
         select(ApiToken.id).where(ApiToken.token_hash == hash_token(token))

@@ -471,14 +471,15 @@ async def _place_order(ctx: Ctx, args: BaseModel) -> BaseModel:
 
     `ask`: run every check and the placement, then raise `confirmation_pending` so the
     transaction rolls back and no lock is held while the user decides. A replay of an
-    already used id places nothing, so it is returned without asking.
+    already used id places nothing, so it is returned without asking. Nor is an order the
+    user has just approved on the Twiggy website: that is their own yes already.
     """
     assert isinstance(args, PlaceOrderInput)
     gate = elicit.current_gate()
     if gate == "declined":
         raise elicit.declined()
-    result = await place_order(ctx, **args.model_dump())
-    if gate == "ask" and not result.already_placed:
+    result = await place_order(ctx, **args.model_dump(), form_confirmed=gate == "accepted")
+    if gate == "ask" and not result.already_placed and result.order.approved_by != "site":
         raise elicit.pending(args.confirmation_id, result.order)
     return result
 
@@ -713,6 +714,8 @@ TOOLS: list[ToolDef] = [
     ),
 ]
 TOOLS_BY_NAME: dict[str, ToolDef] = {t.name: t for t in TOOLS}
+# Refused to a token that cannot order (`run_tool`'s can_order).
+ORDERING_TOOLS = frozenset({"place_order", "cancel_order"})
 
 
 # --- running a call ----------------------------------------------------------------------------
@@ -734,8 +737,12 @@ async def run_tool(
     *,
     via: Via = "agent",
     trace: str | None = None,
+    can_order: bool = True,
 ) -> dict[str, Any]:
     """Run one tool call for `user_id` and return its envelope as a JSON-ready dict.
+
+    `can_order` false (the caller's token cannot order) refuses ORDERING_TOOLS here, for
+    every transport; both of ours pass what `verify_bearer` said.
 
     Never raises (cancellation aside): anything unexpected, wherever it happens, becomes
     an `internal_error` envelope. An unknown tool is `not_found` and is not audited: its
@@ -743,7 +750,7 @@ async def run_tool(
     Genie reply the call belongs to; it is kept in the audit row.
     """
     try:
-        return await _run_tool(sessionmaker, user_id, name, raw, now, via, trace)
+        return await _run_tool(sessionmaker, user_id, name, raw, now, via, trace, can_order)
     except Exception as e:
         return dump(fail_internal(Envelope, e))
 
@@ -756,6 +763,7 @@ async def _run_tool(
     now: Callable[[], datetime],
     via: Via,
     trace: str | None,
+    can_order: bool,
 ) -> dict[str, Any]:
     tool = TOOLS_BY_NAME.get(name)
     if tool is None:
@@ -780,7 +788,7 @@ async def _run_tool(
     else:
         detail["args"] = args.model_dump(mode="json", exclude_none=True)
         try:
-            done = await _execute(tool, args, sessionmaker, user_id, now, via)
+            done = await _execute(tool, args, sessionmaker, user_id, now, via, can_order)
         except Exception as e:
             done = _Done(fail_internal(tool.output, e), "error", "internal_error")
         if done.outcome == "blocked":
@@ -811,6 +819,16 @@ def _ignored(tool: ToolDef) -> Message:
     )
 
 
+def _token_cannot_order() -> DomainError:
+    return DomainError(
+        "token_cannot_order",
+        "The user connected you without permission to place or cancel orders. Everything else "
+        "works. Tell them they can finish on the Twiggy website, or connect you again with a "
+        "token that can place orders, from Settings there.",
+        severity="requires_buyer_input",
+    )
+
+
 async def _execute(
     tool: ToolDef,
     args: BaseModel,
@@ -818,12 +836,15 @@ async def _execute(
     user_id: str,
     now: Callable[[], datetime],
     via: Via,
+    can_order: bool,
 ) -> _Done:
     """One session, one transaction. Success commits; a DomainError commits only if it
     asks to (`persist`, the budget challenge) and otherwise rolls back; anything else
     rolls back and propagates."""
     async with sessionmaker() as session:
         try:
+            if not can_order and tool.name in ORDERING_TOOLS:
+                raise _token_cannot_order()
             result = await tool.run(Ctx(session=session, user_id=user_id, now=now, via=via), args)
             envelope = ok(tool.output, result)
         except DomainError as e:

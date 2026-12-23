@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,7 +19,12 @@ from twiggy.api import events as events_routes
 from twiggy.api import groups as groups_routes
 from twiggy.api import oauth as oauth_routes
 from twiggy.api import v1 as v1_routes
-from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
+from twiggy.api.deps import (
+    ApiError,
+    api_error_handler,
+    genie_turn_allowed,
+    request_sessionmaker,
+)
 from twiggy.api.shutdown import Shutdown
 from twiggy.api.web import mount_web_app
 from twiggy.config import Settings, get_settings
@@ -108,7 +113,8 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     app.include_router(eval_routes.router)
     app.include_router(auth_routes.router)
     app.include_router(v1_routes.router)
-    app.include_router(chat_routes.router)
+    # A Genie turn can end in an order, so a token barred from ordering gets none.
+    app.include_router(chat_routes.router, dependencies=[Depends(genie_turn_allowed)])
     app.include_router(chat_routes.chats_router)
     app.include_router(events_routes.router)
     app.include_router(groups_routes.router)

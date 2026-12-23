@@ -382,6 +382,7 @@ class MintedToken:
     token: str = field(repr=False)  # shown to the user once, never logged
     label: str
     created_at: datetime
+    can_order: bool
 
 
 @dataclass(frozen=True)
@@ -391,6 +392,14 @@ class TokenInfo:
     created_at: datetime
     last_used_at: datetime | None
     expires_at: datetime | None
+    can_order: bool
+
+
+def parse_can_order(value: object) -> bool:
+    """The "Can place orders" choice: strictly true or false, never guessed."""
+    if not isinstance(value, bool):
+        raise _invalid("can_order", "can_order must be true or false.")
+    return value
 
 
 def _token_label(label: object) -> str:
@@ -400,16 +409,22 @@ def _token_label(label: object) -> str:
 
 
 async def mint_personal_token(
-    session: AsyncSession, user_id: str, label: str | None, now: datetime
+    session: AsyncSession,
+    user_id: str,
+    label: str | None,
+    now: datetime,
+    *,
+    can_order: object = True,
 ) -> MintedToken:
-    """A new personal API token (no expiry; revocable) for connecting MCP clients."""
-    checked = _token_label(label)
-    token = await mint_api_token(session, user_id, "personal", checked, now)
+    """A new personal API token (no expiry; revocable) for connecting MCP clients. With
+    `can_order` false it can do everything but place and cancel orders."""
+    checked, may_order = _token_label(label), parse_can_order(can_order)
+    token = await mint_api_token(session, user_id, "personal", checked, now, can_order=may_order)
     token_id = await session.scalar(
         select(ApiToken.id).where(ApiToken.token_hash == hash_token(token))
     )
     assert token_id is not None  # just flushed in this transaction
-    return MintedToken(id=token_id, token=token, label=checked, created_at=now)
+    return MintedToken(id=token_id, token=token, label=checked, created_at=now, can_order=may_order)
 
 
 async def list_personal_tokens(session: AsyncSession, user_id: str) -> list[TokenInfo]:
@@ -430,6 +445,7 @@ async def list_personal_tokens(session: AsyncSession, user_id: str) -> list[Toke
             created_at=r.created_at,
             last_used_at=r.last_used_at,
             expires_at=r.expires_at,
+            can_order=r.can_order,
         )
         for r in rows
     ]

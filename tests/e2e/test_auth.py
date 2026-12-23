@@ -408,7 +408,7 @@ async def test_personal_token_lifecycle(base_url: str, mcp: McpFactory):
         minted = await http.post("/api/v1/tokens", json={"label": "Claude Desktop"})
         assert minted.status_code == 200, minted.text
         body = minted.json()
-        assert set(body) == {"id", "token", "label", "created_at"}
+        assert set(body) == {"id", "token", "label", "created_at", "can_order"}
         token = body["token"]
         assert token.startswith("twg_") and body["label"] == "Claude Desktop"
 
@@ -426,7 +426,14 @@ async def test_personal_token_lifecycle(base_url: str, mcp: McpFactory):
         listed = await http.get("/api/v1/tokens")
         assert listed.status_code == 200 and token not in listed.text
         (entry,) = listed.json()["tokens"]
-        assert set(entry) == {"id", "label", "created_at", "last_used_at", "expires_at"}
+        assert set(entry) == {
+            "id",
+            "label",
+            "created_at",
+            "last_used_at",
+            "expires_at",
+            "can_order",
+        }
         assert entry["id"] == body["id"] and entry["last_used_at"] is not None
 
         gone = await http.delete(

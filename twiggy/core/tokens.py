@@ -7,12 +7,17 @@ never raises on bad input; anything it cannot accept returns None.
 A personal token issued through OAuth (see `twiggy.core.oauth`) carries its audience on
 its own row (`api_tokens.audience`): it verifies only when the caller names that resource.
 Every other token ignores `resource`, so callers that name none refuse OAuth tokens.
+
+A personal token can be made unable to place or cancel orders (`api_tokens.can_order`).
+`verify_bearer` says so in its answer; the callers pass it on to `run_tool`, which refuses.
+Internal and eval tokens can always order.
 """
 
 import hashlib
 import hmac
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -30,6 +35,14 @@ INTERNAL_TOKEN_PREFIX = "twi_"
 # token_urlsafe(32) is always 43 base64url characters.
 _API_TOKEN_RE = re.compile(r"twg_[A-Za-z0-9_-]{43}")
 _INTERNAL_TOKEN_RE = re.compile(r"twi_([A-Za-z0-9_]+)\.([0-9]{1,12})\.([0-9a-f]{64})")
+
+
+@dataclass(frozen=True)
+class Bearer:
+    """Whom a valid bearer token speaks for, and whether it may place and cancel orders."""
+
+    user_id: str
+    can_order: bool
 
 
 def new_id(prefix: str) -> str:
@@ -50,12 +63,16 @@ async def mint_api_token(
     *,
     ttl: timedelta | None = None,
     audience: str | None = None,
+    can_order: bool = True,
 ) -> str:
     """Create a stored API token and return it. Eval tokens expire after
     EVAL_TOKEN_TTL_DAYS, always (a `ttl` for one is a mistake and raises ValueError);
     personal ones after `ttl`, or never without one. `audience`, if given, is the only
-    resource the token will verify for."""
+    resource the token will verify for. `can_order=False` makes a personal token that
+    cannot place or cancel orders."""
     if kind == "eval":
+        if not can_order:
+            raise ValueError("eval tokens can always order")
         if ttl is not None:
             raise ValueError("eval tokens always last EVAL_TOKEN_TTL_DAYS; do not pass a ttl")
         ttl = timedelta(days=EVAL_TOKEN_TTL_DAYS)
@@ -71,6 +88,7 @@ async def mint_api_token(
             expires_at=expires_at,
             created_at=now,
             audience=audience,
+            can_order=can_order,
         )
     )
     await session.flush()
@@ -102,7 +120,7 @@ def mint_internal_token(user_id: str, now: datetime, ttl_seconds: int = 300) -> 
 
 async def _verify_api_token(
     session: AsyncSession, token: str, now: datetime, resource: str | None
-) -> str | None:
+) -> Bearer | None:
     token_hash = hash_token(token)
     row = await session.scalar(select(ApiToken).where(ApiToken.token_hash == token_hash))
     if row is None or not hmac.compare_digest(row.token_hash, token_hash):
@@ -118,7 +136,7 @@ async def _verify_api_token(
     if row.last_used_at is None or now - row.last_used_at >= LAST_USED_RESOLUTION:
         row.last_used_at = now
         await session.flush()
-    return row.user_id
+    return Bearer(user_id=row.user_id, can_order=row.can_order)
 
 
 def _verify_internal_token(token: str, now: datetime) -> str | None:
@@ -139,8 +157,8 @@ def _verify_internal_token(token: str, now: datetime) -> str | None:
 
 async def verify_bearer(
     session: AsyncSession, token: str, now: datetime, *, resource: str | None = None
-) -> str | None:
-    """Return the user id a bearer token belongs to, or None if it is not valid.
+) -> Bearer | None:
+    """Return whom a bearer token speaks for, or None if it is not valid.
 
     `resource` is the URL the token is presented to; a token issued through OAuth is
     valid only there.
@@ -156,5 +174,5 @@ async def verify_bearer(
         # A valid signature for a user that does not exist (deleted, or never was) is
         # refused here rather than failing later on a foreign key.
         exists = await session.scalar(select(User.id).where(User.id == user_id))
-        return user_id if exists is not None else None
+        return Bearer(user_id=user_id, can_order=True) if exists is not None else None
     return None

@@ -11,11 +11,10 @@ from httpx import AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.support import Clock
+from tests.support import Clock, bearer_user
 from twiggy.api.deps import client_ip
 from twiggy.config import get_settings
 from twiggy.core.constants import EVAL_TOKEN_RATE_PER_MINUTE
-from twiggy.core.tokens import verify_bearer
 from twiggy.db.models import Address, ApiToken, RateLimit, User
 from twiggy.db.models import Profile as ProfileRow
 
@@ -45,7 +44,7 @@ async def test_route_token_verifies_and_is_persisted(
 
     # A fresh session sees committed rows, and the token works as a bearer token.
     async with sessionmaker() as s:
-        assert await verify_bearer(s, body["token"], clock.now()) == body["user_id"]
+        assert await bearer_user(s, body["token"], clock.now()) == body["user_id"]
         rows = (await s.execute(text("select * from api_tokens"))).all()
         assert body["token"] not in repr(rows)
         stored = (await s.scalars(select(ApiToken.token_hash))).one()

@@ -8,8 +8,10 @@ run the core service directly and answer in the same envelope.
 
 Personal tokens (`/api/v1/tokens`) accept only the session cookie: a token can never mint,
 list or revoke tokens. Likewise the agent spend limit (`agent_spend_limit` in a profile
-edit) is set only with the session cookie; a bearer token that sends it is refused whole
-with 403 `forbidden_field`, so an agent can never raise its own ceiling.
+edit) and "approve on Twiggy" (`approve_on_site`) are set only with the session cookie; a
+bearer token that sends one is refused whole with 403 `forbidden_field`, so an agent can never
+raise its own ceiling or excuse itself from the user's approval. `/api/v1/approvals`, where the
+user gives that approval, takes only the session cookie too.
 """
 
 from collections.abc import Awaitable, Callable
@@ -27,6 +29,7 @@ from twiggy.api.deps import (
     SessionUserDep,
     UserDep,
     auth_method,
+    may_order,
     read_json,
     request_sessionmaker,
 )
@@ -38,11 +41,12 @@ from twiggy.core.accounts import (
     update_web_address,
     update_web_profile,
 )
+from twiggy.core.approvals import Approval, approve_quote, get_approval
 from twiggy.core.errors import DomainError
 from twiggy.core.live import notify
 from twiggy.core.safety import BlockedAttempt, FlaggedRestaurant, SafetyTotals, safety_report
 from twiggy.core.types import AddressView, Ctx, Message, Profile
-from twiggy.core.users import list_addresses, set_agent_spend_limit
+from twiggy.core.users import list_addresses, set_agent_spend_limit, set_approve_on_site
 from twiggy.mcp.envelope import Envelope, dump, fail, fail_internal, ok
 from twiggy.mcp.tools import TOOLS_BY_NAME, run_tool
 
@@ -81,8 +85,15 @@ def rest_tool(name: str) -> ToolRoute:
 
     async def call(request: Request, user_id: str, clock: Clock, raw: Any) -> JSONResponse:
         # Our own site signs in with a cookie; a bearer token is somebody's assistant.
-        via = "agent" if auth_method(request) == "bearer" else "web"
-        envelope = await run_tool(request_sessionmaker(request), user_id, name, raw, clock, via=via)
+        envelope = await run_tool(
+            request_sessionmaker(request),
+            user_id,
+            name,
+            raw,
+            clock,
+            via="agent" if _is_bearer(request) else "web",
+            can_order=may_order(request),
+        )
         return JSONResponse(envelope, status_code=status_for(envelope))
 
     return call
@@ -194,10 +205,41 @@ async def cancel_order(
     return await _cancel(request, user_id, clock, {"order_id": order_id})
 
 
+# --- approving an assistant's order (session cookie only) ---------------------------------------
+
+
+class ApprovalOutput(Envelope):
+    approval: Approval | None = None
+
+
+@router.get("/approvals/{confirmation_id}")
+async def read_approval(
+    confirmation_id: str, request: Request, user_id: SessionUserDep, clock: ClockDep
+) -> JSONResponse:
+    """What the approval page shows. Reading it changes nothing."""
+
+    async def work(ctx: Ctx) -> BaseModel:
+        return await get_approval(ctx, confirmation_id)
+
+    return await _run_service(request, user_id, clock, ApprovalOutput, work)
+
+
+@router.post("/approvals/{confirmation_id}")
+async def approve_order(
+    confirmation_id: str, request: Request, user_id: SessionUserDep, clock: ClockDep
+) -> JSONResponse:
+    """The user's yes to exactly this quote. It orders nothing: their assistant then does."""
+
+    async def work(ctx: Ctx) -> BaseModel:
+        return await approve_quote(ctx, confirmation_id)
+
+    return await _run_service(request, user_id, clock, ApprovalOutput, work)
+
+
 # --- profile and addresses ----------------------------------------------------------------------
 
 _get_profile = rest_tool("get_profile")
-UNSET_LIMIT = object()  # the edit did not mention agent_spend_limit
+UNSET_FIELD = object()  # the edit did not mention this session-only field
 
 
 class ProfileOutput(Envelope):
@@ -257,7 +299,7 @@ async def get_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JS
     return await _get_profile(request, user_id, clock, {})
 
 
-SESSION_ONLY_PROFILE_FIELDS = ("agent_spend_limit",)
+SESSION_ONLY_PROFILE_FIELDS = ("agent_spend_limit", "approve_on_site")
 
 
 def _is_bearer(request: Request) -> bool:
@@ -270,7 +312,8 @@ def _is_bearer(request: Request) -> bool:
 @router.patch("/profile")
 async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
     body = await _body(request)
-    limit: object = UNSET_LIMIT
+    limit: object = UNSET_FIELD
+    on_site: object = UNSET_FIELD
     if isinstance(body, dict):
         for field in SESSION_ONLY_PROFILE_FIELDS:
             if field in body and _is_bearer(request):
@@ -283,11 +326,14 @@ async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) ->
                     envelope=True,
                 )
         body = dict(body)
-        limit = body.pop("agent_spend_limit", UNSET_LIMIT)
+        limit = body.pop("agent_spend_limit", UNSET_FIELD)
+        on_site = body.pop("approve_on_site", UNSET_FIELD)
 
     async def work(ctx: Ctx) -> BaseModel:
-        if limit is not UNSET_LIMIT:  # first, so a bad value refuses the whole edit early
+        if limit is not UNSET_FIELD:  # first, so a bad value refuses the whole edit early
             await set_agent_spend_limit(ctx, limit)
+        if on_site is not UNSET_FIELD:
+            await set_approve_on_site(ctx, on_site)
         profile, messages = await update_web_profile(ctx, body)
         return _ProfileResult(profile=profile, messages=messages)
 
@@ -378,6 +424,7 @@ async def get_tokens(user_id: SessionUserDep, session: SessionDep) -> JSONRespon
                     "created_at": t.created_at.isoformat(),
                     "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
                     "expires_at": t.expires_at.isoformat() if t.expires_at else None,
+                    "can_order": t.can_order,
                 }
                 for t in tokens
             ]
@@ -393,7 +440,9 @@ async def create_token(
     if not isinstance(body, dict):
         raise ApiError(400, "invalid_input", "The request body must be a JSON object.")
     try:
-        minted = await mint_personal_token(session, user_id, body.get("label"), clock())
+        minted = await mint_personal_token(
+            session, user_id, body.get("label"), clock(), can_order=body.get("can_order", True)
+        )
     except DomainError as e:
         raise ApiError(400, e.code, e.message, details=e.details) from None
     await session.commit()
@@ -404,6 +453,7 @@ async def create_token(
             "token": minted.token,
             "label": minted.label,
             "created_at": minted.created_at.isoformat(),
+            "can_order": minted.can_order,
         },
         headers={"Cache-Control": "no-store"},
     )

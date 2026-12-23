@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.support import Clock
+from tests.support import Clock, bearer_user
 from twiggy.core.accounts import (
     ADDRESS_MAX_KM_FROM_CENTROID,
     account_info,
@@ -27,7 +27,7 @@ from twiggy.core.constants import CITY_CENTROIDS, SESSION_TTL_DAYS
 from twiggy.core.errors import DomainError
 from twiggy.core.orders import place_order
 from twiggy.core.quotes import preview_order
-from twiggy.core.tokens import hash_token, verify_bearer
+from twiggy.core.tokens import hash_token
 from twiggy.core.types import Ctx
 from twiggy.core.users import create_eval_user, get_profile, list_addresses
 from twiggy.db.models import Address, ApiToken, Quote, Session, User
@@ -292,7 +292,7 @@ async def test_personal_token_lifecycle(db: AsyncSession, clock: Clock):
     minted = await mint_personal_token(db, uid, " Claude Desktop ", clock.now())
     assert minted.label == "Claude Desktop" and minted.created_at == clock.now()
     assert minted.token.startswith("twg_")
-    assert await verify_bearer(db, minted.token, clock.now()) == uid
+    assert await bearer_user(db, minted.token, clock.now()) == uid
 
     listed = await list_personal_tokens(db, uid)
     assert [t.id for t in listed] == [minted.id]
@@ -300,7 +300,7 @@ async def test_personal_token_lifecycle(db: AsyncSession, clock: Clock):
     assert minted.token not in repr(listed)
 
     assert await revoke_personal_token(db, uid, minted.id, clock.now()) is True
-    assert await verify_bearer(db, minted.token, clock.now()) is None
+    assert await bearer_user(db, minted.token, clock.now()) is None
     assert await list_personal_tokens(db, uid) == []
     assert await revoke_personal_token(db, uid, minted.id, clock.now()) is False
 
@@ -311,7 +311,7 @@ async def test_personal_tokens_are_per_user(db: AsyncSession, clock: Clock):
     minted = await mint_personal_token(db, asha, "cli", clock.now())
     assert await list_personal_tokens(db, ravi) == []
     assert await revoke_personal_token(db, ravi, minted.id, clock.now()) is False
-    assert await verify_bearer(db, minted.token, clock.now()) == asha
+    assert await bearer_user(db, minted.token, clock.now()) == asha
 
 
 async def test_personal_token_label_defaults_and_limits(db: AsyncSession, clock: Clock):

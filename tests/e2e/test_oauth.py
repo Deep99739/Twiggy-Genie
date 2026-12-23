@@ -708,3 +708,34 @@ async def test_registration_answers_rfc_7591(base_url: str):
             assert r.status_code == 400, (bad, r.text)
         r = await http.post(meta["registration_endpoint"], data={"redirect_uris": CLAUDE_CALLBACK})
         assert r.status_code == 415
+
+
+# --- "Can place orders" on the consent page -----------------------------------------------------
+
+
+async def test_the_consent_page_can_withhold_ordering(base_url: str, mcp: McpFactory):
+    async with _browser(base_url) as http:
+        for body, can_order in (({"can_order": False}, False), ({}, True)):
+            flow = await _new_flow(base_url)
+            handle = await _consent_request(http, base_url, flow)
+            r = await http.post(f"/api/oauth/requests/{handle}/approve", json=body)
+            assert r.status_code == 200, r.text
+            code = _query(r.json()["redirect_to"])["code"]
+            token = (await _exchange(base_url, flow, code)).json()["access_token"]
+            async with mcp(token) as c:
+                assert (await call(c, "view_cart"))["ok"] is True
+                refused = await call(c, "place_order", confirmation_id="cnf_none")
+            expected = "confirmation_invalid" if can_order else "token_cannot_order"
+            assert refused["error"]["code"] == expected
+        listed = (await http.get("/api/v1/tokens")).json()["tokens"]
+        assert sorted(t["can_order"] for t in listed) == [False, True]
+
+
+async def test_an_unclear_choice_is_refused_and_can_be_made_again(base_url: str):
+    async with _browser(base_url) as http:
+        flow = await _new_flow(base_url)
+        handle = await _consent_request(http, base_url, flow)
+        for bad in ("false", 0, None):
+            r = await http.post(f"/api/oauth/requests/{handle}/approve", json={"can_order": bad})
+            assert r.status_code == 400, bad
+        assert (await _approve(http, handle)).status_code == 200  # the request was not used up

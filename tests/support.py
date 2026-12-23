@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.util import identity_key
 
 from twiggy.core.policy import check_dish
+from twiggy.core.tokens import verify_bearer
 from twiggy.core.types import Ctx
 from twiggy.db.models import Dish, Order, Profile, Restaurant
 
@@ -50,6 +51,14 @@ def sql_statements(sessionmaker: async_sessionmaker[AsyncSession]) -> Iterator[l
     finally:
         event.remove(engine, "before_cursor_execute", on_statement)
         event.remove(engine, "checkout", on_checkout)
+
+
+async def bearer_user(
+    db: AsyncSession, token: str, now: datetime, *, resource: str | None = None
+) -> str | None:
+    """The user id `verify_bearer` answers with, or None if it refuses the token."""
+    bearer = await verify_bearer(db, token, now, resource=resource)
+    return None if bearer is None else bearer.user_id
 
 
 async def count_orders(db: AsyncSession) -> int:

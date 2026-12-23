@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from twiggy.config import get_settings
 from twiggy.core.accounts import session_user
 from twiggy.core.tokens import verify_bearer
+from twiggy.core.types import Ctx
+from twiggy.core.users import get_profile
 from twiggy.db.session import get_sessionmaker
 
 SESSION_COOKIE = "twiggy_session"
@@ -194,6 +196,12 @@ def auth_method(request: Request) -> AuthMethod | None:
     return getattr(request.state, "auth_method", None)
 
 
+def may_order(request: Request) -> bool:
+    """Whether the caller may place and cancel orders: anyone signed in, and any token but
+    one made without it. False unless `_authenticate` said so."""
+    return getattr(request.state, "can_order", False) is True
+
+
 def _unauthorized(message: str) -> ApiError:
     return ApiError(401, "unauthorized", message, headers={"WWW-Authenticate": "Bearer"})
 
@@ -211,19 +219,20 @@ async def _authenticate(request: Request, now: datetime, *, allow_bearer: bool) 
     if "authorization" in request.headers:
         if not allow_bearer:
             raise _unauthorized(
-                "Personal tokens are managed from a signed-in browser session, not with a token."
+                "This can only be done from a signed-in browser session, not with a token."
             )
         token = _bearer(request)
-        user_id = None
+        bearer = None
         if token is not None:
             async with maker() as session:
-                user_id = await verify_bearer(session, token, now)
-                if user_id is not None:
+                bearer = await verify_bearer(session, token, now)
+                if bearer is not None:
                     await session.commit()  # last_used_at
-        if user_id is None:
+        if bearer is None:
             raise _unauthorized("Invalid or revoked bearer token.")
         request.state.auth_method = "bearer"
-        return user_id
+        request.state.can_order = bearer.can_order
+        return bearer.user_id
 
     cookie = request.cookies.get(SESSION_COOKIE)
     if cookie:
@@ -232,6 +241,7 @@ async def _authenticate(request: Request, now: datetime, *, allow_bearer: bool) 
         if user_id is not None:
             check_csrf(request)
             request.state.auth_method = "session"
+            request.state.can_order = True
             return user_id
     raise _unauthorized("Log in, or send Authorization: Bearer <token>.")
 
@@ -245,7 +255,7 @@ async def current_user(request: Request, clock: ClockDep) -> str:
 
 
 async def session_only_user(request: Request, clock: ClockDep) -> str:
-    """The session cookie only: a bearer token can never manage tokens."""
+    """The session cookie only: a bearer token can never manage tokens or approve an order."""
     return await _authenticate(request, clock(), allow_bearer=False)
 
 
@@ -254,3 +264,29 @@ SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
 ClientIpDep = Annotated[str, Depends(client_ip)]
 UserDep = Annotated[str, Depends(current_user)]
 SessionUserDep = Annotated[str, Depends(session_only_user)]
+
+
+async def genie_turn_allowed(
+    request: Request, user_id: UserDep, clock: ClockDep, session: SessionDep
+) -> None:
+    """403 for a Genie turn asked for with a token when that would get around the user's
+    choices: Genie places orders with its own internal token after a typed yes, so a token
+    that cannot order, or a program whose orders the user approves on Twiggy, must not be
+    able to type it. A signed-in user is never refused, and reading a chat never is."""
+    if request.method != "POST" or auth_method(request) == "session":
+        return
+    if not may_order(request):
+        raise ApiError(
+            403,
+            "token_cannot_order",
+            "Genie can place orders and this token cannot. The user can talk to Genie on the "
+            "Twiggy website, or make a token that can place orders in Settings there.",
+        )
+    profile = await get_profile(Ctx(session=session, user_id=user_id, now=clock))
+    if profile.approve_on_site:
+        raise ApiError(
+            403,
+            "approval_required",
+            "This user approves assistants' orders on Twiggy, so Genie takes messages only from "
+            "them, on the website. Use the ordering tools or /api/v1/orders instead.",
+        )

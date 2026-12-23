@@ -28,6 +28,8 @@ from twiggy.api.deps import (
 )
 from twiggy.config import get_settings
 from twiggy.core import oauth
+from twiggy.core.accounts import parse_can_order
+from twiggy.core.errors import DomainError
 from twiggy.core.oauth import (
     AUTHORIZATION_SERVER_PATH,
     AUTHORIZE_PATH,
@@ -243,10 +245,20 @@ async def approve(
 ) -> JSONResponse:
     """The user's explicit yes (a JSON POST with their session cookie, from the browser
     that started the request): the browser goes to `redirect_to`, which carries the code
-    and the client's state."""
+    and the client's state. `can_order` false (the page's "Can place orders", unticked)
+    gives the app a token that cannot place or cancel orders."""
+    body = await read_json(request)
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_input", "The request body must be a JSON object.")
+    try:
+        can_order = parse_can_order(body.get("can_order", True))
+    except DomainError as e:
+        raise ApiError(400, e.code, e.message, details=e.details) from None
     browser = request.cookies.get(CONSENT_COOKIE)
     try:
-        redirect = await oauth.approve(session, handle, browser, user_id, clock())
+        redirect = await oauth.approve(
+            session, handle, browser, user_id, clock(), can_order=can_order
+        )
     except ConsentMismatch:
         raise _mismatch() from None
     if redirect is None:

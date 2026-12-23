@@ -18,6 +18,9 @@ a connector such as Claude can sign the user in through OAuth (`twiggy.core.oaut
 tokens that issues are personal tokens bound to `{APP_URL}/mcp`, which the guard names
 as the resource when it verifies.
 
+A token that cannot order (`Bearer.can_order`) is let in without ORDER_SCOPE, and `run_tool`
+refuses it place_order and cancel_order.
+
 The guard also limits each user to MCP_RATE_PER_MINUTE requests a minute, across all of
 their tokens (429 with Retry-After), and each request body to MCP_MAX_BODY_BYTES (413),
 so a free eval token cannot be used to flood the server or make it buffer huge bodies.
@@ -56,7 +59,7 @@ from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 from twiggy.config import get_settings
 from twiggy.core.oauth import resource_metadata_url, resource_url
 from twiggy.core.ratelimit import retry_after_seconds, window_start
-from twiggy.core.tokens import INTERNAL_TOKEN_PREFIX, verify_bearer
+from twiggy.core.tokens import INTERNAL_TOKEN_PREFIX, Bearer, verify_bearer
 from twiggy.db.session import get_sessionmaker
 from twiggy.mcp import elicit
 from twiggy.mcp.envelope import Envelope, dump, fail_internal
@@ -64,6 +67,8 @@ from twiggy.mcp.tools import TOOLS, PlaceOrderInput, ToolDef, run_tool
 
 MCP_PATH = "/mcp"
 SERVER_NAME = "Twiggy"
+# On the verified token when it may place and cancel orders; without it, it may not.
+ORDER_SCOPE = "orders"
 TOKEN_HELP = "Missing or invalid bearer token. Get one from POST /api/eval/token."
 # Far above any real JSON-RPC message (the largest tool arguments are a few hundred bytes).
 MCP_MAX_BODY_BYTES = 256 * 1024
@@ -249,10 +254,11 @@ class BearerGuard:
             return
         headers = Headers(scope=scope)
         token = _bearer_token(headers)
-        user_id = await self._verify(token) if token is not None else None
-        if token is None or user_id is None:
+        bearer = await self._verify(token) if token is not None else None
+        if token is None or bearer is None:
             await _unauthorized(token is not None)(scope, receive, send)
             return
+        user_id = bearer.user_id
         # Keyed on the verified user, not the token: one user can hold many tokens
         # (several personal ones; Genie signs a fresh internal one per turn).
         retry_after = self._counter.hit(f"mcp:{user_id}", self._runtime.now())
@@ -273,18 +279,19 @@ class BearerGuard:
             description = f"Request body larger than {MCP_MAX_BODY_BYTES // 1024} KB."
             await _refused(413, "request_too_large", description)(scope, receive, send)
             return
-        access = AccessToken(token=token, client_id=user_id, subject=user_id, scopes=[])
+        scopes = [ORDER_SCOPE] if bearer.can_order else []
+        access = AccessToken(token=token, client_id=user_id, subject=user_id, scopes=scopes)
         authed = {**scope, "user": AuthenticatedUser(access), "auth": AuthCredentials([])}
         await self.app(authed, _replay(body, receive), send)
 
-    async def _verify(self, token: str) -> str | None:
+    async def _verify(self, token: str) -> Bearer | None:
         async with self._runtime.sessionmaker() as session:
-            user_id = await verify_bearer(
+            bearer = await verify_bearer(
                 session, token, self._runtime.now(), resource=self._resource
             )
-            if user_id is not None:
+            if bearer is not None:
                 await session.commit()  # last_used_at
-        return user_id
+        return bearer
 
 
 class RegistryTool(Tool):
@@ -330,6 +337,7 @@ class RegistryTool(Tool):
             self._runtime.now,
             via="genie" if genie else "agent",
             trace=_trace(get_http_headers()) if genie else None,
+            can_order=token is not None and ORDER_SCOPE in token.scopes,
         )
 
     async def _place_order(self, user_id: str, arguments: dict[str, Any]) -> ToolResult:

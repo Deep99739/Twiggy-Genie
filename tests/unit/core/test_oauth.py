@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.support import Clock
+from tests.support import Clock, bearer_user
 from twiggy.core import oauth
 from twiggy.core.accounts import MAX_TOKEN_LABEL_CHARS, revoke_personal_token
 from twiggy.core.oauth import (
@@ -20,7 +20,7 @@ from twiggy.core.oauth import (
     redirect_matches,
     s256,
 )
-from twiggy.core.tokens import mint_api_token, verify_bearer
+from twiggy.core.tokens import mint_api_token
 from twiggy.core.users import create_eval_user
 from twiggy.db.models import ApiToken, OAuthClient, OAuthCode, OAuthToken
 
@@ -173,16 +173,16 @@ async def test_connector_tokens_work_only_for_their_resource(db: AsyncSession, c
     user = await create_eval_user(db, {}, clock.now())
     client = await _client(db, clock)
     token = await _connect(db, clock, client, user.user_id)
-    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
-    assert await verify_bearer(db, token, clock.now()) is None  # e.g. the REST API
-    assert await verify_bearer(db, token, clock.now(), resource="https://x.example/mcp") is None
+    assert await bearer_user(db, token, clock.now(), resource=RESOURCE) == user.user_id
+    assert await bearer_user(db, token, clock.now()) is None  # e.g. the REST API
+    assert await bearer_user(db, token, clock.now(), resource="https://x.example/mcp") is None
     # Other tokens are untouched by the resource check.
-    assert await verify_bearer(db, user.token, clock.now(), resource=RESOURCE) == user.user_id
-    assert await verify_bearer(db, user.token, clock.now()) == user.user_id
+    assert await bearer_user(db, user.token, clock.now(), resource=RESOURCE) == user.user_id
+    assert await bearer_user(db, user.token, clock.now()) == user.user_id
     # Thirty days, then gone.
     later = clock.now() + timedelta(days=30)
-    assert await verify_bearer(db, token, later - timedelta(seconds=1), resource=RESOURCE)
-    assert await verify_bearer(db, token, later, resource=RESOURCE) is None
+    assert await bearer_user(db, token, later - timedelta(seconds=1), resource=RESOURCE)
+    assert await bearer_user(db, token, later, resource=RESOURCE) is None
 
 
 async def test_reusing_a_code_revokes_the_token_it_issued(db: AsyncSession, clock: Clock):
@@ -190,11 +190,11 @@ async def test_reusing_a_code_revokes_the_token_it_issued(db: AsyncSession, cloc
     client = await _client(db, clock)
     code = await _code(db, clock, client, user.user_id)
     token = await _exchange(db, clock, client, code)
-    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
+    assert await bearer_user(db, token, clock.now(), resource=RESOURCE) == user.user_id
     with pytest.raises(OAuthError) as e:
         await _exchange(db, clock, client, code)
     assert e.value.error == "invalid_grant"
-    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) is None
+    assert await bearer_user(db, token, clock.now(), resource=RESOURCE) is None
     link = (await db.scalars(select(OAuthToken))).one()
     assert link.code_hash is not None and code not in repr(link.__dict__)
 
@@ -257,12 +257,12 @@ async def test_each_user_keeps_at_most_20_connector_tokens(db: AsyncSession, clo
     for _ in range(MAX_CONNECTOR_TOKENS_PER_USER + 1):
         tokens.append(await _connect(db, clock, client, user.user_id))
         clock.advance(1)
-    live = [t for t in tokens if await verify_bearer(db, t, clock.now(), resource=RESOURCE)]
+    live = [t for t in tokens if await bearer_user(db, t, clock.now(), resource=RESOURCE)]
     assert live == tokens[1:]  # the oldest was revoked to make room
     # Personal tokens made in Settings do not count, and are never revoked by this.
     personal = await mint_api_token(db, user.user_id, "personal", "cli", clock.now())
     await _connect(db, clock, client, user.user_id)
-    assert await verify_bearer(db, personal, clock.now()) == user.user_id
+    assert await bearer_user(db, personal, clock.now()) == user.user_id
 
 
 async def test_registration_limits_per_ip_per_minute_and_per_day(db: AsyncSession, clock: Clock):
@@ -316,9 +316,9 @@ async def test_the_audience_lives_on_the_token_itself(db: AsyncSession, clock: C
     # Losing the binding row, however it happens, never widens what the token can do.
     await db.execute(delete(OAuthToken))
     await db.flush()
-    assert await verify_bearer(db, token, clock.now()) is None
-    assert await verify_bearer(db, token, clock.now(), resource="https://x.example/mcp") is None
-    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
+    assert await bearer_user(db, token, clock.now()) is None
+    assert await bearer_user(db, token, clock.now(), resource="https://x.example/mcp") is None
+    assert await bearer_user(db, token, clock.now(), resource=RESOURCE) == user.user_id
 
 
 async def test_deleting_clients_never_removes_a_live_binding(db: AsyncSession, clock: Clock):
@@ -331,7 +331,7 @@ async def test_deleting_clients_never_removes_a_live_binding(db: AsyncSession, c
     ids = set(await db.scalars(select(OAuthClient.id)))
     assert ids == {client.id}  # skipped, not failed: the other one still went
     assert (await db.scalars(select(OAuthToken))).one().client_id == client.id
-    assert await verify_bearer(db, token, clock.now(), resource=RESOURCE) == user.user_id
+    assert await bearer_user(db, token, clock.now(), resource=RESOURCE) == user.user_id
 
 
 async def test_deleting_clients_never_cascades_away_a_sign_in_that_just_started(
