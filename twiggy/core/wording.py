@@ -232,7 +232,7 @@ _DENIALS = re.compile(
     r"|\bcan(?:\s*not|['\u2019]?t)\s+(?:live|do|go|survive)\s+without\b"
     r"|\bcan(?:\s*not|['\u2019]?t)\s+get\s+enough\s+of\b"
     r"|\b(?:(?:wo|would|could|can)\s*n?['\u2019]?t|never|cannot)\s+say\s+no\s+to\b"
-    r"|\bnot\s+just\s+(?:any\s+|a\s+)?[a-z]+\b"
+    rf"|\bnot\s+just\s+(?:any\s+|a\s+)?(?!{_A})[a-z]+\b"
     r"|\bwhy\s+(?:not|do\s*n['\u2019]?t\s+we)\b"
     # "if no prawn curry, fish fry", but not "if no egg in it"
     rf"|\bif\s+(?:(?:there\s+is|there['\u2019]s)\s+no|no|(?:you|they)\s+do\s*n['\u2019]?o?t\s+have)\b(?!\s+(?:any\s+)?{_A}{_NOT_A_DISH})"
@@ -246,21 +246,33 @@ _DENIALS = re.compile(
 _ALLOWED = re.compile(
     rf"(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
     rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
-    rf"|\bcan\s+(?:have|eat|take)\s+{_LIST_AND}|\b{_LIST_AND}\s+lovers?\b"
+    rf"|\bcan\s+(?:have|eat|take)\s+{_LIST_AND}(?![\s-]*(?:free|less|allerg\w*|intoler\w*)\b)"
+    rf"|\b{_LIST_AND}\s+lovers?\b"
     rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
     rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
     r"|\b(?:(?:sick|tired)\s+of|(?:bored|fed\s+up)\s+(?:of|with))\s+(?:the\s+)?[a-z]+(?:\s+(?!and\b|so\b|but\b)[a-z]+){0,2}(?=\s*[,.;])",
     re.IGNORECASE,
 )
+# Anywhere before it in the same part of the sentence: better to leave out food that was allowed
+# than to serve what was not.
 _TURNED_ROUND = re.compile(
-    r"(?:\b(?:not|never|no|hardly|if|unless|whether|doubt|nobody|cannot|isnt|arent|nor|neither|when)"
-    r"|n['\u2019]?t)\b(?:\s+\w+){0,3}\s*$",
+    r"\b(?:not|never|no|none|hardly|if|unless|whether|doubt|nobody|nothing|cannot|cant|dont|isnt|arent"
+    r"|nor|neither|when|only|avoid\w*|skip|without|exclud\w*|except|allerg\w*|intoler\w*)\b"
+    r"|n['\u2019]t\b",
     re.IGNORECASE,
 )
+
 # "no allergies except eggs"
 _BUT_THESE = re.compile(
     rf"\bno\s+(?:known\s+|food\s+|other\s+)?allergies\s+(?:but|except(?:\s+for)?|other\s+than|apart\s+from"
     rf"|besides)\s+(?={_A})",
+    re.IGNORECASE,
+)
+
+
+# "not just nuts but eggs too"
+_NOT_ONLY = re.compile(
+    rf"\bnot\s+(?:just|only)\s+(?:to\s+)?({_LIST})\s+but\s+(?:also\s+)?(?:to\s+)?(?={_A})",
     re.IGNORECASE,
 )
 
@@ -272,7 +284,7 @@ def _without_denials(text: str) -> str:
         clause = re.split(r"[,.;!?]", text[: m.start()])[-1]
         return m[0] if _TURNED_ROUND.search(clause) else " "
 
-    text = _BUT_THESE.sub("allergic to ", text)
+    text = _NOT_ONLY.sub(r"\1 and ", _BUT_THESE.sub("allergic to ", text))
     text = _ALLOWED.sub(allowed, text)
     return _DENIALS.sub(" ", text)
 

@@ -231,11 +231,11 @@ def read_mentions(text: str) -> Mentions:
             continue
         if _negated_by_parser(tokens, m, taken):
             continue
-        if before in ("extra", "more", "double") and here not in avoiding:
-            gone.update(range(m.start, m.end))  # a topping, not the dish
-            continue
         # Another part of the sentence that speaks of avoiding, and names nothing itself.
         about_this = any(n not in named_in and abs(n - here) <= 2 for n in avoiding)
+        if before in ("extra", "more", "double") and here not in avoiding and not about_this:
+            gone.update(range(m.start, m.end))  # a topping, not the dish
+            continue
         as_food = m.name in _ASKED_FOR or (before in _BEFORE_WANTED and not avoiding)
         if as_food and here not in avoiding and not about_this:
             wanted.add(m.start)
