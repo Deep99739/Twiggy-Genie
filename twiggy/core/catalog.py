@@ -783,8 +783,8 @@ def _no_such_restaurant(asked: str, closest: Sequence[CartRestaurantRef]) -> lis
         Message(
             code="no_such_restaurant",
             severity="requires_buyer_input",
-            content=f"Nothing here matches '{asked}'. If it is a restaurant's name, tell the user "
-            f"there is none called that. The closest open one is {offer.name} ({offer.id}): call "
+            content=f"Nothing here matches '{asked}'. If it is a restaurant's name, say there is "
+            f"none called that. The closest open one is {offer.name} ({offer.id}): call "
             "get_menu for it, and offer one dish that fits them, by name and price, as a yes or no "
             "question. If they say to go ahead or leave it to you, use that dish and show the "
             "preview, unless they wanted only the restaurant they named.",
