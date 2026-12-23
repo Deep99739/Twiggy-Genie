@@ -92,8 +92,11 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "without",
         ),
         (rf"\b(?:any|every)thing\s+(?:but|except)\s+(?={_A})", "without "),
-        (r"\bfree\s+of\b(?!\s+(?:any\s+)?(?:charge|cost|delivery))", "without"),
-        (rf"\bfree\s+from\s+(?=(?:any\s+|all\s+)?(?:traces\s+of\s+)?{_A})", "without "),
+        (
+            r"\bfree\s+(?:of|from)\b(?!\s+(?:any\s+)?(?:charge|cost|delivery|meetings?|work|office"
+            r"|school|classes|class|now|today|tomorrow|\d))",
+            "without",
+        ),
         (
             r"\b(?:stay(?:ing)?|keep(?:ing)?|steer(?:ing)?)\s+(?:away|clear)\s+(?:from|of)\b",
             "avoid",
