@@ -147,10 +147,7 @@ def _escape(text: str) -> str:
 
 # --- text ----------------------------------------------------------------------------------
 
-ROLE = (
-    "You are Genie. You order food on Twiggy for this user, using the tools, on "
-    "their behalf."
-)
+ROLE = "You are Genie. You order food on Twiggy for this user, using the tools, on their behalf."
 
 STATE_INTRO = (
     "Authoritative snapshot from the server for this turn: profile, cart (each line has a "

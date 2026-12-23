@@ -14,6 +14,7 @@ from tests.e2e.test_chat import (  # noqa: F401  (fixtures)
     token,
 )
 from twiggy.genie.decide import GREETING
+from twiggy.genie.intent import FALLBACK_INTENT
 
 VAGUE = {**ORDER, "has_target": False}
 QUESTION = {**ORDER, "kind": "question"}
@@ -151,3 +152,65 @@ async def test_what_was_taken_back_is_not_remembered(chat: Chat, token: str):  #
 async def test_hello_needs_no_model(chat: Chat, token: str):  # noqa: F811
     t = await chat(token, "hii")
     assert t.text == GREETING and t.model_calls == 0 and t.of("clarify")[0]["chips"]
+
+
+async def test_the_limit_reaches_the_search_when_no_model_could_read_the_message(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+):
+    find = calls("search_restaurants", query="dosa")
+    steps = [find, says("These are under ₹300.")]
+    unread = FALLBACK_INTENT.model_dump(mode="json")
+    t = await chat(token, "koi dosa dikhao na 300 tk", {"intent": unread, "steps": steps})
+    found = t.of("tool_end")[0]["result"]["restaurants"]
+    prices = [d["price"] for r in found for d in r["matching_dishes"]]
+    assert prices and max(prices) <= 300
+
+
+BREAKS = {"text": "Let me", "breaks_off": True}
+
+
+async def test_when_every_model_stops_answering_what_was_found_is_offered(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+):
+    find = calls("search_restaurants", query="dosa")
+    steps = [find, BREAKS, BREAKS, BREAKS]
+    t = await chat(token, "a dosa under 300", {"intent": ORDER, "steps": steps})
+    assert t.of("error") == [] and "Let me" not in t.text
+    lines = [line for line in t.text.splitlines() if line.startswith("- ")]
+    assert 1 <= len(lines) <= 3 and all("Dosa" in line for line in lines)
+    assert all(int(line.split("₹")[1].replace(",", "")) <= 300 for line in lines)
+    assert t.text.endswith("Which one would you like?")
+
+
+async def test_when_every_model_stops_after_a_change_the_order_can_still_be_placed(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    add = calls("add_to_cart", dish_id="D0001")
+    steps = [add, BREAKS, BREAKS, BREAKS]
+    t = await chat(token, "one masala dosa", {"intent": ORDER, "steps": steps})
+    assert t.text.startswith("Your cart has 1 × ") and t.text.endswith("Shall I place the order?")
+    t = await chat(token, "yes")
+    assert t.of("preview") and t.model_calls == 0
+    assert (await chat(token, "yes")).of("order") and len(await orders(token)) == 1
+
+
+async def test_when_no_model_answers_at_all_it_is_still_an_error(chat: Chat, token: str):  # noqa: F811
+    mock = {"intent": ORDER, "steps": [BREAKS, BREAKS, BREAKS]}
+    t = await chat(token, "one dosa", mock, expect_error=True)
+    assert len(t.of("error")) == 1
+
+
+async def test_where_an_order_has_got_to_is_not_a_question_about_the_cart(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+):
+    await dosa(chat, token)
+    await chat(token, "yes")
+    asks = {**ORDER, "kind": "track", "has_target": False, "refers_to_previous": True}
+    steps = [says("Your order is on its way, about 20 minutes.")]
+    t = await chat(token, "kaha pahucha mera order", {"intent": asks, "steps": steps})
+    assert t.text == steps[0]["text"]

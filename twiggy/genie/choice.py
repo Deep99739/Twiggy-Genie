@@ -81,8 +81,9 @@ def may_lock(message: str, *, asked: bool) -> bool:
 
 CHOOSE = (
     "The user has answered: they want you to go on, so do not ask which dish again. If they did "
-    "not say which of the dishes you offered, take the first one you named, draft the order with "
-    "it, and say in the note that you chose it."
+    "not say which, take the dish your last message proposed (the first, if it named several), "
+    "never one from an earlier message. Draft the order with it, and say in the note that you "
+    "chose it."
 )
 
 
@@ -114,6 +115,17 @@ NO_NOTES = (
     "This app cannot pass a request on to the kitchen (no onion, extra spicy). If they ask for "
     "that, say so in one short clause; never promise it."
 )
+# Nothing on any menu here is a drink, and a model that finds none in one place says that
+# another has them.
+_DRINK = re.compile(
+    r"\b(?:drinks?|beverages?|coke|cola|pepsi|sprite|soda|juice|lassi|chaas|buttermilk|shakes?"
+    r"|milkshakes?|coffee|chai|tea|water|paani|beer|pee?ne\s+(?:ko|ke|ka|ki)|pine\s+(?:ko|ke|ka|ki))\b",
+    re.IGNORECASE,
+)
+NO_DRINKS = (
+    "No restaurant on Twiggy sells drinks. If they ask for one, say so, and never say or guess "
+    "that some other place has them."
+)
 THEIR_DISH = (
     "What they ask for someone else (veg, mild) is about that person's dish only. The rest of "
     "the cart stays as it is."
@@ -124,6 +136,7 @@ def reminders(message: str) -> str | None:
     """Rules that few messages need, for the turns that do."""
     said = [
         NO_NOTES if _TO_THE_KITCHEN.search(message) else None,
+        NO_DRINKS if _DRINK.search(message) else None,
         THEIR_DISH if FOR_OTHER.search(message) else None,
     ]
     return " ".join(filter(None, said)) or None

@@ -246,3 +246,10 @@ def test_hello_is_answered_at_once():
         assert greeting(text) == NAMASTE, text
     for text in ("hi, one masala dosa", "hello? where is my order", "", "high", "yo yo burger"):
         assert greeting(text) is None, text
+
+
+@pytest.mark.parametrize("kind", ["track", "cancel"])
+def test_a_placed_order_is_not_the_cart(kind: str):
+    """ "Kaha pahucha mera order", right after ordering, with an empty cart."""
+    asked = Intent(**{**BASE, "kind": kind, "has_target": False, "refers_to_previous": True})
+    assert decide(asked, TurnState(**{**EMPTY, "has_past_orders": True})).action == "act"

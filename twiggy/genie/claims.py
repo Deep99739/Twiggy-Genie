@@ -135,3 +135,51 @@ def plain_truth(claim: Claim, cart: Mapping[str, Any], language: str | None) -> 
     if hinglish:
         return f"Cart mein abhi ye hai: {held}. Kya badalna hai?"
     return f"Your cart has {held}. What would you like to change?"
+
+
+# --- when no model answers any more -------------------------------------------------------------
+
+OFFERED = 3
+
+
+def offer_found(
+    name: str, result: Mapping[str, Any], *, at_most: int | None, language: str | None
+) -> str | None:
+    """What a search or a menu found, in words written by code: every model stopped answering
+    after it. Nothing here is a guess, so the user can pick and go on. None if nothing fits."""
+    if name == "get_menu":
+        place = (result.get("restaurant") or {}).get("name")
+        found = [(d, place) for d in result.get("dishes") or []]
+    elif result.get("scope") == "other_cities":
+        found = [(d, d.get("restaurant_name")) for d in result.get("similar_in_city") or []]
+    else:
+        found = [
+            (d, r.get("name"))
+            for r in result.get("restaurants") or []
+            if r.get("is_open")
+            for d in r.get("matching_dishes") or []
+        ]
+    named: dict[tuple[str, str], str] = {}
+    for dish, place in found:
+        if dish.get("compatible") is False or (at_most is not None and dish["price"] > at_most):
+            continue
+        where = f" from {place}" if place else ""
+        named.setdefault(
+            (str(dish["name"]).split(" (")[0], str(place)),
+            f"- {dish['name']}{where}, ₹{dish['price']:,}",
+        )
+    if not named:
+        return None
+    lines = "\n".join(list(named.values())[:OFFERED])
+    if language == "hinglish":
+        return f"Ye mil rahe hain:\n{lines}\n\nKaunsa chahiye?"
+    return f"Here is what fits:\n{lines}\n\nWhich one would you like?"
+
+
+def ask_to_order(cart: Mapping[str, Any], language: str | None) -> str | None:
+    """The same after the cart was changed. A yes to it shows the total, which needs no model."""
+    if not (held := in_the_cart(cart)):
+        return None
+    if language == "hinglish":
+        return f"Cart mein hai: {held}. Order kar doon?"
+    return f"Your cart has {held}. Shall I place the order?"

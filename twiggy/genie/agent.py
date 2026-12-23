@@ -69,7 +69,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import ModelAPIError, UsageLimitExceeded
+from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError, UsageLimitExceeded
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -111,7 +111,16 @@ from twiggy.genie.choice import (
     may_lock,
     reminders,
 )
-from twiggy.genie.claims import CORRECTIONS, Claim, false_claim, plain_truth
+from twiggy.genie.claims import (
+    ADDERS,
+    CORRECTIONS,
+    REMOVERS,
+    Claim,
+    ask_to_order,
+    false_claim,
+    offer_found,
+    plain_truth,
+)
 from twiggy.genie.confirm import classify_reply, says_to_order
 from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, greeting
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
@@ -646,7 +655,7 @@ class _Turn:
                     standing=standing(prev.brief),
                     usage=self.usage,
                 )
-            except ModelAPIError as error:
+            except (ModelAPIError, FallbackExceptionGroup) as error:
                 # Go on: an allergy in the message must be kept even if the reply fails too.
                 logger.warning("no intent model answered (%s)", type(error).__name__)
                 intent = unlabelled(self.message)
@@ -916,7 +925,9 @@ class _Turn:
             brief=brief,
             restaurants=await self._restaurants(),
             budget=snap.profile.get("budget"),
-            fill_search=intent is None or intent.kind != "question",
+            # Not for a plain question, which may be about anything. One that no model could
+            # label is not known to be one.
+            fill_search=intent is None or intent.kind != "question" or intent.language is None,
             dish=self._dish,
             in_cart={
                 line["dish_id"]: line["quantity"]
@@ -995,9 +1006,43 @@ class _Turn:
         except UsageLimitExceeded:
             logger.info("a Genie turn reached the limit of %d model calls", MODEL_CALL_LIMIT)
             yield ev.notice("turn_limit", TURN_LIMIT_NOTICE)
+        except (ModelAPIError, FallbackExceptionGroup) as error:
+            # No model answers any more. What the tools did so far still stands, so go on from
+            # there instead of telling the user to start again.
+            words = await self._without_a_model(tw, tools, brief, language)
+            if words is None:
+                raise
+            logger.warning("no model finished a Genie turn (%s); code did", type(error).__name__)
+            if self.events and self.events[-1]["type"] == ev.TEXT:
+                yield ev.retract()
+            yield ev.text(words)
         finally:
             usage.requests -= closing.wrote
             self.usage.incr(usage)
+
+    async def _without_a_model(
+        self, tw: TwiggyConnection, tools: GenieTools, brief: Brief, language: str | None
+    ) -> str | None:
+        """How code ends a turn that every model gave up on; None if the tools did nothing yet."""
+        if tools.progress.done.tools & (ADDERS | REMOVERS):
+            seen = await tw.call("view_cart")
+            return ask_to_order(seen.get("cart") or {}, language)
+        for event in reversed(self.events):
+            if (
+                event["type"] == "tool_end"
+                and event["ok"]
+                and event["name"] in OFFERING_TOOLS
+                and (
+                    words := offer_found(
+                        event["name"],
+                        event["result"],
+                        at_most=brief.max_price,
+                        language=language,
+                    )
+                )
+            ):
+                return words
+        return None
 
     def _false_claim(
         self, tools: GenieTools, intent: Intent | None, snap: _Snapshot

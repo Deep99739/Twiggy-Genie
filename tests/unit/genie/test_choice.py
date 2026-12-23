@@ -9,6 +9,7 @@ import pytest
 from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
 from twiggy.genie.choice import (
+    NO_DRINKS,
     NO_NOTES,
     THEIR_DISH,
     adds_more,
@@ -202,5 +203,14 @@ def test_reminders_go_only_where_they_are_needed():
         assert reminders(text) == NO_NOTES, text
     for text in ("mummy k liye kuch veg", "something mild for my son"):
         assert reminders(text) == THEIR_DISH, text
+    for text in ("sath me kuch thnda pine ko bhi chahiye", "add a coke", "any cold drinks?"):
+        assert reminders(text) == NO_DRINKS, text
     for text in ("butter chicken", "kuch khane ke liye", "a dosa for my lunch", "mere liye roll"):
         assert reminders(text) is None, text
+
+
+def test_nothing_on_any_menu_is_a_drink():
+    """`NO_DRINKS` says so to the model. Should a menu ever have one, this fails."""
+    dataset = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
+    dishes = json.loads((dataset / "dishes.json").read_text("utf-8"))
+    assert dishes and not [d["name"] for d in dishes if reminders(d["name"]) == NO_DRINKS]

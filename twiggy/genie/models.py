@@ -114,7 +114,8 @@ HTTP_TIMEOUT_SECONDS = 600
 CONNECT_TIMEOUT_SECONDS = 5
 # A streamed request that has produced nothing after this long is given up on (and goes to
 # the fallback, if there is one). Long answers are not cut: it stops at the first event.
-FIRST_EVENT_TIMEOUT_SECONDS = 20.0
+# A model that answers at all starts within two or three seconds.
+FIRST_EVENT_TIMEOUT_SECONDS = 10.0
 # A model that ran out of that time is left out of its chain for this long: a turn makes
 # several model calls, and waiting the full time again on each one is what a user feels.
 SLOW_MODEL_REST_SECONDS = 120.0
