@@ -39,6 +39,7 @@ from twiggy.core.accounts import (
     update_web_profile,
 )
 from twiggy.core.errors import DomainError
+from twiggy.core.live import notify
 from twiggy.core.safety import BlockedAttempt, FlaggedRestaurant, SafetyTotals, safety_report
 from twiggy.core.types import AddressView, Ctx, Message, Profile
 from twiggy.core.users import list_addresses, set_agent_spend_limit
@@ -233,11 +234,14 @@ async def _run_service(
     output: type[Envelope],
     work: Callable[[Ctx], Awaitable[BaseModel]],
 ) -> JSONResponse:
-    """Run a core service in one transaction and answer with an envelope, like a tool."""
+    """Run a core service in one transaction and answer with an envelope, like a tool. The
+    user's live streams hear of anything but a GET."""
     async with request_sessionmaker(request)() as session:
         try:
             result = await work(Ctx(session=session, user_id=user_id, now=clock))
             await session.commit()
+            if request.method != "GET":
+                notify(user_id)
             envelope = dump(ok(output, result))
         except DomainError as e:
             await session.rollback()
@@ -411,4 +415,6 @@ async def delete_token(
 ) -> JSONResponse:
     if not await revoke_personal_token(session, user_id, token_id, clock()):
         raise ApiError(404, "not_found", "No such token.")
+    await session.commit()
+    notify(user_id)  # ends the live streams opened with it
     return JSONResponse({"id": token_id, "revoked": True})

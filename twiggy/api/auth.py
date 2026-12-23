@@ -35,6 +35,7 @@ from twiggy.core.accounts import (
 )
 from twiggy.core.constants import LOGIN_RATE_PER_MINUTE, SESSION_TTL_DAYS
 from twiggy.core.errors import DomainError
+from twiggy.core.live import notify
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
 
 router = APIRouter(prefix="/api/auth")
@@ -151,7 +152,10 @@ async def logout(request: Request, session: SessionDep) -> JSONResponse:
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         check_csrf(request)
-        await log_out(session, token)
+        user_id = await log_out(session, token)
+        await session.commit()
+        if user_id is not None:
+            notify(user_id)  # ends the live streams opened with this session
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, **_cookie_options())
     return response

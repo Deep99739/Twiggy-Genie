@@ -152,10 +152,10 @@ async def test_log_out_deletes_only_that_session(db: AsyncSession, clock: Clock)
     first = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
     second = await log_in(db, email="asha@example.in", password=PASSWORD, now=clock.now())
     assert first and second and first != second
-    await log_out(db, first)
+    assert await log_out(db, first) == uid
     assert await session_user(db, first, clock.now()) is None
     assert await session_user(db, second, clock.now()) == uid
-    await log_out(db, "never-issued")  # harmless
+    assert await log_out(db, "never-issued") is None  # harmless
 
 
 async def test_log_in_clears_the_users_expired_sessions(db: AsyncSession, clock: Clock):

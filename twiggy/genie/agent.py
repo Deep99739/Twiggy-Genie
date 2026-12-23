@@ -80,6 +80,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from twiggy.core.constants import REASK_THRESHOLD_INR
+from twiggy.core.live import notify
 from twiggy.core.policy import normalize_allergens
 from twiggy.core.quotes import PendingQuote, get_pending_quote, get_quote_outcome
 from twiggy.core.tokens import new_id
@@ -664,6 +665,7 @@ class _Turn:
                 ],
             )
             await session.commit()
+            notify(self.user_id)
         return [t.replace("_", " ") for t in new_tags] + new_names, updated.model_dump(mode="json")
 
     async def _run_model(

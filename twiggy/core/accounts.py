@@ -219,10 +219,13 @@ async def session_user(session: AsyncSession, token: str, now: datetime) -> str 
     )
 
 
-async def log_out(session: AsyncSession, token: str) -> None:
-    """End the session with this token, if there is one."""
-    if isinstance(token, str) and _SESSION_TOKEN_RE.fullmatch(token):
-        await session.execute(delete(Session).where(Session.token_hash == hash_token(token)))
+async def log_out(session: AsyncSession, token: str) -> str | None:
+    """End the session with this token, if there is one; return whose it was."""
+    if not isinstance(token, str) or not _SESSION_TOKEN_RE.fullmatch(token):
+        return None
+    return await session.scalar(
+        delete(Session).where(Session.token_hash == hash_token(token)).returning(Session.user_id)
+    )
 
 
 @dataclass(frozen=True)

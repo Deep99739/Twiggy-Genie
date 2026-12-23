@@ -57,6 +57,7 @@ from twiggy.core.groups import (
     lock_group,
     start_group,
 )
+from twiggy.core.live import notify
 from twiggy.core.memory import Usual
 from twiggy.core.orders import cancel_order, list_orders, place_order, track_order
 from twiggy.core.quotes import AckReason, OrderPreview, preview_order
@@ -834,6 +835,8 @@ async def _execute(
             await session.rollback()
             raise
         await session.commit()
+        if not tool.annotations["readOnlyHint"]:
+            notify(user_id)
         return _Done(envelope, "ok", None)
 
 

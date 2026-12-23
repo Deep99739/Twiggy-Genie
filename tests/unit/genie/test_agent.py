@@ -16,7 +16,10 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tests.conftest import CommittedPreview
+from twiggy.core.live import Subscription
 from twiggy.genie.agent import (  # pyright: ignore[reportPrivateUsage]
     _agent,
     _Previous,
@@ -197,3 +200,30 @@ def test_only_an_english_message_pins_the_reply_to_english():
 
     assert "in English" in (hint("english") or "")
     assert hint("hinglish") is None and hint("hindi") is None and hint(None) is None
+
+
+async def test_an_allergen_saved_from_the_chat_wakes_the_live_stream(
+    sessionmaker: async_sessionmaker[AsyncSession], committed_preview: CommittedPreview
+):
+    turn = _Turn(
+        user_id=committed_preview.user_id,
+        chat_id="chat_t",
+        message="I'm allergic to soy",
+        now=lambda: datetime.now(UTC),
+        model=None,
+        intent_model=None,
+        sessionmaker=sessionmaker,
+    )
+    changes = Subscription(turn.user_id)
+    try:
+        assert (await turn._add_allergens(["soy"]))[0] == ["soy"]  # pyright: ignore[reportPrivateUsage]
+        async with asyncio.timeout(1):
+            await changes.wait(60)
+        changes.clear()
+        # Already known: nothing is written, so nothing is signalled.
+        assert await turn._add_allergens(["soy"]) == ([], None)  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await changes.wait(60)
+    finally:
+        changes.close()
