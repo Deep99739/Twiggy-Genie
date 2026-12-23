@@ -55,7 +55,8 @@ _NOT_LESS = re.compile(
 _CEILING_WORDS = re.compile(rf"\b{_CEILING}\s*{_AMOUNT}\s*{_MONEY}?{_NOT_MONEY}", re.I)
 _BETWEEN = re.compile(rf"\bbetween\s*{_AMOUNT}\s*(?:and|to|-)\s*{_AMOUNT}\s*{_MONEY}?", re.I)
 _AFTER = re.compile(
-    rf"{_AMOUNT}\s*{_MONEY}?\s*(?:(?:or|and)\s+(?:less|under|below|cheaper)|at\s+(?:the\s+)?most\b|total\b|in\s+all\b|max(?:imum)?\b|tops\b|budget\b"
+    rf"{_AMOUNT}\s*{_MONEY}?\s*(?:(?:or|and)\s+(?:less|under|below|cheaper)|at\s+(?:the\s+)?most\b|(?:in\s+)?total\b|in\s+all\b|all\s+in\b"
+    r"|altogether\b|cap\b|limit\b|ceiling\b|notes?\b|max(?:imum)?\b|tops\b|budget\b"
     r"|(?:ke|se)\s+(?:andar|under|kam|neeche|niche)\b|tak\b"
     r"|each\b|apiece\b|per\s+(?:head|person|plate|dish|piece|item)\b)",
     re.I,
@@ -78,7 +79,9 @@ _TIME = re.compile(
     rf"\b{_TIME_LEAD}{_MINUTES}(?:\s+(?:or\s+less|max|ke\s+andar|se\s+kam|mein|me))?", re.I
 )
 _BARE_TIME = re.compile(
-    r"\b(?:arriv\w*|deliver\w*|reach\w*)\s+(?:in|within|under)\s+(\d{1,3})\b", re.I
+    r"\b(?:arriv\w*|deliver\w*|reach\w*)\s+(?:in|within|under)\s+(\d{1,3})\b"
+    r"|\b(?:with)?in\s+(\d{2})\b(?=\s*(?:$|[,.;!?]|\b(?:and|please|pls)\b))",
+    re.I,
 )
 _RATING = re.compile(
     r"\b(?:min(?:imum)?\s+)?(?:rated|rating|ratings)\s*(?:(?:of|above|over|at\s+least|is|min(?:imum)?|under"
@@ -88,7 +91,7 @@ _RATING = re.compile(
 )
 _NOT_SPICY = re.compile(
     r"\b(?:(?:not|nothing|non|no|isn'?t|without|don'?t\s+want\s+(?:it|anything))"
-    r"[\s-]+(?:too\s+|so\s+|very\s+|that\s+|much\s+|overly\s+)?(?:spicy|spice|spices|hot)"
+    r"[\s-]+(?:(?:too|so|very|that|much|overly|any)\s+){0,2}(?:spicy|spice|spices|hot)"
     r"|(?:low|less)\s+(?:on\s+)?spice)\b(\s*(?:[,&/+]|\b(?:and|or|nor)\b))?",
     re.I,
 )
@@ -163,7 +166,7 @@ _WORD_AMOUNT = re.compile(
 )
 # "under one fifty"
 _SHORT_HUNDREDS = re.compile(
-    rf"\b({'|'.join(u for u in _UNITS if u != 'a')})\s+({'|'.join(_TENS)})\b", re.I
+    rf"\b({'|'.join(u for u in _UNITS if u != 'a')})[\s-]+({'|'.join(_TENS)})\b", re.I
 )
 _TWELVE_HUNDRED = re.compile(
     r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|eighteen)\s+hundred\b", re.I
@@ -171,6 +174,11 @@ _TWELVE_HUNDRED = re.compile(
 _TEENS = {"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15}
 _TEENS |= {"sixteen": 16, "eighteen": 18}
 _WORD_TENS = re.compile(rf"\b({'|'.join(_TENS)})(?=\s+(?:min|rupees?|rs\b|bucks))", re.I)
+_HOUR_AND_HALF = re.compile(
+    r"\b(?:an?|one)\s+hour\s+and\s+a\s+half\b|\b(?:one\s+and\s+a\s+half|dedh)\s+(?:hours?|ghant[ae])\b",
+    re.I,
+)
+_QUARTER_HOUR = re.compile(r"\b(?:a\s+)?quarter\s+(?:of\s+an\s+)?hour\b", re.I)
 _HALF_HOUR = re.compile(r"\bhalf\s+(?:an?\s+)?hour\b|\baadh[ae]\s+ghant[ae]\b", re.I)
 _AN_HOUR = re.compile(r"\b(?:an|one|ek)\s+(?:hour|ghant[ae])\b", re.I)
 
@@ -211,6 +219,8 @@ def _digits(text: str) -> str:
     text = _FIGURE_AMOUNT.sub(
         lambda m: str(int(m[1]) * (100 if m[2].lower() == "hundred" else 1000)), text
     )
+    text = _HOUR_AND_HALF.sub("90 minutes", text)
+    text = _QUARTER_HOUR.sub("15 minutes", text)
     text = _HALF_HOUR.sub("30 minutes", text)
     text = _AN_HOUR.sub("60 minutes", text)
     text = _TWELVE_HUNDRED.sub(lambda m: str(_TEENS[m[1].lower()] * 100), text)
@@ -293,7 +303,7 @@ def read_limits(query: str | None) -> QueryLimits:
         return " "
 
     def bare_time(m: re.Match[str]) -> str:
-        etas.append(int(m[1]))
+        etas.append(int(m[1] or m[2]))
         return " "
 
     def rating(m: re.Match[str]) -> str:
@@ -419,6 +429,26 @@ REQUEST_WORDS = frozenset(
         *("son", "daughter", "brother", "sister", "mother", "father", "friend", "friends"),
         *(
             "severe",
+            *(
+                "other",
+                "every",
+                "rather",
+                "rule",
+                "otherwise",
+                "containing",
+                "note",
+                "user",
+                "users",
+                "customer",
+                "wants",
+                "wanted",
+                "suggest",
+                "suggests",
+                "suggestion",
+            ),
+            *("lunchbox", "least", "altogether", "menu", "gets", "getting", "someone"),
+            *("anyone", "guest", "client", "kindly", "offer", "offers", "extra", "double", "miss"),
+            *("cheat", "treat", "mood", "today", "weekend", "whole", "thing", "things"),
             *("up", "given", "gave", "out", "off", "back", "end"),
             "serious",
             "feast",

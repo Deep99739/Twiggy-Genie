@@ -54,6 +54,9 @@ FILLER_WORDS = frozenset(
 # that has an item never runs on past one of these.
 _CLAUSE_STARTS = frozenset(
     {"i", "im", "am", "we", "give", "send", "show", "find", "make", "bring", "but"}
+    | {"would", "will", "can", "could", "has", "have", "had", "need", "needs", "wants", "wanted"}
+    | {"likes", "loves", "looking", "what", "whats", "which", "who", "where", "when", "how"}
+    | {"budget", "so", "because", "then"}
 )
 # ...nor past one of these, unless an allergen comes right after: "no egg or that peanut
 # thing" is still one list.
@@ -270,6 +273,9 @@ _MEAT_WORDS = frozenset({"chicken", "mutton", "fish", "prawn", "prawns", "crab",
 # Any other word is reported as one that could not be left out.
 NOT_FOOD = frozenset(
     {
+        *("fuss", "let", "go", "later", "anywhere", "them", "can", "would", "could", "should"),
+        *("be", "this", "that", "these", "those", "it", "him", "her", "me", "us", "ever", "again"),
+        *("even", "fail", "cancel", "cold", "soggy", "stale", "friends", "diet", "too", "say"),
         *(
             "rush",
             "hurry",
@@ -454,6 +460,8 @@ def _asks_for_meat(tokens: list[str], i: int, used: int) -> bool:
     person ("I am non-veg", "we eat veg and non-veg")."""
     before = tokens[i - 1] if i else None
     after = tokens[i + used] if i + used < len(tokens) else None
+    if before in {"something", "anything", "some", "want", "order", "get", "need", "only"}:
+        return True
     return (
         after is not None
         and after not in _JOINERS
@@ -544,7 +552,10 @@ def _starts_a_dish(tokens: list[str], i: int) -> bool:
         i += 1
     if len(run) > 2 and run[-2] in ("is", "are") and run[-1] in ("ok", "okay", "fine", "good"):
         return True  # "no beef, chicken is ok"
-    run = [w for w in run if w not in ("spicy", "hot", "mild")]
+    taste = {"spicy", "hot", "mild"}
+    if run and set(run) <= taste:
+        return True  # "no peanuts, spicy, under 300": what they do want
+    run = [w for w in run if w not in taste]
     if run in _JUST_MEAT and (i >= len(tokens) or tokens[i] not in _RUN_JOINERS):
         return True  # "no nuts, chicken please"
     named = {w.removesuffix("s") for w in run} | set(run)

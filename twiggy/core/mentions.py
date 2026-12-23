@@ -74,7 +74,7 @@ _AVOIDING = re.compile(
     r"|stopped|stop|cut(?:ting)?\s+out|off|forbid\w*|banned|restrict\w*|taboo|religion|fasting"
     r"|suit|agree|along|safe|skip|remove|removed|filter|minus|sans|never|no|not|none|nothing"
     r"|nowhere|cannot|cant|dont|hate|dislike|bad|worst|upset\w*|trouble|problem|issue|issues"
-    r"|thing|condition|die|dies|died|death|dead|scratch|lose|(?:have|has|got|must)\s+(?:to\s+)?go|dikkat|problem|takleef|mana|bach\w*|nahi|nahin|bina|mat|sooj\w*|false)\b"
+    r"|starve|than\s+eat|neither|nor|zero|thing|condition|die|dies|died|death|dead|scratch|lose|(?:have|has|got|must)\s+(?:to\s+)?go|dikkat|problem|takleef|mana|bach\w*|nahi|nahin|bina|mat|sooj\w*|false)\b"
     r"|n['\u2019]t\b",
     re.IGNORECASE,
 )
@@ -230,6 +230,9 @@ def read_mentions(text: str) -> Mentions:
             wanted.add(m.start)
             continue
         if _negated_by_parser(tokens, m, taken):
+            continue
+        if before in ("extra", "more", "double") and here not in avoiding:
+            gone.update(range(m.start, m.end))  # a topping, not the dish
             continue
         # Another part of the sentence that speaks of avoiding, and names nothing itself.
         about_this = any(n not in named_in and abs(n - here) <= 2 for n in avoiding)

@@ -1221,3 +1221,32 @@ async def test_two_dishes_of_which_they_can_eat_one(make_user: MakeUser):
 async def test_food_that_is_not_found_is_not_called_a_restaurant(make_user: MakeUser, query: str):
     ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
     assert "no_such_restaurant" not in _codes(await search_restaurants(ctx, query=query))
+
+
+@pytest.mark.parametrize(
+    ("query", "veg_types"), [("chicken curry", {"nonveg"}), ("a vegetarian curry", {"veg"})]
+)
+async def test_a_curry_need_not_be_called_one(make_user: MakeUser, query: str, veg_types: set[str]):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Pune")
+    out = await search_restaurants(ctx, query=query, limit=20)
+    assert out.restaurants and out.scope == "city"
+    assert {d.veg_type for d in _all_dishes(out)} == veg_types
+    if "chicken" in query:
+        assert all("Chicken" in d.name for d in _all_dishes(out))
+
+
+async def test_a_rating_is_the_dishs_unless_said_of_the_restaurant(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    out = await search_restaurants(ctx, query="a chicken dish rated 4 or above", limit=20)
+    assert out.restaurants and all(d.rating >= 4 for d in _all_dishes(out))
+    said = await search_restaurants(ctx, query="biryani from a restaurant rated 4.5", limit=20)
+    given = await search_restaurants(ctx, query="biryani", min_rating=4.5, limit=20)
+    assert said.restaurants and _ids(said) == _ids(given)
+
+
+async def test_no_peanuts_and_spicy(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Pune")
+    out = await search_restaurants(ctx, query="Vegetarian, no peanuts, spicy, under 300", limit=20)
+    assert out.restaurants and "filter_not_applied" not in _codes(out)
+    for d in _all_dishes(out):
+        assert d.spice_level >= 3 and "peanut" not in d.allergens and d.price <= 300

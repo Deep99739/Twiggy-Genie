@@ -59,6 +59,7 @@ FOOD_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("khichri", "khichadi", "khichdee"), "khichdi"),
     **dict.fromkeys(("szechuan", "schezuan", "sichuan"), "schezwan"),
     # "something sweet" is in _PHRASES: ten restaurants are called "Sweet ...".
+    **dict.fromkeys(("poori", "pooris", "poories"), "puri"),
     # Allergen words, so "bina dahi" excludes dairy.
     "dahi": "curd",
     "doodh": "milk",

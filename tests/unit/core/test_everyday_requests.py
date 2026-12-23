@@ -316,7 +316,7 @@ def test_every_dish_can_be_asked_for_by_name():
             assert read(text).diet.exclude == ("soy",), text
 
 
-def test_seven_hundred_sentences_from_somebody_else():
+def test_a_thousand_sentences_from_somebody_else():
     """`requests.txt`: what a person might type, or an assistant pass on, written to break this.
 
     After the last "|": what is left out (`ex`), vegetarian only (`veg`), the most to pay (`p`),

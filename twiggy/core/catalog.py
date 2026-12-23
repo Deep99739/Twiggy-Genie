@@ -243,6 +243,15 @@ class MenuResult(BaseModel):
 # --- words ------------------------------------------------------------------------------
 
 
+# What people call these dishes, though their names do not say so.
+_ALSO_CALLED: dict[str, frozenset[str]] = {
+    "curry": frozenset(
+        {"butter chicken", "chettinad chicken", "rogan josh", "kadai paneer", "crab masala"}
+        | {"paneer butter masala", "dal makhani"}
+    ),
+}
+
+
 def _split(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
@@ -267,7 +276,12 @@ def word_matches(word: str, name: str) -> bool:
 
 
 def _all_match(words: Iterable[str], name: str) -> bool:
-    return all(word_matches(word, name) for word in words)
+    return all(word_matches(w, name) or _is_kind_of(w, name) for w in words)
+
+
+def _is_kind_of(word: str, name: str) -> bool:
+    called = _ALSO_CALLED.get(_stem(word))
+    return called is not None and name.split(" (")[0].lower() in called
 
 
 @dataclass(frozen=True)
@@ -285,6 +299,7 @@ class Request:
     descriptive: list[str]  # "light", "filling": nothing in the menu data says so
     cheapest: bool
     fastest: bool
+    rates_places: bool  # the rating asked for is the restaurant's
     a_meal: bool
     groups: list[list[str]]  # the food words, one list for each dish named
     allergy_unclear: bool  # it speaks of an allergy, and what to is not known
@@ -299,7 +314,7 @@ class Request:
 
 # What comes right before the name of a restaurant the user does not want.
 _NOT_FROM = re.compile(
-    r"(?:\b(?:but|and)\s+)?\b(?:do\s+not|don['\u2019]?t|not|no|never(?:\s+again)?|nothing|except"
+    r"(?:\b(?:but|and)\s+)?\b(?:do\s+not|don['\u2019]?t|not|no|neither|nor|never(?:\s+again)?|nothing|except"
     r"|excluding|exclude|avoid|skip|without|remove|blacklist|block|boycott|ban|banned|barring|minus"
     r"|had\s+enough\s+of|done\s+with|(?:other|rather)\s+than|(?:anywhere|anyone|anything|everywhere)\s+but)"
     r"(?:\s+(?:order|ordering|get|want|use|like|trust|it|anything|food|more|for|from|at|the"
@@ -310,7 +325,7 @@ _NOT_FROM = re.compile(
 
 # "I hate X", "tired of X", "last time X was bad", "X is too far".
 _BAD_BEFORE = re.compile(
-    r"\b(?:hate|hated|dislike|disliked|tired\s+of|sick\s+of|bored\s+(?:of|with)|instead\s+of"
+    r"\b(?:hate|hated|dislike|disliked|tired\s+of|sick\s+of|bored\s+(?:of|with)|instead\s+of|swap|swapping|replace"
     r"|fed\s+up\s+(?:of|with))\s+(?:the\s+food\s+(?:from|at)\s+)?$",
     re.IGNORECASE,
 )
@@ -338,7 +353,7 @@ _CONDITION = re.compile(
 )
 # "avoid peanuts and Dosa Junction 7": the name ends a list that a negation began.
 _LISTED_WITH_NOT = re.compile(
-    r"\b(?:do\s+not|don['\u2019]?t|not|no|never|except|excluding|exclude|avoid|skip|without)\b"
+    r"\b(?:do\s+not|don['\u2019]?t|not|no|neither|never|except|excluding|exclude|avoid|skip|without)\b"
     r"[^.;:!?]*?(\s*(?:\b(?:and|or|nor)\b|[&/+])\s*)$",
     re.IGNORECASE,
 )
@@ -430,6 +445,21 @@ def _nearly_named(
         written = re.sub(r"jn$", "junction", written.replace("company", "co"))
         if SequenceMatcher(None, written, name).ratio() >= NEARLY:
             return restaurant, found
+    return _without_its_number(lowered, restaurants)
+
+
+def _without_its_number(
+    lowered: str, restaurants: Iterable[Restaurant]
+) -> tuple[Restaurant, re.Match[str]] | None:
+    """ "Grill Co", when there is one place called that. Not when the words name food as well."""
+    by_name: dict[str, list[Restaurant]] = {}
+    for r in restaurants:
+        by_name.setdefault(" ".join(_split(r.name)[:-1]), []).append(r)
+    for name, places in by_name.items():
+        if len(places) != 1 or name not in lowered or not set(name.split()) - DISH_HEADS:
+            continue
+        if found := re.search(rf"\b{re.escape(name)}\b(?!\s*\d)", lowered):
+            return places[0], found
     return None
 
 
@@ -563,6 +593,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         a_meal=bool(said & MEAL_WORDS),
         cheapest=bool(said & CHEAPEST_WORDS),
         fastest=bool(said & FASTEST_WORDS),
+        rates_places=bool(said & {"restaurant", "restaurants", "place", "places", "kitchen"}),
         groups=_dishes_named(diet.groups, words),
         allergy_unclear=_allergy_not_named(query or ""),
         unread=unread_script(query or ""),
@@ -611,6 +642,7 @@ class _DishFilters:
     jain_only: bool = False
     no_meat: bool = False
     meat_only: bool = False
+    min_rating: float | None = None  # of the dish: "a chicken dish rated 4 or above"
     not_named: tuple[str, ...] = ()  # "no chicken": dishes with that word in their name
 
     def narrowed(self, request: Request) -> "_DishFilters":
@@ -625,6 +657,7 @@ class _DishFilters:
             jain_only=self.jain_only or request.diet.jain_only,
             no_meat=self.no_meat or request.diet.no_meat,
             meat_only=self.meat_only or request.diet.meat_only,
+            min_rating=self.min_rating if request.rates_places else limits.min_rating,
             not_named=tuple(p.split()[-1] for p in request.diet.not_applied),
         )
 
@@ -633,6 +666,7 @@ class _DishFilters:
             (not self.veg_only or view.veg_type == "veg")
             and (not self.jain_only or view.jain_friendly)
             and (not self.no_meat or view.veg_type in ("veg", "egg"))
+            and (self.min_rating is None or view.rating >= self.min_rating)
             and not any(word_matches(w, view.name) for w in self.not_named)
             and (not self.meat_only or view.veg_type == "nonveg")
             and (self.max_price is None or view.price <= self.max_price)
@@ -1005,6 +1039,7 @@ def _filters_message(filters: _DishFilters, views: Sequence[DishView]) -> Messag
         "jain_only": filters.jain_only or None,
         "no_meat": filters.no_meat or None,
         "non_veg_only": filters.meat_only or None,
+        "dish rating": filters.min_rating,
         "without": " or ".join(filters.not_named) or None,
     }
     active = [f"{name}={value}" for name, value in given.items() if value is not None]
@@ -1044,7 +1079,9 @@ def _blocked_message(views: Sequence[DishView], profile: Profile) -> Message:
     return Message(
         code="all_matches_blocked",
         severity="requires_buyer_input",
-        content=f"Every match conflicts with your diet or allergens: {' or '.join(causes)}.",
+        content=f"Every match conflicts with your diet or allergens: {' or '.join(causes)}. "
+        "Say so. To offer something else, search again for a different kind of food, still naming "
+        "what must be left out, and propose one dish.",
     )
 
 

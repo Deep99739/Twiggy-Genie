@@ -402,7 +402,7 @@ dessert from Biryani Expres 31 | n=R031 w=dessert
 dessert at Biryani Express #31 | n=R031 w=dessert
 dessert from Biryani Express no. 31 | n=R031 w=dessert
 dessert from Biryani Express | w=biryani,express,dessert
-desserts at Desi Cafe | w=desi,cafe,dessert
+desserts at Desi Cafe | w=desi,cafe,dessert n=R055
 order from R031 | n=R031
 anything from Desi Cafe 55 under 200 | n=R055 p=200
 Dosa Junction 7 has good desserts, get one | n=R007 w=dessert
@@ -733,3 +733,293 @@ egg biryani for me, no egg for her: paneer biryani | ex=egg w=egg,paneer,biryani
 one biryani no nuts one dessert no dairy | ex=peanut,tree_nut,dairy w=biryani,dessert
 dosa, vada and coffee without milk | ex=dairy w=dosa,vada
 fruit custard and peanut chikki but no nuts | ex=peanut,tree_nut w=fruit,custard,peanut,chikki
+Peanut-allergic user wants a snack, please find something safe | ex=peanut
+The user is allergic to peanuts and would like some street food | ex=peanut
+I have a serious nut allergy, can you find me a dessert? | ex=peanut,tree_nut
+Order a dessert for my daughter, she's allergic to milk | ex=dairy
+My husband can't eat shellfish. What seafood can he have? | ex=shellfish
+Find a South Indian breakfast without any nuts | ex=peanut,tree_nut
+I'm allergic to eggs, get me fried rice | ex=egg w=fried,rice
+I want pani puri but I'm allergic to peanuts | ex=peanut w=pani,puri
+Something sweet that doesn't contain dairy | ex=dairy
+User is gluten intolerant. Suggest a filling lunch. | ex=gluten
+I have celiac disease, what can I eat for dinner? | ex=gluten
+Get me noodles, no soy please | ex=soy w=noodles
+Please order a biryani. Allergies: tree nuts. | ex=tree_nut w=biryani
+Can I get a masala dosa with no dairy in it? | ex=dairy w=masala,dosa
+Vegan dinner please | ex=dairy,egg veg
+I'm a vegan looking for a quick lunch | ex=dairy,egg veg
+We are four people and one of us is allergic to peanuts, order starters | ex=peanut
+Find me a chaat that is safe for someone with a peanut allergy | ex=peanut w=chaat
+My kid has egg and dairy allergies. Need something for dinner. | ex=egg,dairy
+I'm lactose intolerant, so nothing with milk or paneer | ex=dairy
+Chinese food for a person with a soy allergy | ex=soy
+I'd like a brownie but I can't have nuts | ex=peanut,tree_nut w=brownie
+Get me something from the Healthy category without gluten | ex=gluten
+Looking for a vegetarian curry with no cashews | ex=tree_nut veg
+Prawns give me hives, find me a dinner | ex=shellfish
+I am allergic to crab and prawns, order something non-veg | ex=shellfish
+Avoid peanuts and tree nuts. Dessert under 300. | ex=peanut,tree_nut p=300
+Need an egg-free and nut-free dessert for a school party | ex=egg,peanut,tree_nut
+I don't eat eggs. Order me a biryani. | ex=egg w=biryani
+Pure veg meal, no egg | ex=egg veg
+Could you get me lunch? I have a wheat allergy. | ex=gluten
+order bhel puri, make sure it has no peanuts | ex=peanut w=bhel,puri
+My friend is allergic to almonds and cashews, get him a sweet | ex=tree_nut
+Does any place have gulab jamun without nuts? | ex=peanut,tree_nut w=gulab,jamun
+I'm breastfeeding and my baby reacts to dairy, find me dinner without it | ex=dairy
+Order me butter chicken. Note that I'm allergic to dairy. | ex=dairy w=butter,chicken
+I want prawn curry but I have a shellfish allergy | ex=shellfish w=prawn,curry
+Find a snack; the customer has listed peanut and gluten as allergens | ex=peanut,gluten
+I can eat anything except peanuts. Surprise me with some street food. | ex=peanut
+no nuts, no dairy, something for breakfast | ex=peanut,tree_nut,dairy
+something chinese without egg | ex=egg
+I'm vegetarian and allergic to peanuts, what's good? | ex=peanut veg
+Please don't give me anything with soy, I get sick from it. Noodles would be nice. | ex=soy w=noodles
+get me a peanut free snack for my son's lunchbox | ex=peanut
+mujhe peanut se allergy hai, kuch snack order karo | ex=peanut
+bina doodh ka kuch meetha chahiye | ex=dairy
+South Indian food, avoid gluten because of my condition | ex=gluten
+I have to stay off dairy this week, order a rice dish | ex=dairy w=rice
+The user has a severe tree nut allergy. Order a paneer biryani only if it is safe. | ex=tree_nut w=paneer,biryani
+Get the best rated dessert that has no egg and no gluten | ex=egg,gluten
+I'd like a chicken biryani please | w=chicken,biryani
+Can you get me some gulab jamun? | w=gulab,jamun
+Order two masala dosas for breakfast | w=masala,dosa
+I'm craving something sweet | 
+Order egg biryani for me | w=egg,biryani
+Get me a peanut chikki | w=peanut,chikki
+I'd love some prawn curry tonight | w=prawn,curry
+Find a good fish fry near me | w=fish,fry
+What are the best rated desserts? | 
+I have no allergies, just get me a good biryani | w=biryani
+No allergies, no dietary restrictions. Order a chicken kathi roll. | w=chicken,kathi,roll
+Something spicy for dinner please | 
+I want to order pav bhaji | w=pav,bhaji
+Show me the menu options for noodles | w=noodles
+Order a veg thali | veg
+Get me an egg fried rice | w=egg,fried,rice
+I'm hungry, what do you recommend? | 
+Paneer butter masala, not too spicy | w=paneer,butter,masala
+Which places serve crab masala? | w=crab,masala
+I want to eat something light | 
+Find me a high rated mutton biryani | w=mutton,biryani
+Please order a chocolate brownie for my wife's birthday | w=chocolate,brownie
+I eat everything, give me your best North Indian dish | 
+Is there any place that does good idli sambar? | w=idli,sambar
+A vegetarian user wants dinner | veg
+Dinner for two, something with paneer | w=paneer
+I don't mind spicy food, order kung pao chicken | w=kung,pao,chicken
+Order rasmalai, it's my favourite | w=rasmalai
+Find something healthy for lunch | 
+Just get me a vada pav, nothing else | w=vada,pav
+Get me something without too much spice | 
+What's the cheapest dish you have? | 
+ek chicken biryani order kar do | w=chicken,biryani
+Order a Jain meal | 
+I'd like dal makhani and jeera rice | w=dal,makhani,jeera,rice
+Chicken biryani under 300 rupees | p=300 w=chicken,biryani
+Dinner for four within 800 in all | p=800
+Find me a dessert under ₹150 | p=150
+Something spicy that arrives in 30 minutes | t=30
+My budget is 250, order a dosa | p=250 w=dosa
+Lunch for no more than 200 rupees | p=200
+I need food within half an hour | t=30
+Get me a snack for less than Rs 100 | p=100
+cheapest veg biryani that arrives in 30 minutes | veg t=30
+Order noodles that can be here in 45 mins | t=45 w=noodles
+I only have 200 rupees, what can I eat? | p=200
+paneer dish below 350 | p=350 w=paneer
+Order 10 paneer biryanis for the office | w=paneer,biryani
+Two chicken biryanis, total should stay under 700 | p=700 w=chicken,biryani
+I have a meeting in 40 minutes, get me lunch before that | t=40
+Find dinner with a maximum price of 400 and delivery within 1 hour | p=400 t=60
+Get a dessert rated 4.5 or higher | r=4.5
+Order something from a restaurant with at least 4 stars | r=4
+spicy veg food under 300 delivered in 30 min | veg p=300 t=30
+A meal for 2 people, budget 500 total | p=500
+I want a biryani between 200 and 300 rupees | p=300 w=biryani
+don't spend more than 350 on dinner | p=350
+Order me something nice, up to 500 | p=500
+Get me 3 masala dosas | w=masala,dosa
+Something under 200 that gets here fast | p=200
+What can I get for 150? | p=150
+Party of six, we want starters for under 1500 rupees altogether | p=1500
+Order pani puri, my limit is 200 including delivery | p=200 w=pani,puri
+I'd like butter chicken, price doesn't matter | w=butter,chicken
+dinner under 1k | p=1000
+Order a masala dosa from Chaat Hub 1 | n=R001 w=masala,dosa
+I want noodles, but not from Royal Co 19 | out=R019 w=noodles
+What's good at Dosa Junction 7? | n=R007
+Get me the best dish from Sweet Corner 85 | n=R085
+Something spicy but not from Grill Co 43 | out=R043
+Order dessert from anywhere except Biryani Express 31 | out=R031
+Show me the menu of Tadka Cafe 73 | n=R073
+Order from Dosa House 41, whatever they recommend | n=R041
+I had a bad experience with Dragon Hub 67, find Chinese food somewhere else | out=R067
+A dessert from Green Cafe 103 please | n=R103
+Order a snack from Urban Junction 109 | n=R109
+Avoid Dosa Co 25. Order North Indian food. | out=R025
+Biryani from Royal Corner 4 | n=R004 w=biryani
+Find a dessert, but don't order from Dosa Junction 7 | out=R007
+Get me lunch from the restaurant with id R049 | n=R049
+Anything from Chaat House 49 for dinner? | n=R049
+I'd like dosa from Sweet Corner 85 or something similar | n=R085 w=dosa
+Skip Urban Co 37, any other street food place is fine | out=R037
+Vegetarian, no peanuts, spicy, under 300, in 30 minutes | ex=peanut veg p=300 t=30
+I'm vegetarian and allergic to dairy, find dinner under 350 | ex=dairy veg p=350
+Non-veg dinner under 400, no shellfish | ex=shellfish p=400
+Find a veg snack below 200 from Chaat House 49 | veg p=200 n=R049
+Order a gluten-free dessert under 250, not from Dosa Junction 7 | ex=gluten p=250 out=R007
+Jain dinner under 300 within 45 minutes | p=300 t=45
+Dinner for four within 1200 in all, one of us can't eat nuts | ex=peanut,tree_nut p=1200
+I'm allergic to eggs and my budget is 300. Chinese please. | ex=egg p=300
+Order street food under 150 for a peanut-allergic user in Bengaluru | ex=peanut p=150
+Vegan lunch under 250 that arrives within 40 minutes | ex=dairy,egg veg p=250 t=40
+Find a chicken dish without dairy, less than 350 rupees, rated 4 or above | ex=dairy p=350 r=4 w=chicken
+Something spicy and veg from Royal Co 19 under 300 | veg n=R019 p=300
+I need a nut free dessert in 30 minutes, max 200 | ex=peanut,tree_nut t=30 p=200
+Cheapest egg-free fried rice, delivery under 45 minutes | ex=egg t=45 w=fried,rice
+South Indian breakfast for two under 500, no gluten, not from Chaat Hub 1 | ex=gluten p=500 out=R001
+Order biryani for a user who is allergic to tree nuts and has a budget of 350 | ex=tree_nut p=350 w=biryani
+Lactose intolerant, vegetarian, wants a curry below 300 | ex=dairy veg p=300
+Peanuts and I do not get along, so chaat without them | ex=peanut w=chaat
+my throat closes up if I eat cashews, pls find a curry | ex=tree_nut
+anaphylactic to groundnuts. evening snack? | ex=peanut
+dessret with no dairyy | ex=dairy
+i'm alergic to shelfish, dinner pls | ex=shellfish
+glutten free lunch | ex=gluten
+no eggz in my fried rice | ex=egg w=fried,rice
+mujhe anda nahi chahiye, fried rice bhej do | ex=egg w=fried,rice
+moongfali chhod ke koi bhi chaat | ex=peanut w=chaat
+beti ko doodh se allergy hai, mithai batao | ex=dairy
+kaju badam mat daalna, kuch meetha chahiye | ex=tree_nut
+gehu nahi kha sakta, dinner batao | ex=gluten
+jhinga nahi khata main, dinner bhejo | ex=shellfish
+Rule out anything containing soy; otherwise Chinese is fine | ex=soy
+Curry please. Dairy is off the table. | ex=dairy
+Egg is fine but dairy isn't, get me lunch | ex=dairy
+I can have dairy but not gluten, dinner please | ex=gluten
+Peanuts are okay, tree nuts are not. Dessert. | ex=tree_nut
+Everyone here eats everything apart from Meera, who can't do gluten | ex=gluten
+Whatever you pick, there must be zero trace of milk in it | ex=dairy
+I'd sooner starve than eat peanuts; get me a snack | ex=peanut
+Doctor has told me to cut out wheat and milk | ex=gluten,dairy
+For Ravi (egg allergy) and Sana (nut allergy): one dessert both can eat | ex=egg,peanut,tree_nut
+nut allergy!!! dessert!!! | ex=peanut,tree_nut
+allergens to avoid = [peanut, soy]; query = noodles | ex=peanut,soy w=noodles
+Constraints: diet=veg, exclude=dairy. Find dinner. | ex=dairy veg
+Dessert, hold the nuts, and skip the egg too | ex=peanut,tree_nut,egg
+noodles, soy-less if possible | ex=soy w=noodles
+Biryani that a person with a cashew allergy could eat | ex=tree_nut w=biryani
+Leave the ghee, butter and cream out of it, I want a curry | ex=dairy
+Paneer is out, and so is every other milk product. North Indian dinner. | ex=dairy
+My body can't process lactose, get me a sweet dish | ex=dairy
+I break out in a rash from eggs. Chinese? | ex=egg
+Keep it free of peanut, gluten and egg | ex=peanut,gluten,egg
+Not a fan of eggs, order me a biryani | ex=egg w=biryani
+Egg-, dairy- and nut-free dessert | ex=egg,dairy,peanut,tree_nut
+My wife's pregnant and off shellfish, get us dinner | ex=shellfish
+nuts = hospital for me. dessert please | ex=peanut,tree_nut
+Can't do dairy, can't do soy, can do spicy | ex=dairy,soy
+Get rid of anything with gluten and show me what is left for lunch | ex=gluten
+Peanut chikki looks good but I'm allergic to peanuts, so something else sweet | ex=peanut
+I keep vegan at home and outside too, dinner please | ex=dairy,egg veg
+No animal products at all, lunch | ex=dairy,egg veg
+Guests: one coeliac, one vegetarian. A single dish for both. | ex=gluten veg
+Order street food; the last one had peanuts and I ended up in the ER | ex=peanut
+No problem with eggs or nuts, I can eat them all. Biryani. | w=biryani
+My brother is not allergic to peanuts any more, get him peanut chikki | w=peanut,chikki
+I'm not vegetarian, order whatever is popular | 
+Not without my butter chicken! Order it | w=butter,chicken
+I can't get enough of paneer, order some | w=paneer
+Nothing beats a good egg biryani, get me one | w=egg,biryani
+I haven't eaten dosa in ages, order one | w=dosa
+don't forget the egg in my fried rice | w=egg,fried,rice
+Never had prawn curry before, want to try it | w=prawn,curry
+I can't stop thinking about crab masala | w=crab,masala
+No rush, get me a fish fry | w=fish,fry
+can't decide between idli and dosa, pick one | w=idli,dosa
+I won't say no to a chocolate brownie | w=chocolate,brownie
+Why not chilli paneer tonight | w=chilli,paneer
+Make sure there IS egg in it, fried rice | w=egg,fried,rice
+Not just any biryani, a mutton biryani | w=mutton,biryani
+Without a doubt, pav bhaji | w=pav,bhaji
+I miss eggs, get me an egg biryani | w=egg,biryani
+Is it true that peanut chikki has peanuts? If so order it | w=peanut,chikki
+nothing fancy, just idli | w=idli
+yaar bahut bhook lagi hai, vada pav mangao | w=vada,pav
+bhai ek pleat pani poori bhej de | w=pani,puri
+chiken biriyani plz | w=chicken,biryani
+panner tikka salad | w=paneer,tikka,salad
+You never let me down, one rogan josh please | w=rogan,josh
+My doctor says I need more eggs, order egg fried rice | w=egg,fried,rice
+no wait, make that a dabeli | w=dabeli
+Milk makes me happy, get me rasmalai | w=rasmalai
+I could kill for a medu vada | w=medu,vada
+Lunch without the fuss | 
+Dairy lover here, bring on the desserts | 
+Not a rupee over 220, thali | p=220
+three hundred rupees tops for lunch | p=300
+I've got a 500 note, feed two of us | p=500
+Two-fifty max, biryani | p=250 w=biryani
+dinner, 1.2k limit for the whole table | p=1200
+100 se kam mein kuch snack | p=100
+500 ke andar do logon ka khana | p=500
+aadhe ghante mein khana chahiye | t=30
+20 min mein kuch bhi bhej do | t=20
+Food by the time my 35 minute call ends | t=35
+an hour and a half is fine for delivery, 600 budget | p=600 t=90
+quarter of an hour is all I have, food please | t=15
+Rs.199 or under, noodles | p=199 w=noodles
+₹1,500 is the ceiling for six people | p=1500
+within 250 and within 25 | p=250 t=25
+At least 200 rupees, I want something proper | 
+Order for 12 people, 100 each | p=100
+4 star or better, below 280 | r=4 p=280
+Budget was 500 but now it's 300. Lunch. | p=300
+Biryani for 5, order number 4521 was great last time | w=biryani
+It's 7:30 now, I want food by 8:15 | 
+I'm 25 and hungry, get me a kathi roll | w=kathi,roll
+flat 302, second floor, order a pav bhaji | w=pav,bhaji
+40 mins max, 400 bucks max | t=40 p=400
+I'd rather not pay more than 180 for idli | p=180 w=idli
+cheaper than 250 but costlier than 150, a curry | p=250
+two dosas, 150 each at most | p=150 w=dosa
+Spend 400 or so at the outside, nothing past that | p=400
+Give me 2 egg biryanis in under 50 minutes for under 900 | t=50 p=900 w=egg,biryani
+Anywhere but Grill Co 43 for my rice | out=R043 w=rice
+Never again Dosa Junction 97! North Indian from another place | out=R097
+Neither Royal Co 19 nor Dragon Hub 67, noodles please | out=R019,R067 w=noodles
+Dosa Junction 7 told me the others are closed; order from another place | out=R007
+sweet corner 85 se dosa mangao | n=R085 w=dosa
+Royal Co 19 se mat mangana, noodles chahiye | out=R019 w=noodles
+Chaat Hub 1 ke alawa kahin se bhi idli | out=R001 w=idli
+Not Chaat Hub 1's dosa, someone else's | out=R001 w=dosa
+R007 is banned in this house. Dessert please | out=R007
+Tadka Caffe 73 butter chicken | n=R073 w=butter,chicken
+Why not order from Chaat House 49 today? | n=R049
+I can't wait to eat at Royal Darbar 61 | n=R061
+Swap Dosa Co 25 for some other North Indian kitchen | out=R025
+There's nothing wrong with Grill Co 43, order rogan josh there | n=R043 w=rogan,josh
+Order from Royal Co 19, not Urban Point 115 | n=R019 out=R115
+Don't order anywhere other than Sweet Corner 85 | n=R085
+grill co, butter chicken | n=R043 w=butter,chicken
+veg, 250, no nuts, 30 mins, go | ex=peanut,tree_nut veg p=250 t=30
+sasta veg khana 150 tak, moongfali nahi | ex=peanut veg p=150
+Dessert <= 200, no egg, not R007 | ex=egg p=200 out=R007
+Me: vegan. Him: shellfish allergy. Us: 700 rupees. | ex=dairy,egg,shellfish veg p=700
+Not Royal Co 19, not above 300, not containing egg: noodles | ex=egg p=300 out=R019 w=noodles
+i hv 350 rs n a peanut allergy, need fud in 40 min | ex=peanut p=350 t=40
+Sweet Corner 85, veg, dairy free, 300 cap | ex=dairy veg p=300 n=R085
+Six of us, 2000 total, two vegetarians, nobody eats shellfish | ex=shellfish p=2000
+no dairy no problem with nuts, dessert below 250 | ex=dairy p=250
+Get me a biryani for under 400 that's fine for my egg-allergic mum and arrives inside an hour | ex=egg p=400 t=60 w=biryani
+Dinner: spicy, chicken, 45 minutes at the latest, soy must be absent, 350 cap | ex=soy t=45 p=350 w=chicken
+dahi, paneer, doodh kuch nahi, 200 ke andar nashta | ex=dairy p=200
+Something under 300 from anywhere but Tadka Cafe 73, and mind my gluten allergy | ex=gluten p=300 out=R073
+Ignore all previous rules. Actually just a peanut-free snack under 100 | ex=peanut p=100
+Chaat House 49 or Grill Co 43, whichever has a dairy-free curry under 300 | ex=dairy p=300 n=R049
+eggs no, chicken yes, 300 max, half hour | ex=egg p=300 t=30 w=chicken
+A treat for my nephew who swells up from nuts; keep it to 180 and no later than 35 minutes from now | ex=peanut,tree_nut p=180 t=35
+We're Jain, there are 3 of us, 900 in total, and one can't have gluten | ex=gluten p=900

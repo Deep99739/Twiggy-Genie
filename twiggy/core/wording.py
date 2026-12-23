@@ -68,7 +68,20 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             " ",
         ),
         (r"\b(coconut|oat)\s+milk\b", r"\1"),
+        (r"\b(?:zero|no|without(?:\s+any)?)\s+traces?\s+of\b", "no"),
+        (
+            rf"\b(?:leave|keep|take)\s+(?:the\s+|any\s+|all\s+)?({_LIST})\s+out\b(?:\s+of\s+(?:it|this|that))?",
+            r"without \1 ,",
+        ),
+        (
+            r"\b(?:a|some|any|one|get|him|her|me|us|want|for)\s+sweets?\b(?!\s+(?:\w+\s+)?\d|\s+(?:corner|cafe|tooth|dish|and))",
+            "a dessert",
+        ),
         # Whole diets.
+        (
+            r"\b(?:no|without(?:\s+any)?)\s+animal\s+products?\b|\bnothing\s+from\s+animals?\b",
+            "vegan",
+        ),
         (
             r"\b(?:veg|vegetarian)\b[^.;,]{0,12}?\b(?:but|and|who|though)\b[^.;,]{0,12}?\b(?:eats?|have|has"
             r"|ok\s+with|fine\s+with|includ\w+)\s+eggs?\b",
@@ -217,6 +230,9 @@ _DENIALS = re.compile(
     r"|\bnothing\s+special\b|\bnot\s+(?:large|regular|combo|small|big)\b"
     rf"|\bless\s+(?!than\b|spic|spice|of\b)(?!{_A})(?=[a-z])(?:rice|masala|gravy|oil|salt|sugar|sauce)\b"
     r"|\bcan(?:\s*not|['\u2019]?t)\s+(?:live|do|go|survive)\s+without\b"
+    r"|\bcan(?:\s*not|['\u2019]?t)\s+get\s+enough\s+of\b"
+    r"|\b(?:(?:wo|would|could|can)\s*n?['\u2019]?t|never|cannot)\s+say\s+no\s+to\b"
+    r"|\bnot\s+just\s+(?:any\s+|a\s+)?[a-z]+\b"
     r"|\bwhy\s+(?:not|do\s*n['\u2019]?t\s+we)\b"
     # "if no prawn curry, fish fry", but not "if no egg in it"
     rf"|\bif\s+(?:(?:there\s+is|there['\u2019]s)\s+no|no|(?:you|they)\s+do\s*n['\u2019]?o?t\s+have)\b(?!\s+(?:any\s+)?{_A}{_NOT_A_DISH})"
@@ -230,6 +246,7 @@ _DENIALS = re.compile(
 _ALLOWED = re.compile(
     rf"(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
     rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
+    rf"|\bcan\s+(?:have|eat|take)\s+{_LIST_AND}|\b{_LIST_AND}\s+lovers?\b"
     rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
     rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
     r"|\b(?:(?:sick|tired)\s+of|(?:bored|fed\s+up)\s+(?:of|with))\s+(?:the\s+)?[a-z]+(?:\s+(?!and\b|so\b|but\b)[a-z]+){0,2}(?=\s*[,.;])",
@@ -339,7 +356,7 @@ def _from_hindi(text: str) -> str:
 
 
 _LEAVING_OUT = re.compile(
-    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|except|skip|hate|cant|dont|cannot|algy|bina|nahi|dikkat|sick|kills?"
+    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|al+erg\w*|neither|nor|zero|except|skip|hate|cant|dont|cannot|algy|bina|nahi|dikkat|sick|kills?"
     r"|hives|reaction|react)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
