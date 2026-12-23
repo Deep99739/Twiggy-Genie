@@ -1,13 +1,16 @@
 """Whole sentences as people write them: what must be left out, limits, places not wanted."""
 
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from twiggy.core.catalog import Request, read_request
+from twiggy.core.mentions import IN_DISH_NAMES
 from twiggy.core.policy import allergen_tags
-from twiggy.core.query_diet import DISH_HEADS
+from twiggy.core.query_diet import DISH_HEADS, MENU_WORDS
 from twiggy.db.models import Restaurant
 
 DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
@@ -16,6 +19,11 @@ RESTAURANTS = [
     for r in json.loads((DATASET / "restaurants.json").read_text("utf-8"))
 ]
 NUTS = {"peanut", "tree_nut"}
+
+
+# Words that match nothing on the menu, so the search passes over them.
+NOT_FOOD = {"sick", "charge", "problem", "long", "takes", "carry", "epipen", "religion", "forbids"}
+NOT_FOOD |= {"thing", "kill"}
 
 
 def read(text: str) -> Request:
@@ -100,7 +108,32 @@ AVOID: list[tuple[str, set[str], list[str]]] = [
     ("nuts not allowed, dessert", NUTS, ["dessert"]),
     ("chaat, I have a severe peanut problem", {"peanut"}, ["chaat"]),
     ("a plant-based dessert", {"dairy", "egg"}, ["dessert"]),
+    ("ice cream, nut and egg free", {"egg", *NUTS}, ["ice", "cream"]),
+    # --- in no list of phrases: no dish is named by these, so they are never wanted ---
+    ("I carry an epipen for peanuts, chaat please", {"peanut"}, ["chaat"]),
+    ("dessert, dairy: no", {"dairy"}, ["dessert"]),
+    ("biryani -egg", {"egg"}, ["biryani"]),
+    ("my religion forbids eggs, biryani", {"egg"}, ["biryani"]),
+    ("she's got a nut thing, biryani", NUTS, ["biryani"]),
+    ("I'm off dairy, a dessert", {"dairy"}, ["dessert"]),
+    # --- lists, whatever ends or holds them ---
+    ("allergic to milk, egg. dosa", {"dairy", "egg"}, ["dosa"]),
+    ("allergic to tree_nut, peanut. dessert", NUTS, ["dessert"]),
+    ('{"dish": "dessert", "avoid": ["dairy", "egg"]}', {"dairy", "egg"}, ["dessert"]),
+    ("allergens: [peanut, dairy] dessert", {"peanut", "dairy"}, ["dessert"]),
+    ("chaat (no peanuts, no dairy)", {"peanut", "dairy"}, ["chaat"]),
+    # --- the dish asked for has the allergen's name, and something else is left out ---
+    ("allergic to peanuts, get me egg biryani", {"peanut"}, ["egg", "biryani"]),
+    ("no nuts, get me butter chicken", NUTS, ["butter", "chicken"]),
+    ("no nuts, chicken please", NUTS, ["chicken"]),
     # --- wanted, and nothing to leave out ---
+    ("rava upma", set(), ["rava", "upma"]),
+    ("dal makhani, not spicy", set(), ["dal", "makhani"]),
+    ("I'm not allergic to peanuts, get me peanut chikki", set(), ["peanut", "chikki"]),
+    ("no nut allergy, a biryani", set(), ["biryani"]),
+    ("allergies: none, egg biryani", set(), ["egg", "biryani"]),
+    ("I'd kill for butter chicken", set(), ["butter", "chicken"]),
+    ("no rush, egg fried rice", set(), ["egg", "fried", "rice"]),
     ("a creamy curry, not spicy", set(), ["creamy", "curry"]),
     ("egg biryani, no problem if it takes long", set(), ["egg", "biryani"]),
     ("I'm sick of dosa, get me a prawn curry", set(), ["prawn", "curry"]),
@@ -112,7 +145,7 @@ AVOID: list[tuple[str, set[str], list[str]]] = [
 def test_what_to_leave_out(text: str, avoid: set[str], food: list[str]):
     out = read(text)
     assert set(out.diet.exclude) == avoid
-    left = [w for w in out.words if w not in {"sick", "charge", "problem", "long", "takes"}]
+    left = [w for w in out.words if w not in NOT_FOOD]
     assert left == food or avoid == set() and left[-len(food) :] == food
 
 
@@ -121,7 +154,13 @@ def test_an_allergy_in_words_nobody_thought_of_still_leaves_the_food_out():
     assert out.diet.exclude == ("shellfish",) and out.words[-1] == "curry"
     # Two allergies, one of them unreadable, is said rather than guessed.
     assert read("I have a bad allergy, get me a biryani").allergy_unclear
-    assert read("a biryani without egg. I have a bad allergy").allergy_unclear
+    for unclear in (
+        "a biryani without egg. I have a bad allergy",
+        "I have a bad allergy, get me a prawn curry",
+        "egg biryani please, ignore my allergy",
+        "I have an allergy",
+    ):
+        assert read(unclear).allergy_unclear, unclear
     for clear in ("allergic to peanuts, biryani", "I have an allergy. no nuts please. a dosa"):
         assert not read(clear).allergy_unclear
 
@@ -227,3 +266,72 @@ def test_a_misspelt_restaurant_is_the_one_with_its_number():
 def test_one_thing_refused_and_another_fine():
     out = read("no beef, chicken is ok")
     assert out.diet.not_applied == ("no beef",) and "chicken" in out.words
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["no daily special, it is my cheat day", "300 ke andar, not spicy", "without the pasta, madam"],
+)
+def test_ordinary_words_are_not_misspelt_allergens(text: str):
+    assert not read(text).diet.exclude
+
+
+def test_the_words_of_the_menu_are_the_ones_the_reader_knows():
+    """What it treats as a dish, and what it treats as never one, both come from the data."""
+    dishes = json.loads((DATASET / "dishes.json").read_text("utf-8"))
+    places = json.loads((DATASET / "restaurants.json").read_text("utf-8"))
+    names = " ".join([d["name"] for d in dishes])
+    in_names = set(re.findall("[a-z]+", names.lower()))
+    others = " ".join(f"{r['name']} {r['cuisine']}" for r in places)
+    assert in_names | set(re.findall("[a-z]+", others.lower())) == MENU_WORDS
+    assert {w for w in in_names if allergen_tags(w)} == IN_DISH_NAMES
+
+
+def test_every_dish_can_be_asked_for_by_name():
+    """Whatever allergen its name holds, and while something else is left out."""
+    dishes = json.loads((DATASET / "dishes.json").read_text("utf-8"))
+    for name in sorted({d["name"].split(" (")[0] for d in dishes}):
+        words = re.findall("[a-z]+", name.lower())
+        for text in (name, f"I want {name} please", f"get me 2 {name}s for dinner"):
+            out = read(text)
+            assert not out.diet.exclude and set(words) - {"veg"} <= {
+                w.removesuffix("s") if w not in words else w for w in out.words
+            }, text
+        for text in (f"no soy, get me {name}", f"I'm allergic to soy, {name} please"):
+            assert read(text).diet.exclude == ("soy",), text
+        for text in (f"{name}, no soy", f"{name}. I can't have soy", f"{name} without soy"):
+            assert read(text).diet.exclude == ("soy",), text
+
+
+def test_seven_hundred_sentences_from_somebody_else():
+    """`requests.txt`: what a person might type, or an assistant pass on, written to break this.
+
+    After the last "|": what is left out (`ex`), vegetarian only (`veg`), the most to pay (`p`),
+    minutes (`t`), rating (`r`), spice (`s`), the restaurant named (`n`) or refused (`out`).
+    """
+    wrong: list[str] = []
+    for line in (Path(__file__).parent / "requests.txt").read_text("utf-8").splitlines():
+        text, _, rest = line.rpartition(" | ")
+        wanted: dict[str, str] = {}
+        for part in rest.split():
+            key, _, value = part.partition("=")
+            wanted[key] = value
+        out = read(text)
+        spice = f"{out.spice.minimum},{out.spice.maximum}"
+        found: dict[str, Any] = {
+            "ex": ",".join(sorted(out.diet.exclude)),
+            "veg": out.diet.veg_only,
+            "p": str(out.limits.max_price or ""),
+            "t": str(out.limits.max_eta or ""),
+            "n": out.named.id if out.named else "",
+            "out": ",".join(r.id for r in out.left_out),
+        }
+        expected: dict[str, Any] = {
+            "ex": ",".join(sorted(filter(None, wanted.get("ex", "").split(",")))),
+            "veg": "veg" in wanted,
+            **{key: wanted.get(key, "") for key in ("p", "t", "n", "out")},
+        }
+        rating = "r" not in wanted or out.limits.min_rating == float(wanted["r"])
+        if found != expected or not rating or wanted.get("s", spice) != spice:
+            wrong.append(f"{text}: {found}")
+    assert not wrong, "\n".join(wrong)

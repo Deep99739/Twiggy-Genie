@@ -37,8 +37,15 @@ from twiggy.core.constants import FAR_DISTANCE_KM
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
 from twiggy.core.lexicon import normalize_query
+from twiggy.core.mentions import IN_DISH_NAMES, read_mentions
 from twiggy.core.policy import allergen_tags, check_dish
-from twiggy.core.query_diet import DISH_HEADS, QueryDiet, names_allergen, parse_query_diet
+from twiggy.core.query_diet import (
+    DISH_HEADS,
+    MENU_WORDS,
+    QueryDiet,
+    names_allergen,
+    parse_query_diet,
+)
 from twiggy.core.query_limits import (
     CHEAPEST_WORDS,
     CHOOSE_FOR_ME,
@@ -63,7 +70,7 @@ from twiggy.core.types import (
     Profile,
 )
 from twiggy.core.users import get_profile, resolve_address
-from twiggy.core.wording import mentions_reaction, plain_wording, unread_script
+from twiggy.core.wording import mentions_allergy, plain_wording, unread_script
 from twiggy.db.models import Address, Dish, Restaurant
 
 MAX_LIMIT = 20
@@ -292,9 +299,11 @@ class Request:
 
 # What comes right before the name of a restaurant the user does not want.
 _NOT_FROM = re.compile(
-    r"(?:\b(?:but|and)\s+)?\b(?:do\s+not|don['\u2019]?t|not|no|never|except|excluding|exclude|avoid"
-    r"|skip|without|(?:other|rather)\s+than|(?:anywhere|anyone|anything|everywhere)\s+but)"
-    r"(?:\s+(?:order|get|want|use|like|it|anything|food|for|from|at|the))*\s*$",
+    r"(?:\b(?:but|and)\s+)?\b(?:do\s+not|don['\u2019]?t|not|no|never(?:\s+again)?|nothing|except"
+    r"|excluding|exclude|avoid|skip|without|remove|blacklist|block|boycott|ban|banned|barring|minus"
+    r"|had\s+enough\s+of|done\s+with|(?:other|rather)\s+than|(?:anywhere|anyone|anything|everywhere)\s+but)"
+    r"(?:\s+(?:order|ordering|get|want|use|like|trust|it|anything|food|more|for|from|at|the"
+    r"|restaurants?)|\s*[:=])*\s*$",
     re.IGNORECASE,
 )
 
@@ -309,7 +318,12 @@ _BAD_AFTER = re.compile(
     r"^\s*(?:(?:is|was|are|were|has\s+been|tastes?|took|takes)\s+)(?:(?:too|so|very|really|always"
     r"|quite|just|a\s+bit)\s+){0,2}(?:far|bad|awful|terrible|horrible|slow|late|cold|expensive"
     r"|overpriced|costly|disappointing|poor|rude|dirty|disgusting|gross|not\s+(?:good|nice|great)"
-    r"|(?:the\s+)?worst)\b(?!\s*\?)",
+    r"|(?:the\s+)?worst|a\s+no|off|banned|out)\b(?!\s*\?)"
+    # "messed up my order", "gave me food poisoning", "always comes late"
+    r"|^\s*(?:[a-z]+\s+){1,5}?(?:poisoning|sick|ill|late|wrong|messed|ruined|spoilt|spoiled|stale"
+    r"|cheated|overcharged|hair|cockroach|complaint|refund)\b"
+    r"|^\s*(?:messed|ruined|cheated|overcharged|spoiled|spoilt|disappointed)\b"
+    r"|^\s*(?:se|ka|ke|ki)\s+(?:nahi|nahin|nhi|mat|alawa|siva\w*)\b|^\s*(?:nahi|mat)\b",
     re.IGNORECASE,
 )
 _SOMEWHERE_ELSE = re.compile(
@@ -353,6 +367,10 @@ def _not_wanted(before: str, after: str) -> bool:
     """Whether what is said about a restaurant means "not this one"."""
     if re.search(r"\b(?:if|unless|in\s+case)\b[^.;!?]*$", before, re.IGNORECASE):
         return False
+    if re.search(
+        r"(?:\bnot|\bnever|n['\u2019]?t)\s+(?:hate|dislike)\w*\s*$", before, re.IGNORECASE
+    ):
+        return False
     if _BAD_BEFORE.search(before) or _BAD_AFTER.search(after):
         return True
     around = f"{before} . {after}"
@@ -368,7 +386,11 @@ def _after_refused(after: str, restaurants: Iterable[Restaurant]) -> str:
     rest = after[joiner.end() :]
     comma = joiner[1].strip() == ","  # "not from X, egg biryani please": the comma starts the dish
     another = _named_restaurant(rest, restaurants)
-    goes_on = another is not None and not comma and _split(another[1]) in ([], ["from"])
+    goes_on = another is not None and _split(another[1]) in ([], ["from"])
+    if goes_on and comma and another is not None:
+        goes_on = not _split(
+            another[2]
+        )  # "exclude X, Y" and no more; "not from X, Y please" wants Y
     if goes_on or any(names_allergen(item, whole=comma) for item in LIST_JOINER.split(rest)):
         return f" no {rest}"
     return after
@@ -378,7 +400,18 @@ def _first_longest(m: re.Match[str]) -> tuple[int, int]:
     return m.start(), -m.end()
 
 
-_NUMBERED_NAME = re.compile(r"\b([a-z]{3,})\s+([a-z]{2,})\s+(\d{1,3})\b")
+_NUMBERED_NAME = re.compile(
+    r"\b([a-z]{3,})\s*([a-z]{2,})\s*(?:no\.?\s*|number\s+|#\s*)?(\d{1,3})\b"
+)
+_NUMBERS = {
+    **{"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8},
+    **{"nine": 9, "ten": 10, "eleven": 11, "twelve": 12},
+}
+_NUMBER_WORDS = re.compile(
+    r"\b(junction|cafe|corner|darbar|express|hub|kitchen|point|co|grill|house|tadka|tiffin|jn)\s+"
+    rf"({'|'.join(_NUMBERS)})\b"
+)
+_RESTAURANT_ID = re.compile(r"\br0*(\d{1,3})\b")
 
 
 def _nearly_named(
@@ -387,11 +420,14 @@ def _nearly_named(
     """A restaurant misspelt, by its number: "Dosa Juncton 7". The words must be close, so
     another place with that number is never taken for it."""
     numbered = {_split(r.name)[-1]: r for r in restaurants if _split(r.name)}
+    if (by_id := _RESTAURANT_ID.search(lowered)) and by_id[1] in numbered:
+        return numbered[by_id[1]], by_id
     for found in _NUMBERED_NAME.finditer(lowered):
-        restaurant = numbered.get(found[3])
+        restaurant = numbered.get(found[3].lstrip("0"))
         if restaurant is None:
             continue
-        written, name = f"{found[1]} {found[2]}", " ".join(_split(restaurant.name)[:-1])
+        written, name = f"{found[1]}{found[2]}", "".join(_split(restaurant.name)[:-1])
+        written = re.sub(r"jn$", "junction", written.replace("company", "co"))
         if SequenceMatcher(None, written, name).ratio() >= NEARLY:
             return restaurant, found
     return None
@@ -404,7 +440,9 @@ def _named_restaurant(
     query: str, restaurants: Iterable[Restaurant]
 ) -> tuple[Restaurant, str, str] | None:
     """The first restaurant whose whole name is in the query, and the text around the name."""
-    lowered = query.lower()
+    lowered = _NUMBER_WORDS.sub(lambda m: f"{m[1]} {_NUMBERS[m[2]]}", query.lower())
+    if lowered != query.lower():
+        query = lowered
     best: tuple[Restaurant, re.Match[str]] | None = None
     for r in restaurants:
         name_words = _split(r.name)
@@ -422,18 +460,40 @@ def _named_restaurant(
     return restaurant, query[: found.start()], query[found.end() :]
 
 
+def _read_diet(text: str) -> QueryDiet:
+    """Diet and allergen words, with what every allergen named is there for (`mentions`)."""
+    mentions = read_mentions(text)
+    diet = parse_query_diet(normalize_query(mentions.text))
+    # One the parser kept as food, though no dish is named by it, is no food to look for.
+    stray = {w for w in diet.words if _never_names_a_dish(w)}
+    left_out = {*diet.exclude, *mentions.avoid, *(t for w in stray for t in allergen_tags(w) or ())}
+    return dataclasses.replace(
+        diet,
+        exclude=tuple(sorted(left_out)),
+        words=tuple(w for w in diet.words if w not in stray),
+    )
+
+
+def _never_names_a_dish(word: str) -> bool:
+    if word in IN_DISH_NAMES:
+        return False
+    tags = allergen_tags(word)
+    return tags in (["gluten"], ["soy"], ["tree_nut"], ["peanut", "tree_nut"]) or word == "dairy"
+
+
 def _allergy_not_named(text: str) -> bool:
     """Whether some sentence speaks of an allergy, and neither it nor the next says to what.
     "A biryani without egg. I have a bad allergy": the egg may not be the allergy."""
     sentences = [s for s in re.split(r"[.;!?\n]+(?=\s|$)", text) if s.strip()]
-    read = [parse_query_diet(normalize_query(plain_wording(s))) for s in sentences]
-    for i, sentence in enumerate(sentences):
-        if not mentions_reaction(sentence) or read[i].exclude or read[i].not_applied:
-            continue
-        loose = {w for w in read[i].words if allergen_tags(w)}
-        if not loose and not (i + 1 < len(read) and read[i + 1].exclude):
-            return True
-    return False
+    if not any(map(mentions_allergy, sentences)):
+        return False
+    read = [_read_diet(plain_wording(s)) for s in sentences]
+    return any(
+        mentions_allergy(sentence)
+        and not (read[i].exclude or read[i].not_applied)
+        and not (i + 1 < len(read) and read[i + 1].exclude)
+        for i, sentence in enumerate(sentences)
+    )
 
 
 _SIZES = frozenset({"regular", "large", "combo", "special", "full", "half", "small", "big"})
@@ -473,21 +533,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         text = f"{before} {after}"
     limits = read_limits(text)
     # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
-    diet = parse_query_diet(normalize_query(limits.rest))
-    reaction = mentions_reaction(query or "")
-    if reaction and not diet.exclude:
-        # An allergy in words nobody thought of: what it names is not food to look for.
-        # "Egg biryani, ignore my allergy" names a dish, so there the user is asked.
-        loose = {
-            w
-            for w, after in zip(diet.words, (*diet.words[1:], ""), strict=False)
-            if allergen_tags(w) and after.removesuffix("s") not in DISH_HEADS
-        }
-        diet = dataclasses.replace(
-            diet,
-            exclude=tuple(sorted({tag for w in loose for tag in allergen_tags(w) or ()})),
-            words=tuple(w for w in diet.words if w not in loose),
-        )
+    diet = _read_diet(limits.rest)
     spice = read_spice(diet.words)
     words = [w for w in spice.words if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS]
     if len(words) < len(spice.words) and all(w.isdigit() for w in words):
@@ -518,7 +564,7 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         cheapest=bool(said & CHEAPEST_WORDS),
         fastest=bool(said & FASTEST_WORDS),
         groups=_dishes_named(diet.groups, words),
-        allergy_unclear=reaction and _allergy_not_named(query or ""),
+        allergy_unclear=_allergy_not_named(query or ""),
         unread=unread_script(query or ""),
         open_ended=open_ended,
     )
@@ -906,7 +952,8 @@ def _several_message(groups: list[list[str]], most: int) -> Message:
         + (
             "Those listed first have a dish for each of them."
             if most == len(groups)
-            else "None here has them all: say which is missing before ordering the rest."
+            else "None here has them all that this user can eat and that fits what they asked: say "
+            "which is missing before ordering the rest."
         ),
     )
 
@@ -919,6 +966,14 @@ def _vocabulary(restaurants: Iterable[Restaurant], dishes: Iterable[DishRow]) ->
     for d in dishes:
         vocab.update(_split(d.name))
     return vocab
+
+
+def _like_a_name(words: list[str], restaurants: Iterable[Restaurant]) -> bool:
+    """Whether a search that found nothing may have been for a restaurant: it has a number or a
+    word that places are called by here, or not one word of it is known."""
+    called = {w for r in restaurants for w in _split(r.name) if w not in DISH_HEADS}
+    food = {w for w in words if w in MENU_WORDS and w not in called}
+    return not food or any(w.isdigit() or w in called for w in words)
 
 
 def _only_food(
@@ -1138,7 +1193,13 @@ async def search_restaurants(
                 "listed only shares a word with it: say so, and ask before adding one instead.",
             )
         )
-    groups = [g for g in ([w for w in g if w in food_words] for g in request.groups) if g]
+    # Only what some dish is called: "no such luck, a dosa" names one dish, not two.
+    dish_names = {d.name for d in all_dishes}
+    groups = [
+        g
+        for g in ([w for w in g if w in food_words] for g in request.groups)
+        if g and any(_all_match(g, name) for name in dish_names)
+    ]
     name_words = words if known else []
     may_fall_back = bool(name_words or cuisine_words)
 
@@ -1180,9 +1241,6 @@ async def search_restaurants(
         candidates = _candidates(all_pool, dishes, food_words, name_words)
         if candidates:
             scope = "other_cities"
-
-    if several := [c for c in candidates if c.named]:
-        messages.append(_several_message(groups, max(len(c.named) for c in several)))
 
     hits: list[RestaurantHit] = []
     dishes_covered: dict[str, int] = {}
@@ -1233,6 +1291,9 @@ async def search_restaurants(
             h.id,
         )
     )
+
+    if dishes_covered:
+        messages.append(_several_message(groups, max(dishes_covered.values())))
 
     similar: list[LocatedDishView] = []
     if scope == "other_cities" and request.named is not None:
@@ -1295,7 +1356,7 @@ async def search_restaurants(
         did_you_mean = _suggestions(city_restaurants, words)
     elif not candidates and name_words:
         did_you_mean = _suggestions(city_restaurants, name_words)
-    if did_you_mean and not hits and ctx.via == "agent":
+    if did_you_mean and not hits and ctx.via == "agent" and _like_a_name(words, restaurants):
         messages.extend(_no_such_restaurant(" ".join(words), did_you_mean))
     return SearchResult(
         restaurants=hits[:limit],

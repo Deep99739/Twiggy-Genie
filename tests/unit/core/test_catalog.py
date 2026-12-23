@@ -21,7 +21,6 @@ from twiggy.core.catalog import (
     word_matches,
 )
 from twiggy.core.errors import DomainError
-from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.types import Ctx
 from twiggy.db.models import Restaurant
 from twiggy.db.seed import seed_catalog
@@ -921,7 +920,7 @@ async def test_negated_allergen_then_seafood_dish(make_user: MakeUser):
     assert "shellfish" not in _applied(out)
 
 
-@pytest.mark.parametrize("query", ["without egg, chicken", "no egg or chicken"])
+@pytest.mark.parametrize("query", ["without egg or chicken", "no egg or chicken"])
 async def test_negation_covers_a_listed_food_word(make_user: MakeUser, query: str):
     ctx = await make_user(diet="nonveg", city="Bengaluru")
     out = await search_restaurants(ctx, query=query, limit=20)
@@ -975,7 +974,7 @@ async def test_repeated_negations_exclude_every_allergen(
 @pytest.mark.parametrize("query", sorted({row[0] for row in CORPUS if row[0]}))
 async def test_query_words_never_widen_the_profile(veg: Ctx, query: str):
     """Over the whole corpus: no returned dish breaks the profile or a query exclusion."""
-    parsed = parse_query_diet(query)
+    parsed = read_request(query).diet
     out = await search_restaurants(veg, query=query, limit=20)
     for d in _all_dishes(out):
         assert d.compatible and d.veg_type == "veg" and "peanut" not in d.allergens
@@ -1206,3 +1205,19 @@ async def test_head_counts_and_the_users_own_city_are_not_food(make_user: MakeUs
     out = await search_restaurants(ctx, query="a dosa in Pune")
     assert "Mumbai" in _message(out, "city_not_searched")
     assert "Pune" in _message(out, "city_not_searched")
+
+
+async def test_two_dishes_of_which_they_can_eat_one(make_user: MakeUser):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    query = "egg biryani and paneer biryani, one of us is allergic to egg"
+    out = await search_restaurants(ctx, query=query, limit=20)
+    assert out.restaurants and all("egg" not in d.allergens for d in _all_dishes(out))
+    assert "None here has them all" in _message(out, "several_dishes")
+
+
+@pytest.mark.parametrize(
+    "query", ["bhel puri, take out the peanuts", "prawn curry and crab masala under 20 rupees"]
+)
+async def test_food_that_is_not_found_is_not_called_a_restaurant(make_user: MakeUser, query: str):
+    ctx = await make_user(diet="nonveg", allergens=[], city="Hyderabad")
+    assert "no_such_restaurant" not in _codes(await search_restaurants(ctx, query=query))

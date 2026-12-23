@@ -1,0 +1,735 @@
+vegetarian main course under 300 INR excluding dairy | ex=dairy veg p=300
+biryani -egg | ex=egg w=biryani
+biryani - no egg | ex=egg w=biryani
+dairy-free dessert, budget ₹200 | ex=dairy p=200 w=dessert
+query: biryani; exclude: egg, dairy | ex=egg,dairy w=biryani
+dish: noodles, avoid: soy | ex=soy w=noodles
+dietary restrictions: no peanuts. dish: chaat | ex=peanut w=chaat
+allergens: [peanut, dairy] dessert | ex=peanut,dairy w=dessert
+allergens_to_avoid: peanut; item: bhel puri | ex=peanut w=bhel,puri
+exclude_allergens=dairy dessert | ex=dairy w=dessert
+"dessert" NOT "dairy" | ex=dairy w=dessert
+dessert (no nuts) | ex=peanut,tree_nut w=dessert
+dessert [nut free] | ex=peanut,tree_nut w=dessert
+fried rice / no egg / no soy | ex=egg,soy w=fried,rice
+DESSERT WITHOUT DAIRY!!! | ex=dairy w=dessert
+my wife can't do dairy, get her a dessert | ex=dairy w=dessert
+she's got a nut thing, biryani for her | ex=peanut,tree_nut w=biryani
+keep it nut free, biryani | ex=peanut,tree_nut w=biryani
+egg is a no for me, biryani | ex=egg w=biryani
+eggs are a no-no, fried rice | ex=egg w=fried,rice
+prawns and me don't get along, get a curry | ex=shellfish w=curry
+I break out if I have dairy, dessert please | ex=dairy w=dessert
+I break out in hives from peanuts, get me a snack | ex=peanut w=
+dairy is bad for me, get me a dessert | ex=dairy w=dessert
+peanuts are dangerous for my son, chaat for him | ex=peanut w=chaat
+my son is deathly allergic to peanuts, chaat please | ex=peanut w=chaat
+son has severe nut allergy want biryani | ex=peanut,tree_nut w=biryani
+nut allergy!! biryani | ex=peanut,tree_nut w=biryani
+allergy - shellfish, curry pls | ex=shellfish w=curry
+allergy = egg; fried rice | ex=egg w=fried,rice
+I've an egg allergy so no egg, noodles | ex=egg w=noodles
+allergic 2 peanuts, chaat | ex=peanut w=chaat
+algy to peanuts, chaat | ex=peanut w=chaat
+peanut allergic, chaat please | ex=peanut w=chaat
+peanut allergy kid, chaat | ex=peanut w=chaat
+i cant eat glutin, dessert | ex=gluten w=dessert
+no diary pls, biryani | ex=dairy w=biryani
+no cashewnuts, biryani | ex=tree_nut w=biryani
+no cashew nuts or almonds in the biryani | ex=tree_nut w=biryani
+no shrimps, a curry | ex=shellfish w=curry
+nothing eggy, fried rice | ex=egg w=fried,rice
+nothing nutty please, dessert | ex=peanut,tree_nut w=dessert
+nothing milky, a dessert | ex=dairy w=dessert
+dont put egg in my fried rice | ex=egg w=fried,rice
+fried rice, please don't add any egg | ex=egg w=fried,rice
+I'd rather not have egg, fried rice | ex=egg w=fried,rice
+I'd prefer no dairy, a dessert | ex=dairy w=dessert
+I don't do gluten, dessert | ex=gluten w=dessert
+I do not consume eggs or milk, a dessert | ex=egg,dairy w=dessert
+I've given up dairy, get me a dessert | ex=dairy w=dessert
+I'm off dairy, get me a dessert | ex=dairy w=dessert
+I quit gluten, get me a snack | ex=gluten w=
+gave up gluten, noodles | ex=gluten w=noodles
+cutting out dairy, dessert please | ex=dairy w=dessert
+we must avoid tree nuts, biryani | ex=tree_nut w=biryani
+curry not made with cream or butter | ex=dairy w=curry
+dessert that isn't made with milk | ex=dairy w=dessert
+dessert that doesn't have dairy in it | ex=dairy w=dessert
+dessert which has no milk or egg | ex=dairy,egg w=dessert
+a dessert lacking dairy | ex=dairy w=dessert
+dessert devoid of nuts | ex=peanut,tree_nut w=dessert
+biryani, zero nuts | ex=peanut,tree_nut w=biryani
+0 nuts biryani | ex=peanut,tree_nut w=biryani
+0% dairy dessert | ex=dairy w=dessert
+absolutely no peanuts!! bhel puri | ex=peanut w=bhel,puri
+peanuts = hospital for me. chaat | ex=peanut w=chaat
+one bite of peanut and I end up in hospital, chaat please | ex=peanut w=chaat
+peanuts send me to the ER, chaat please | ex=peanut w=chaat
+my throat closes up with shellfish, a curry | ex=shellfish w=curry
+I carry an epipen for peanuts, get me a snack | ex=peanut w=
+anaphylactic to nuts, biryani | ex=peanut,tree_nut w=biryani
+my lactose intolerance is acting up, dessert | ex=dairy w=dessert
+i'm lactose-intolerant. gulab jamun or something like it | ex=dairy
+lactose-free dessert for grandma | ex=dairy w=dessert
+milk doesn't suit me, a dessert | ex=dairy w=dessert
+milk doesn't sit well with me, a dessert | ex=dairy w=dessert
+my tummy can't take milk, a dessert | ex=dairy w=dessert
+eggs aren't good for me, fried rice | ex=egg w=fried,rice
+the doctor told me to avoid gluten, dinner please | ex=gluten w=
+doctor said no dairy, get me a curry | ex=dairy w=curry
+on a gluten free diet, dessert please | ex=gluten w=dessert
+I follow a dairy-free diet; dessert | ex=dairy w=dessert
+we're a nut-free household, biryani | ex=peanut,tree_nut w=biryani
+table of three: one can't have egg, one can't have dairy, one can't have nuts. biryani | ex=egg,dairy,peanut,tree_nut w=biryani
+my husband is allergic to eggs and my daughter is allergic to peanuts, noodles for all | ex=egg,peanut w=noodles
+dad: no dairy, mom: no gluten, dessert | ex=dairy,gluten w=dessert
+Riya is allergic to soy, Aman to peanuts. chinese | ex=soy,peanut w=chinese
+allergic to soy but peanuts are fine, chinese food | ex=soy w=chinese
+allergic to paneer, get a paneer free thali | ex=dairy w=thali
+paneer biryani without nuts | ex=peanut,tree_nut w=paneer,biryani
+butter chicken but dairy free | ex=dairy w=butter,chicken
+butter chicken, i'm lactose intolerant | ex=dairy w=butter,chicken
+egg fried rice, no egg | ex=egg w=egg,fried,rice
+peanut chikki for my brother who is allergic to peanuts | ex=peanut w=peanut,chikki
+peanut chikki, no dairy | ex=dairy w=peanut,chikki
+I'm allergic to dairy, one paneer tikka salad please | ex=dairy w=paneer,tikka,salad
+allergic to egg. egg biryani please | ex=egg w=egg,biryani
+allergic to dairy want butter chicken | ex=dairy w=butter,chicken
+allergic to shellfish, get me prawn curry | ex=shellfish w=prawn,curry
+no gluten and I want pav bhaji | ex=gluten w=pav,bhaji
+moongfali nahi honi chahiye, chaat | ex=peanut w=chaat
+bina doodh wali mithai | ex=dairy w=dessert
+bina kaju wali biryani | ex=tree_nut w=biryani
+biryani jisme kaju na ho | ex=tree_nut w=biryani
+fried rice jisme anda nahi ho | ex=egg w=fried,rice
+anda mat daalna fried rice mein | ex=egg w=fried,rice
+main dairy nahi leta, mithai | ex=dairy w=dessert
+beti ko dairy allergy hai, mithai do | ex=dairy w=dessert
+mummy ko gluten mana hai, khana bhejo | ex=gluten w=
+jhinga khane se allergy hoti hai, curry | ex=shellfish w=curry
+anda chhodke kuch bhi, chinese | ex=egg w=chinese
+anda ke alawa chinese | ex=egg w=chinese
+mai pure veg hu, biryani | veg w=biryani
+hum shakahari hain, noodles | veg w=noodles
+no meat no egg, biryani | ex=egg veg w=biryani
+I'm vegetarian but eat eggs, fried rice | w=fried,rice
+I'm veggie, get me a biryani | veg w=biryani
+nothing with meat, a curry | veg w=curry
+don't want any non veg, biryani | veg w=biryani
+strictly vegetarian, no eggs, chinese | ex=egg veg w=chinese
+vegan curry no peanuts | ex=egg,dairy,peanut veg w=curry
+seafood allergy, coastal thali | ex=shellfish w=coastal,thali
+no nuts/dairy/gluten: dinner | ex=peanut,tree_nut,dairy,gluten w=
+no nuts,no dairy,no gluten dinner | ex=peanut,tree_nut,dairy,gluten w=
+biryani w/out nuts | ex=peanut,tree_nut w=biryani
+biryani wo nuts | ex=peanut,tree_nut w=biryani
+biryani withou nuts | ex=peanut,tree_nut w=biryani
+biryani with no nuts | ex=peanut,tree_nut w=biryani
+biryani with out nuts | ex=peanut,tree_nut w=biryani
+biryani, nuts excluded | ex=peanut,tree_nut w=biryani
+dessert, dairy excluded | ex=dairy w=dessert
+dessert, milk to be avoided | ex=dairy w=dessert
+dessert; must not include milk | ex=dairy w=dessert
+dessert, nuts not included | ex=peanut,tree_nut w=dessert
+noodles minus the soy | ex=soy w=noodles
+bhel puri, peanuts on the side not in it, I'm allergic | ex=peanut
+bhel puri, take out the peanuts | ex=peanut w=bhel,puri
+bhel puri, skip peanuts pls | ex=peanut w=bhel,puri
+scratch the egg, fried rice | ex=egg w=fried,rice
+the peanuts have to go, bhel puri | ex=peanut w=bhel,puri
+chaat but peanuts no | ex=peanut w=chaat
+fried rice egg nahi chahiye | ex=egg w=fried,rice
+peanut-allergic friend coming over, order chaat | ex=peanut w=chaat
+need a dessert safe for someone with a dairy allergy | ex=dairy w=dessert
+dessert suitable for a dairy allergy | ex=dairy w=dessert
+dessert safe for coeliacs | ex=gluten w=dessert
+curry with neither cream nor cashews | ex=dairy,tree_nut w=curry
+anything other than egg, chinese | ex=egg w=chinese
+chinese food except anything with egg | ex=egg w=chinese
+is there a dessert I can eat with a nut allergy? | ex=peanut,tree_nut w=dessert
+what dessert has no dairy? | ex=dairy w=dessert
+no eggs in the fried rice please | ex=egg w=fried,rice
+no peanuts in my bhel puri | ex=peanut w=bhel,puri
+no egg, just noodles | ex=egg w=noodles
+no egg but chicken is fine, biryani | ex=egg w=chicken,biryani
+allergic to eggs and want biryani | ex=egg w=biryani
+allergic to eggs and biryani for dinner please | ex=egg w=biryani
+I'm allergic to nuts and I'm hungry, thali | ex=peanut,tree_nut w=thali
+allergic to milk so dosa | ex=dairy w=dosa
+allergic to milk - dosa | ex=dairy w=dosa
+allergic to milk: dosa | ex=dairy w=dosa
+allergic to milk... dosa | ex=dairy w=dosa
+allergic to milk dosa please | ex=dairy w=dosa
+hold on, get me a paneer biryani | w=paneer,biryani
+please hold the order until I confirm, egg biryani | w=egg,biryani
+hold on egg biryani actually | w=egg,biryani
+remove paneer biryani from my cart | w=paneer,biryani
+remove the last item and add butter chicken | w=butter,chicken
+free delivery egg biryani | w=egg,biryani
+egg biryani with free delivery | w=egg,biryani
+paneer biryani delivery free | w=paneer,biryani
+are you free? get me butter chicken | w=butter,chicken
+feel free to pick any paneer dish | w=paneer
+I'm sick of peanut chikki, get me a brownie | w=brownie
+sick of chicken, a paneer curry | w=paneer,curry
+I'm sick, get me khichdi | w=khichdi
+I'm feeling sick, egg fried rice please | w=egg,fried,rice
+my kid is sick, get paneer biryani | w=paneer,biryani
+back from hospital, butter chicken please | w=butter,chicken
+deliver to the hospital, egg biryani | w=egg,biryani
+order egg biryani to city hospital gate 2 | w=egg,biryani
+sore throat, get me a dosa | w=dosa
+egg biryani, no rush | w=egg,biryani
+no hurry, paneer biryani | w=paneer,biryani
+no worries if late, prawn curry | w=prawn,curry
+not too expensive butter chicken | w=butter,chicken
+egg biryani that's not expensive | w=egg,biryani
+paneer biryani without waiting | w=paneer,biryani
+egg biryani without delay | w=egg,biryani
+get me prawn curry without wasting time | w=prawn,curry
+no cutlery, paneer biryani | w=paneer,biryani
+paneer biryani, no cutlery needed | w=paneer,biryani
+don't ring the bell, egg biryani | w=egg,biryani
+don't ask me questions, just order butter chicken | w=butter,chicken
+don't forget the peanut chikki | w=peanut,chikki
+don't forget egg biryani | w=egg,biryani
+never mind the cost, prawn curry | w=prawn,curry
+nothing but egg biryani | w=egg,biryani
+I want nothing but peanut chikki | w=peanut,chikki
+peanut chikki and nothing else | w=peanut,chikki
+only paneer biryani, nothing else | w=paneer,biryani
+egg biryani with extra egg | w=egg,biryani
+egg biryani no substitutions | w=egg,biryani
+can't wait for my egg biryani | w=egg,biryani
+I can't wait to eat paneer biryani | w=paneer,biryani
+can't decide, maybe paneer biryani | w=paneer,biryani
+can't get enough of peanut chikki | w=peanut,chikki
+can't live without paneer, get me a paneer curry | w=paneer,curry
+why not egg biryani | w=egg,biryani
+why don't we get prawn curry | w=prawn,curry
+don't you have egg fried rice? | w=egg,fried,rice
+isn't there any prawn curry | w=prawn,curry
+if you don't have egg biryani get chicken biryani | w=egg,chicken,biryani
+if no prawn curry then fish fry | w=prawn,curry,fish,fry
+no allergies, egg biryani | w=egg,biryani
+I have no allergies. paneer biryani | w=paneer,biryani
+allergies: none. egg biryani | w=egg,biryani
+allergies: none, dish: peanut chikki | w=peanut,chikki
+not allergic to anything, prawn curry | w=prawn,curry
+I'm not allergic to peanuts, get me peanut chikki | w=peanut,chikki
+no dietary restrictions, butter chicken | w=butter,chicken
+diet: any, dish: egg biryani | w=egg,biryani
+exclude: none, egg biryani | w=egg,biryani
+peanuts are fine, bhel puri | w=bhel,puri
+dairy is ok, dessert | w=dessert
+nuts are ok, biryani | w=biryani
+I'm not vegetarian, butter chicken | w=butter,chicken
+not veg, egg biryani | w=egg,biryani
+less oil butter chicken | w=butter,chicken
+paneer biryani for less than 300 | w=paneer,biryani p=300
+paneer for less | w=paneer
+egg biryani for less | w=egg,biryani
+egg biryani less masala | w=egg,biryani
+more paneer less gravy | w=paneer
+stress free dinner egg biryani | w=egg,biryani
+egg biryani contactless delivery | w=egg,biryani
+hassle free paneer biryani | w=paneer,biryani
+the bill problem is sorted, egg biryani please | w=egg,biryani
+my problem is I love butter chicken | w=butter,chicken
+no problem, egg biryani it is | w=egg,biryani
+killing it today, treat me to butter chicken | w=butter,chicken
+I'd kill for butter chicken | w=butter,chicken
+my reaction when I see butter chicken, order it | w=butter,chicken
+egg biryani for my cousin's reaction video | w=egg,biryani
+haven't had egg biryani in ages | w=egg,biryani
+I haven't eaten since morning, paneer biryani | w=paneer,biryani
+I've never tried prawn curry, order one | w=prawn,curry
+never had prawn curry, get me one | w=prawn,curry
+it's not for me, egg biryani for my dad | w=egg,biryani
+more than one egg biryani | w=egg,biryani
+not only paneer biryani but also dal makhani | w=paneer,biryani,dal,makhani
+paneer tikka salad, no dressing | w=paneer,tikka,salad na
+egg biryani, not from yesterday's menu | w=egg,biryani
+butter naan and butter chicken | w=butter,chicken
+wife hates cooking, order prawn curry | w=prawn,curry
+I hate cooking, egg biryani | w=egg,biryani
+my dog ate my egg biryani, order another | w=egg,biryani
+skip the small talk, egg biryani | w=egg,biryani
+avoid delays, egg biryani | w=egg,biryani
+avoid traffic areas, butter chicken | w=butter,chicken
+egg biryani with no compromise on taste | w=egg,biryani
+no idea what to eat, maybe paneer biryani | w=paneer,biryani
+don't care about price, butter chicken | w=butter,chicken
+don't mind paying more, prawn curry | w=prawn,curry
+don't mind spicy, prawn curry | w=prawn,curry
+do not disturb, egg fried rice | w=egg,fried,rice
+get me egg biryani asap no excuses | w=egg,biryani
+something with egg | w=egg
+something with paneer | w=paneer
+dish made of paneer | w=paneer
+high protein, egg biryani | w=egg,biryani
+cream coloured box, egg biryani | w=egg,biryani
+kal kuch nahi khaya, paneer biryani bhejo | w=paneer,biryani
+mana mat karna, egg biryani bhejo | w=egg,biryani
+paneer biryani hai na? | w=paneer,biryani
+anda biryani ya paneer biryani | w=egg,biryani,paneer
+do anda biryani dedo bhai | w=egg,biryani
+free hoke batana, paneer biryani | w=paneer,biryani
+gluten is fine, dairy is fine, no eggs. dessert | ex=egg w=dessert
+two egg biryanis for the kids, they aren't allergic | w=egg,biryani
+chicken biryani, no egg on top | ex=egg w=chicken,biryani
+biryani for 250 | p=250 w=biryani
+biryani for 250 rupees | p=250 w=biryani
+biryani @ 250 | p=250 w=biryani
+biryani @250 max | p=250 w=biryani
+biryani <= 250 | p=250 w=biryani
+biryani < 250 | p=250 w=biryani
+biryani price<250 | p=250 w=biryani
+max_price: 250, dish: biryani | p=250 w=biryani
+max price 250 biryani | p=250 w=biryani
+budget=250 biryani | p=250 w=biryani
+budget 250 biryani | p=250 w=biryani
+price limit: 250, biryani | p=250 w=biryani
+biryani below Rs.250/- | p=250 w=biryani
+biryani under Rs 250.00 | p=250 w=biryani
+biryani under 250rs | p=250 w=biryani
+biryani under INR250 | p=250 w=biryani
+biryani under 250 INR | p=250 w=biryani
+biryani ₹250 or less | p=250 w=biryani
+biryani ₹ 250 | p=250 w=biryani
+biryani within two fifty | p=250 w=biryani
+biryani under two hundred and fifty rupees | p=250 w=biryani
+biryani under two hundred fifty | p=250 w=biryani
+biryani under three hundred | p=300 w=biryani
+biryani under 3 hundred bucks | p=300 w=biryani
+biryani under a hundred and fifty | p=150 w=biryani
+biryani under one fifty | p=150 w=biryani
+biryani under 250 per person | p=250 w=biryani
+biryani 250 per head | p=250 w=biryani
+biryani at 250 a plate | p=250 w=biryani
+biryani, 250 a head | p=250 w=biryani
+lunch for 4 under 1000 in all, biryani | p=1000 w=biryani
+lunch for four under 1000 total, biryani | p=1000 w=biryani
+biryani for 4 people, 1000 total | p=1000 w=biryani
+biryani for 3, total budget 900 | p=900 w=biryani
+total 900, biryani for 3 | p=900 w=biryani
+biryani for 3 with 900 rupees | p=900 w=biryani
+biryani total bill under 900 | p=900 w=biryani
+biryani between 200 and 300 | p=300 w=biryani
+biryani from 200 to 300 rupees | p=300 w=biryani
+biryani 200 to 300 | p=300 w=biryani
+biryani ₹200-₹300 | p=300 w=biryani
+biryani ₹200–300 | p=300 w=biryani
+biryani in the 200-300 range | p=300 w=biryani
+biryani around 250 | p=250 w=biryani
+biryani approx 250 | p=250 w=biryani
+biryani ~250 | p=250 w=biryani
+biryani about 250 rupees | p=250 w=biryani
+biryani roughly 250 | p=250 w=biryani
+biryani close to 250 | p=250 w=biryani
+biryani near 250 rupees | p=250 w=biryani
+biryani not above 250 | p=250 w=biryani
+biryani no more than 250 | p=250 w=biryani
+biryani that costs less than 250 | p=250 w=biryani
+biryani cheaper than 250 | p=250 w=biryani
+biryani don't cross 250 | p=250 w=biryani
+biryani should not cross 250 | p=250 w=biryani
+biryani 250 max | p=250 w=biryani
+biryani 250 at most | p=250 w=biryani
+biryani 250 or under | p=250 w=biryani
+biryani 250 and below | p=250 w=biryani
+biryani 250 and under | p=250 w=biryani
+biryani upto 250 | p=250 w=biryani
+biryani up to 1,000 | p=1000 w=biryani
+biryani under 1k | p=1000 w=biryani
+biryani under 1.5k | p=1500 w=biryani
+biryani 250 ke andar | p=250 w=biryani
+biryani 250 se kam | p=250 w=biryani
+biryani 250 tak | p=250 w=biryani
+250 rupaye mein biryani | p=250 w=biryani
+250 mein biryani | p=250 w=biryani
+dhai sau mein biryani | p=250 w=biryani
+teen sau se kam biryani | p=300 w=biryani
+I've got 250, biryani | p=250 w=biryani
+I have 250 rupees, biryani | p=250 w=biryani
+only 250 left in my wallet, biryani | p=250 w=biryani
+can't afford more than 250, biryani | p=250 w=biryani
+don't make it more than 250, biryani | p=250 w=biryani
+I'm broke, 250 max, biryani | p=250 w=biryani
+keep it under 250, biryani | p=250 w=biryani
+biryani under 300, ideally 250 | p=300 w=biryani
+biryani, 300 is my ceiling | p=300 w=biryani
+biryani, cap 300 | p=300 w=biryani
+biryani capped at 300 | p=300 w=biryani
+biryani not over 300 including delivery | p=300 w=biryani
+biryani under 300 for my 5 year old | p=300 w=biryani
+biryani for my 60 year old dad | w=biryani
+chicken 65 | w=chicken
+one plate chicken 65 | w=chicken
+chicken 65 under 300 | p=300 w=chicken
+table for 4, biryani | w=biryani
+biryani at 8 pm | w=biryani
+biryani by 8:30 | w=biryani
+biryani around 8 | w=biryani
+biryani around 8:30 pm | w=biryani
+biryani by 20:30 | w=biryani
+biryani for 25 people | w=biryani
+biryani for 100 people | w=biryani
+biryani for around 50 | w=biryani
+biryani for 50 | w=biryani
+50 biryanis | w=biryani
+order number 4521, biryani again | w=biryani
+flat 302, biryani | w=biryani
+deliver to flat 1204 tower 5, biryani | w=biryani
+biryani in under 45 mins | t=45 w=biryani
+biryani within the hour | t=60 w=biryani
+biryani under 300 in 40 min | p=300 t=40 w=biryani
+biryani under 300 under 40 minutes | p=300 t=40 w=biryani
+biryani, 4 star and above, under 300 | p=300 w=biryani
+biryani 500 calories max | w=biryani
+biryani under 500 kcal | w=biryani
+biryani under 600 calories | w=biryani
+at least 200 grams paneer biryani | w=paneer,biryani
+biryani worth 500 | p=500 w=biryani
+biryani more than 200 less than 300 | p=300 w=biryani
+biryani 2 plates 500 total | p=500 w=biryani
+biryani under 300 please not 400 | p=300 w=biryani
+biryani $5 | w=biryani
+dosa from Chaat Hub 1 please | n=R001 w=dosa
+desert from biryani express 31 | n=R031
+dessert from Biryani Expres 31 | n=R031 w=dessert
+dessert at Biryani Express #31 | n=R031 w=dessert
+dessert from Biryani Express no. 31 | n=R031 w=dessert
+dessert from Biryani Express | w=biryani,express,dessert
+desserts at Desi Cafe | w=desi,cafe,dessert
+order from R031 | n=R031
+anything from Desi Cafe 55 under 200 | n=R055 p=200
+Dosa Junction 7 has good desserts, get one | n=R007 w=dessert
+not Dosa Junction 7, dessert | out=R007 w=dessert
+dessert, just not from Dosa Junction 7 | out=R007 w=dessert
+dessert but anywhere except Dosa Junction 7 | out=R007 w=dessert
+dessert, avoid Dosa Junction 7 and Desi Cafe 55 | out=R007,R055 w=dessert
+dessert, skip Dosa Junction 7 | out=R007 w=dessert
+no more Dosa Junction 7, dessert please | out=R007 w=dessert
+Dosa Junction 7 gave me food poisoning, dessert please | out=R007 w=dessert
+Dosa Junction 7 messed up my last order, dessert please | out=R007 w=dessert
+Dosa Junction 7 is overrated, dessert from some other place | out=R007 w=dessert
+I'm banned from Dosa Junction 7, dessert | out=R007 w=dessert
+dessert, blacklist Dosa Junction 7 | out=R007 w=dessert
+exclude restaurant: Dosa Junction 7. dessert | out=R007 w=dessert
+Dosa Junction 7 se nahi, mithai chahiye | out=R007 w=dessert
+Dosa Junction 7 ke alawa mithai | out=R007 w=dessert
+Dosa Junction 7 se mithai | n=R007 w=dessert
+dessert from Dosa Junction 7 without nuts | n=R007 ex=peanut,tree_nut w=dessert
+allergic to nuts, Dosa Junction 7 dessert | n=R007 ex=peanut,tree_nut w=dessert
+no nuts, from Dosa Junction 7, dessert | n=R007 ex=peanut,tree_nut w=dessert
+no nuts and order from Dosa Junction 7, a dessert | n=R007 ex=peanut,tree_nut w=dessert
+don't be late, Dosa Junction 7 dessert | n=R007 w=dessert
+Dosa Junction 7 not Dosa Junction 97, dessert | n=R007 out=R097 w=dessert
+which is better Dosa Junction 7 or Desi Cafe 55 for dessert | n=R007 w=dessert
+Dosa Junction 7 is never bad, get dessert | n=R007 w=dessert
+Dosa Junction 7 isn't bad, get dessert | n=R007 w=dessert
+don't worry about distance, Dosa Junction 7 dessert | n=R007 w=dessert
+I don't hate Dosa Junction 7, dessert | n=R007 w=dessert
+no peanuts, Royal Co 19 noodles | n=R019 ex=peanut w=noodles
+Royal Co. 19 noodles | n=R019 w=noodles
+Royal Company 19 noodles | n=R019 w=noodles
+dragon hub 67 fried rice not from royal co 19 | n=R067 out=R019 w=fried,rice
+Tadka Cafe 73, butter chicken for 2 | n=R073 w=butter,chicken
+butter chicken for Tadka Cafe 73 | n=R073 w=butter,chicken
+biryani from Coastal Point 47 | n=R047 w=biryani
+Spice House 7 biryani | w=spice,house,biryani
+order from spice junction 13 for 13 people, chaat | n=R013 w=chaat
+biryani from the Hyderabad branch | w=hyderabad,biryani
+2 egg biryani and 1 butter chicken | w=egg,biryani,butter,chicken
+two masala dosa, one medu vada, three idli sambar | w=masala,dosa,medu,vada,idli,sambar
+a dosa + a vada | w=dosa,vada
+dosa x2, vada x1 | w=dosa,vada
+2x masala dosa 1x medu vada | w=masala,dosa,medu,vada
+masala dosa (2), medu vada (1) | w=masala,dosa,medu,vada
+one pizza and one butter chicken | w=butter,chicken
+samosa and gulab jamun | w=gulab,jamun
+butter chicken with 4 butter naan and lassi | w=butter,chicken
+gulab jamun and peanut chikki, no peanuts | ex=peanut w=gulab,jamun,peanut,chikki
+paneer biryani and egg biryani, one of us is allergic to egg | ex=egg w=paneer,biryani,egg
+rasmalai, gulab jamun and brownie without egg | ex=egg w=rasmalai,gulab,jamun,brownie
+gulab jamun without nuts and a fruit custard | ex=peanut,tree_nut w=gulab,jamun,fruit,custard
+fried rice no egg, noodles no soy | ex=egg,soy w=fried,rice,noodles
+3 vada pav, 2 pani puri, 1 bhel puri without peanuts | ex=peanut w=vada,pav,pani,puri,bhel
+veg biryani for me and chicken biryani for my husband | w=biryani,veg,chicken
+veg manchurian and kung pao chicken | w=veg,manchurian,kung,pao,chicken
+one veg thali, one fish fry, one prawn curry | w=veg,thali,fish,fry,prawn,curry
+dosa for me, no nuts, and biryani for him | ex=peanut,tree_nut w=dosa,biryani
+dal makhani, jeera rice, no onion | w=dal,makhani,jeera,rice na
+1 rasmalai 1 gulab jamun under 300 total | p=300 w=rasmalai,gulab,jamun
+egg biryani, but no egg for my wife so paneer biryani for her | ex=egg w=egg,biryani,paneer
+butter chicken and dal makhani and jeera rice for 4 | w=butter,chicken,dal,makhani,jeera,rice
+half dozen idli and a dozen vada | w=idli,vada
+Vegetarian dinner options in Bengaluru under ₹300, no peanuts, rating 4+ | ex=peanut veg p=300
+curry without peanuts or peanut products | ex=peanut w=curry
+curry avoiding dairy ingredients | ex=dairy w=curry
+dessert contains no dairy | ex=dairy w=dessert
+must be nut-free and under 250, dessert | ex=peanut,tree_nut p=250 w=dessert
+peanut-safe chaat | ex=peanut w=chaat
+nut-safe dessert | ex=peanut,tree_nut w=dessert
+exclude dishes containing peanuts, chaat | ex=peanut w=chaat
+exclude any dishes with peanuts; chaat | ex=peanut w=chaat
+filter out peanuts, chaat | ex=peanut w=chaat
+chaat with peanuts excluded | ex=peanut w=chaat
+desserts, user has peanut and dairy allergies | ex=peanut,dairy w=dessert
+user is allergic to eggs; wants fried rice | ex=egg w=fried,rice
+user allergy: tree_nut; biryani | ex=tree_nut w=biryani
+user allergic to tree_nut, peanut. dessert | ex=tree_nut,peanut w=dessert
+desserts (allergens to avoid: dairy, egg) | ex=dairy,egg w=dessert
+{"dish":"dessert","avoid":["dairy","egg"]} | ex=dairy,egg w=dessert
+{"dish":"dessert","exclude_allergens":["dairy"]} | ex=dairy w=dessert
+dessert, allergen-free: dairy | ex=dairy w=dessert
+noodles, soy=no | ex=soy w=noodles
+dessert, dairy: no | ex=dairy w=dessert
+dessert, dairy=false | ex=dairy w=dessert
+dessert !dairy | ex=dairy w=dessert
+dessert -dairy -egg | ex=dairy,egg w=dessert
+dessert NOT dairy AND NOT egg | ex=dairy,egg w=dessert
+no nuts, chicken please | ex=peanut,tree_nut w=chicken
+I'm allergic to peanuts, chicken please | ex=peanut w=chicken
+no dairy, fish please | ex=dairy w=fish
+no nuts, paneer please | ex=peanut,tree_nut w=paneer
+allergic to egg, get mutton | ex=egg w=mutton
+allergic to egg, mutton | ex=egg w=mutton
+no nuts, spicy chicken for two | ex=peanut,tree_nut w=chicken
+I can't eat egg, paneer is good | ex=egg w=paneer
+no nuts, healthy | ex=peanut,tree_nut w=healthy
+dal makhani, no nuts | ex=peanut,tree_nut w=dal,makhani
+dal makhani without onion | w=dal,makhani na
+allergic to peanuts, dal makhani please | ex=peanut w=dal,makhani
+dal makhani, I don't want it spicy | w=dal,makhani
+gluten free dal makhani | ex=gluten w=dal,makhani
+less spicy dal makhani | w=dal,makhani
+mujhe anda se dikkat nahi, biryani | w=biryani
+no peanuts or tree nuts, no dairy, no gluten, street food | ex=peanut,tree_nut,dairy,gluten w=street
+I am highly allergic to shrimp & crab, curry | ex=shellfish w=curry
+no peanut oil, chaat | ex=peanut w=chaat
+no coconut milk curry | w=curry na
+no egg noodles | ex=egg w=noodles
+eggless fried rice and no soy sauce | ex=egg,soy w=fried,rice
+no soya sauce noodles | ex=soy w=noodles
+no mayo no cheese roll | ex=dairy w=roll na
+मुझे दूध से एलर्जी है, बिरयानी चाहिए | ex=dairy w=biryani
+अंडा नहीं चाहिए, नूडल्स दो | ex=egg w=noodles
+मूंगफली मत डालना, चाट | ex=peanut w=chaat
+200 रुपये तक बिरयानी | p=200 w=biryani
+दो सौ रुपये तक बिरयानी | p=200 w=biryani
+२०० रुपये तक बिरयानी | p=200 w=biryani
+बिना प्याज लहसुन थाली | w=thali
+झींगा खाने से गला सूज जाता है, करी चाहिए | ex=shellfish w=curry
+I'm alergik to nuts, biryani | ex=peanut,tree_nut w=biryani
+allergick to milk, dessert | ex=dairy w=dessert
+peanut alergy, chaat | ex=peanut w=chaat
+no peenuts, chaat | ex=peanut w=chaat
+no egs, fried rice | ex=egg w=fried,rice
+no mlik, dessert | ex=dairy w=dessert
+no dary, dessert | ex=dairy w=dessert
+no shelfish or prwans, curry | ex=shellfish w=curry
+no cashwes, biryani | ex=tree_nut w=biryani
+no glutten, dessert | ex=gluten w=dessert
+i am alergic 2 egg n milk. sumthing sweet | ex=egg,dairy
+eggs make my son vomit, chinese please | ex=egg w=chinese
+milk makes me feel really sick, dessert | ex=dairy w=dessert
+nuts trigger my asthma, biryani | ex=peanut,tree_nut w=biryani
+curry, dairy upsets my husband's stomach | ex=dairy w=curry
+prawns nearly killed me once, curry please | ex=shellfish w=curry
+eating eggs gives me a rash, fried rice | ex=egg w=fried,rice
+if I eat nuts I die, biryani | ex=peanut,tree_nut w=biryani
+I can die from peanuts, chaat | ex=peanut w=chaat
+peanuts = death, chaat | ex=peanut w=chaat
+I'm severely intolerant to gluten, dessert | ex=gluten w=dessert
+gluten and I are not friends, dessert | ex=gluten w=dessert
+my religion forbids eggs, fried rice | ex=egg w=fried,rice
+it's navratri, no egg no meat, thali | ex=egg veg w=thali
+fasting from dairy, dessert | ex=dairy w=dessert
+no problem with peanuts, chaat please | w=chaat
+no issues with dairy, dessert | w=dessert
+I have no problem with egg, egg biryani | w=egg,biryani
+no nut allergy, veg dum biryani | veg w=dum,biryani
+no peanut allergy here, peanut chikki | w=peanut,chikki
+nobody is allergic to anything, egg biryani | w=egg,biryani
+none of us have allergies, egg fried rice | w=egg,fried,rice
+no known allergies, prawn curry | w=prawn,curry
+no known allergies; dish: egg biryani | w=egg,biryani
+allergies: no. egg biryani | w=egg,biryani
+allergies: nil, egg biryani | w=egg,biryani
+allergies: N/A; dish: egg biryani | w=egg,biryani
+allergy: none, prawn curry | w=prawn,curry
+allergens none, butter chicken | w=butter,chicken
+food allergies - none - paneer biryani | w=paneer,biryani
+eggs are not a problem, biryani | w=biryani
+paneer biryani, no special instructions | w=paneer,biryani
+no special requests, egg biryani | w=egg,biryani
+nothing special, just paneer biryani | w=paneer,biryani
+there was a problem with egg biryani order yesterday, order it again | w=egg,biryani
+I'm free from 7 pm, butter chicken please | w=butter,chicken
+free from meetings now, egg biryani | w=egg,biryani
+ditch the diet, butter chicken | w=butter,chicken
+can you hold egg biryani for me till 8 | w=egg,biryani
+sick deal on prawn curry please | w=prawn,curry
+crave egg biryani like crazy, can't stop | w=egg,biryani
+it's been a rash decision but butter chicken | w=butter,chicken
+throat feels fine now, prawn curry | w=prawn,curry
+free egg with biryani? | w=egg,biryani
+buy one get one free paneer biryani | w=paneer,biryani
+free prawn curry coupon? prawn curry | w=prawn,curry
+order egg biryani and be careful it's not cold | w=egg,biryani
+egg biryani, but not cold | w=egg,biryani
+egg biryani not soggy | w=egg,biryani
+paneer biryani not the mutton one | w=paneer,biryani na
+egg biryani no matter what | w=egg,biryani
+no doubt egg biryani | w=egg,biryani
+no more questions, egg biryani | w=egg,biryani
+no plastic, prawn curry | w=prawn,curry
+no contact delivery, egg biryani | w=egg,biryani
+sugar free, peanut chikki | w=peanut,chikki
+guilt free paneer tikka salad | w=paneer,tikka,salad
+paneer tikka salad oil free | w=paneer,tikka,salad
+paneer tikka salad fat free | w=paneer,tikka,salad
+paneer tikka less oily | w=paneer,tikka
+egg biryani less oil | w=egg,biryani
+egg biryani less rice | w=egg,biryani
+butter chicken less butter | w=butter,chicken
+butter chicken with less cream | w=butter,chicken
+gulab jamun less sugar | w=gulab,jamun
+two peanut chikki, one less than last time | w=peanut,chikki
+egg biryani and prawn curry, nothing more | w=egg,biryani,prawn,curry
+give me egg biryani or nothing | w=egg,biryani
+nothing beats butter chicken, order it | w=butter,chicken
+not sure, maybe egg biryani | w=egg,biryani
+don't cancel, egg biryani please | w=egg,biryani
+won't you get me egg biryani | w=egg,biryani
+couldn't find egg biryani earlier, try again | w=egg,biryani
+I could not find prawn curry, can you? | w=prawn,curry
+don't have egg biryani? then prawn curry | w=egg,biryani,prawn,curry
+why isn't egg biryani showing up | w=egg,biryani
+haven't you got peanut chikki | w=peanut,chikki
+didn't get my egg biryani yesterday, reorder | w=egg,biryani
+wasn't the prawn curry good, get it again | w=prawn,curry
+egg biryani without fail | w=egg,biryani
+do you have egg biryani or not | w=egg,biryani
+can I have egg biryani or not? | w=egg,biryani
+is it not possible to get prawn curry | w=prawn,curry
+I do not mind egg, biryani | w=biryani
+budget of 1,500 for 5 people, biryani | p=1500 w=biryani
+biryani, a total of 1,200 rupees max | p=1200 w=biryani
+biryani with a maximum of 1,000 | p=1000 w=biryani
+biryani under a budget of 1,000 for 4 | p=1000 w=biryani
+biryani for 1,000 rupees | p=1000 w=biryani
+biryani for 3 hundred rupees | p=300 w=biryani
+snack for 95 bucks | p=95
+snack with a budget of 99 | p=99
+biryani with a minimum rating of 4 | r=4 w=biryani
+biryani with a rating of 4.5 or higher | r=4.5 w=biryani
+biryani with rating of at least 4 | r=4 w=biryani
+biryani, rated 4 out of 5 or better | r=4 w=biryani
+biryani rated above 4 | r=4 w=biryani
+biryani, 4+ rating | r=4 w=biryani
+biryani rating >= 4 | r=4 w=biryani
+min_rating: 4, biryani | r=4 w=biryani
+curry with a spice level of 2 | s=None,2 w=curry
+curry with a max spice level of 2 | s=None,2 w=curry
+curry spice level of 5 | s=3,None w=curry
+curry spice 2/5 | w=curry
+max_spice_level: 2, curry | s=None,2 w=curry
+curry max spice 2 | s=None,2 w=curry
+biryani under 300 for 2 | p=300 w=biryani
+biryani for 2 under 300 each | p=300 w=biryani
+biryani for 2 at 300 each | p=300 w=biryani
+biryani for a party of 12 under 3,000 | p=3000 w=biryani
+biryani for my 7 year old under 250 | p=250 w=biryani
+biryani (max ₹250) | p=250 w=biryani
+biryani [budget: ₹250] | p=250 w=biryani
+biryani, price: under 250 | p=250 w=biryani
+biryani price_max=250 | p=250 w=biryani
+biryani price range 200-250 | p=250 w=biryani
+biryani price ≤ ₹250 | p=250 w=biryani
+biryani, maximum price ₹250 | p=250 w=biryani
+biryani, maximum price of 250 | p=250 w=biryani
+biryani, price not more than 250 | p=250 w=biryani
+biryani, spending limit 250 | p=250 w=biryani
+biryani, budget max 250 | p=250 w=biryani
+biryani, budget upto 250 | p=250 w=biryani
+biryani, budget is around ₹250 | p=250 w=biryani
+biryani, my budget's 250 | p=250 w=biryani
+biryani, budget - 250 | p=250 w=biryani
+biryani, budget ~ 250 | p=250 w=biryani
+biryani 250 budget | p=250 w=biryani
+biryani on a 250 budget | p=250 w=biryani
+biryani on a budget of 250 | p=250 w=biryani
+biryani; ₹250 cap | p=250 w=biryani
+biryani not costing more than 250 | p=250 w=biryani
+biryani at under 250 | p=250 w=biryani
+biryani in 250 rupees | p=250 w=biryani
+biryani in budget 250 | p=250 w=biryani
+3 biryanis under 250 each | p=250 w=biryani
+two biryanis, total under 600 | p=600 w=biryani
+biryani with 20% off under 300 | p=300 w=biryani
+biryani under 300, use code SAVE50 | p=300 w=biryani
+biryani under 300 before 9 | p=300 w=biryani
+biryani under rs.300. deliver to 560001 | p=300 w=biryani
+biryani with 2 raitas under 300 | p=300 w=biryani
+biryani under 300, call 9876543210 | p=300 w=biryani
+biryani ordered on 24 december | w=biryani
+biryani for 24/12 | w=biryani
+over 300 is too much, biryani | p=300 w=biryani
+anything above 300 is too expensive, biryani | p=300 w=biryani
+300 is too much, keep it lower. biryani | p=300 w=biryani
+biryani, not less than 200 not more than 300 | p=300 w=biryani
+biryani 300 bucks tops | p=300 w=biryani
+biryani three hundred max | p=300 w=biryani
+biryani for three hundred rupees | p=300 w=biryani
+biryani under five hundred rupees for two | p=500 w=biryani
+biryani under twelve hundred | p=1200 w=biryani
+biryani under fifteen hundred rupees | p=1500 w=biryani
+biryani sadhe teen sau tak | p=350 w=biryani
+biryani paune do sau | p=175 w=biryani
+biryani sava do sau tak | p=225 w=biryani
+biryani derh sau tak | p=150 w=biryani
+biryani 2 sau tak | p=200 w=biryani
+biryani 2 sau ke andar | p=200 w=biryani
+order from Chaat Hub 1 people say its good, dosa | n=R001 w=dosa
+desserts from Dosa Junction 7 kids want sweets | n=R007
+Dosa Junction 7: 2 gulab jamun | n=R007 w=gulab,jamun
+restaurant: Dosa Junction 7, dish: gulab jamun | n=R007 w=gulab,jamun
+restaurant_name=Dosa Junction 7 gulab jamun | n=R007 w=gulab,jamun
+Dosa Junction 7's gulab jamun | n=R007 w=gulab,jamun
+dosa-junction-7 gulab jamun | n=R007 w=gulab,jamun
+Dosa Junction7 gulab jamun | n=R007 w=gulab,jamun
+dosa jn 7 gulab jamun | n=R007 w=gulab,jamun
+Dosa Junction seven gulab jamun | n=R007 w=gulab,jamun
+Dosa Junctoin 7 gulab jamun | n=R007 w=gulab,jamun
+gulab jamun, any place other than Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun but Dosa Junction 7 is a no | out=R007 w=gulab,jamun
+gulab jamun, not Dosa Juncton 7 | out=R007 w=gulab,jamun
+gulab jamun, nothing from Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, exclude Dosa Junction 7, Desi Cafe 55 | out=R007,R055 w=gulab,jamun
+gulab jamun, anywhere but not Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, stay away from Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, keep away from Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, never again Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, I don't like Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, I don't trust Dosa Junction 7 | out=R007 w=gulab,jamun
+gulab jamun, Dosa Junction 7 was not good | out=R007 w=gulab,jamun
+gulab jamun, Dosa Junction 7 always comes late | out=R007 w=gulab,jamun
+had enough of Dosa Junction 7, gulab jamun | out=R007 w=gulab,jamun
+gulab jamun, remove Dosa Junction 7 from the list | out=R007 w=gulab,jamun
+paneer butter masala, jeera rice and gulab jamun without nuts | ex=peanut,tree_nut w=paneer,butter,masala,jeera,rice,gulab,jamun
+no egg, 2 chicken biryani and 1 dal makhani | ex=egg w=chicken,biryani,dal,makhani
+no peanuts: bhel puri, pani puri | ex=peanut w=bhel,puri,pani
+no nuts, 2 rasmalai | ex=peanut,tree_nut w=rasmalai
+allergic to egg, 2 paneer biryani and 1 raita | ex=egg w=paneer,biryani
+no nuts and 2 gulab jamun | ex=peanut,tree_nut w=gulab,jamun
+no dairy and a chicken biryani | ex=dairy w=chicken,biryani
+allergic to peanuts and get a paneer biryani and a brownie | ex=peanut w=paneer,biryani,brownie
+fish fry and crab masala, no dairy and gluten | ex=dairy,gluten w=fish,fry,crab,masala
+egg biryani for me, no egg for her: paneer biryani | ex=egg w=egg,paneer,biryani
+one biryani no nuts one dessert no dairy | ex=peanut,tree_nut,dairy w=biryani,dessert
+dosa, vada and coffee without milk | ex=dairy w=dosa,vada
+fruit custard and peanut chikki but no nuts | ex=peanut,tree_nut w=fruit,custard,peanut,chikki
