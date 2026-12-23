@@ -83,6 +83,13 @@ describe("mergeStored", () => {
     expect(mergeStored(shown, [stored("a", "running")])).toBe(shown);
   });
 
+  it("keeps the reply on screen when a long chat has turns the server no longer sends", () => {
+    const shown = [turn("a"), turn("b"), { ...turn("c", text("Let me")), running: true }];
+    const merged = mergeStored(shown, [stored("b", "done"), stored("c", "running")]);
+    expect(merged.map((t) => [t.key, t.running])).toEqual([["b", false], ["c", true]]);
+    expect(merged[1]?.parts).toEqual([text("Let me")]);
+  });
+
   it("shows a message another page sent, as being answered", () => {
     const merged = mergeStored([turn("a")], [stored("a", "done"), stored("b", "running")]);
     expect(merged.map((t) => [t.user_text, t.running])).toEqual([["a", false], ["b", true]]);

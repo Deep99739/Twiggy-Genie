@@ -55,13 +55,27 @@ export function applyEvent(parts: Part[], event: GenieEvent): Part[] {
   return [...parts, event];
 }
 
+/** Where on screen the stored turns begin. The server sends only the latest ones, so in a long
+ * chat the first of them may be the second or third shown. */
+function overlapStart(shown: Turn[], stored: StoredTurn[]): number {
+  for (let from = 0; from < shown.length; from++) {
+    const length = Math.min(stored.length, shown.length - from);
+    let i = 0;
+    while (i < length && shown[from + i]?.user_text === stored[i]?.user_text) i++;
+    if (i === length) return from;
+  }
+  return 0;
+}
+
 /** The chat as the server has it now, over what is on screen. A turn keeps its key, so its
  * cards are not drawn anew, and one still being answered keeps what it already shows. */
 export function mergeStored(shown: Turn[], stored: StoredTurn[]): Turn[] {
   const waiting = stored.at(-1)?.status === "running" && shown.at(-1)?.running === true;
   if (waiting && shown.length === stored.length) return shown; // nothing new to draw
+  const from = overlapStart(shown, stored);
   return stored.map((turn, i) => {
-    const same = shown[i]?.user_text === turn.user_text ? shown[i] : undefined;
+    const on = shown[from + i];
+    const same = on?.user_text === turn.user_text ? on : undefined;
     const running = turn.status === "running";
     if (running && same?.running) return same;
     const parts = running && same ? same.parts : turn.parts;
@@ -214,6 +228,7 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
 
   const startNew = useCallback(() => {
     fresh.current = true;
+    unsent.current = null;
     asked.current += 1;
     abort.current?.abort();
     open(null);
@@ -226,6 +241,7 @@ export function useGenieChat(wanted: string | undefined, onStarted: (chatId: str
   const reload = useCallback(async () => {
     const ask = ++asked.current;
     fresh.current = false;
+    unsent.current = null; // what did arrive is in the chat being read
     abort.current?.abort();
     setLoading(true);
     setLoadError(null);
