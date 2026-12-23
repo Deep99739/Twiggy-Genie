@@ -30,7 +30,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from twiggy.core.catalog import read_request
-from twiggy.core.policy import normalize_allergens
+from twiggy.core.policy import allergen_tags
 from twiggy.core.query_limits import CHOOSE_FOR_ME
 from twiggy.db.models import Dish, Restaurant
 from twiggy.genie.confirm import classify_reply
@@ -69,14 +69,15 @@ _BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNOREC
 _FROM_NAME = re.compile(
     r"\b(?:from|at|From|At)\s+([A-Z][\w'\u2019&]*(?:\s+[A-Z0-9][\w'\u2019&]*)*)"
 )
-# "Peanuts are fine", and what makes such a sentence mean something else.
-_SENTENCE = re.compile(r"[^.;!?,\n]+\??")
+# "Ok, eggs and peanuts are fine now": the whole sentence, with nothing else in it.
+_SENTENCES = re.compile(r"(?<=[.!?;\n])")
 _FINE = re.compile(
-    r"\b(?:is|are)\s+(?:totally\s+|perfectly\s+|also\s+)?(?:fine|ok|okay|alright|allowed)"
-    r"(?:\s+(?:now|too|today|with\s+me|by\s+me|for\s+me))?\s*$|\bchaleg[ai]\s*$",
+    r"(?:(?:ok|okay|actually|yes|sorry|well|but|and|now|some)[\s,]+)*(?P<names>[a-z][a-z ,&]*?)"
+    r"\s+(?:(?:is|are)\s+(?:totally\s+|perfectly\s+|also\s+)?(?:fine|ok|okay|alright|allowed)"
+    r"(?:\s+(?:now|too|today|with\s+me|by\s+me|for\s+me))?|chaleg[ai])\s*[.!;]*",
     re.IGNORECASE,
 )
-_FILLER = re.compile(r"\b(?:actually|but|and|now|well|then|the|some|a|bit|of)\b", re.IGNORECASE)
+_AND = re.compile(r"\s*(?:,|&|\band\b)\s*", re.IGNORECASE)
 _RUPEES = re.compile(r"₹\s*(\d[\d,]*)")
 _WORDS = re.compile(r"\w+")
 
@@ -194,16 +195,22 @@ def merge(
 
 
 def _allowed_again(text: str) -> set[str]:
-    """Allergens the user says are fine after all. Only that, in so many words, ends "no nuts":
-    a dish that is named "nut" something does not, nor "nut-free is fine", nor a question."""
+    """Allergens the user says are fine after all. Only that, in so many words, ends "no nuts".
+    Anything else in the sentence, and it is not that: "nuts are fine, right?", "free of nuts
+    is fine", "for my brother, nuts are fine". Nor does one kind allow all of them: after "no
+    nuts", "cashews are fine" would let almonds in, since dishes only say "tree nut"."""
     allowed: set[str] = set()
-    for sentence in _SENTENCE.findall(text):
-        if (fine := _FINE.search(sentence)) is None:
+    for sentence in _SENTENCES.split(text):
+        if (fine := _FINE.fullmatch(sentence.strip())) is None:
             continue
-        # All of what is said to be fine must be the name of an allergen, not only part of it.
-        tags, not_understood = normalize_allergens([_FILLER.sub(" ", sentence[: fine.start()])])
-        if not not_understood:
-            allowed.update(tags)
+        names = [n.lower() for n in _AND.split(fine["names"]) if n]
+        tags = [allergen_tags(n) for n in names]
+        whole = [
+            n.removesuffix("s") in {"nut", *(t.replace("_", " ") for t in found or ())}
+            for n, found in zip(names, tags, strict=True)
+        ]
+        if all(whole):
+            allowed.update(tag for found in tags for tag in found or ())
     return allowed
 
 

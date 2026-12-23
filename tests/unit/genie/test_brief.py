@@ -285,7 +285,16 @@ NO_NUTS = Brief(dish="upma", avoid=("tree_nut",))
 
 
 @pytest.mark.parametrize(
-    "text", ["nuts are fine", "actually nuts are ok now", "ok, cashews are fine with me"]
+    "text",
+    [
+        "nuts are fine",
+        "actually nuts are ok now",
+        "ok, tree nuts are fine with me.",
+        "Eggs and nuts are fine",
+        "dairy, eggs, tree nuts are ok",
+        "a dosa please. nuts are fine!",
+        "nuts chalega",
+    ],
 )
 def test_an_allergen_is_allowed_again_in_so_many_words(text: str):
     assert merge(NO_NUTS, text, intent(), []).avoid == ()
@@ -302,6 +311,14 @@ def test_an_allergen_is_allowed_again_in_so_many_words(text: str):
         "nuts are fine for my brother",
         "are nuts ok?",
         "nuts are ok?",
+        "nuts are fine, right?",
+        "for my brother, nuts are fine",
+        "free of nuts is fine",
+        "less nuts is fine",
+        "nut allergy is fine",
+        "a dish with no nuts, eggs are fine",
+        "cashews are fine",
+        "coconut milk is fine",
         "peanuts are fine",
         "yes",
         "you choose",
