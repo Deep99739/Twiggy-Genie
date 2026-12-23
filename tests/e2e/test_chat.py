@@ -10,6 +10,7 @@ what the chat says. Local server only: a deployment does not take mock models.
 import asyncio
 import base64
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -645,11 +646,13 @@ async def test_an_error_is_generic_and_the_turn_is_still_saved(
         eval_user.token, "dosa please", {"intent": ORDER, "steps": []}, expect_error=True
     )
     (error,) = t.of("error")
-    assert error == {"type": "error", "message": "Something went wrong on our side. Try again."}
+    words = r"Something went wrong on our side\. Try again\. Reference: tw_[\w-]{10}"
+    assert re.fullmatch(words, error["message"])
     assert t.events[-2:] == [t.usage, {"type": "done"}]
     turns = (await rest(eval_user.token, "GET", "/api/chat")).json()["turns"]
     assert [x["user_text"] for x in turns] == ["dosa please"]
     assert {"type": "error", "message": error["message"]} in turns[0]["parts"]
+    assert turns[0]["status"] == "failed"
 
 
 async def test_the_model_call_cap_ends_the_turn_with_a_notice(chat: Chat, token: str, rest: Any):
@@ -824,22 +827,30 @@ async def test_concurrent_turns_finish(chat: Chat, make_eval_user: MakeEvalUser,
     assert [len(c) for c in counts] == [1] * 6
 
 
-async def test_two_yeses_at_once_place_one_order(chat: Chat, token: str, orders: Orders):
+async def test_two_yeses_at_once_place_one_order(
+    chat: Chat, base_url: str, token: str, orders: Orders
+):
     await previewed(chat, token)
-    first, second = await asyncio.gather(chat(token, "yes"), chat(token, "yes"))
+    async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
+        answers = await asyncio.gather(
+            *(
+                http.post(
+                    "/api/chat",
+                    json={"message": "yes"},
+                    headers={"authorization": f"Bearer {token}"},
+                )
+                for _ in range(2)
+            )
+        )
+    # One chat answers one message at a time, so the second is told to wait.
+    assert sorted(r.status_code for r in answers) == [200, 409]
+    (order,) = await orders(token)
+    (shown,) = [e for r in answers if r.is_success for e in parse_sse(r.text) if "order" in e]
+    assert shown["order"]["order_id"] == order["order_id"]
+    # Said again afterwards, it answers no preview, so it places nothing.
+    again = await chat(token, "yes", {"intent": SMALLTALK, "steps": [{"text": "All done."}]})
+    assert "place_order" not in again.tool_calls
     assert len(await orders(token)) == 1
-    assert first.of("error") == [] and second.of("error") == []
-    # Both turns reach place_order at once; the server's atomic consume places it once and
-    # replays it for the other (already_placed), never a second order.
-    results = [e["result"] for t in (first, second) for e in t.of("tool_end")]
-    assert [r["already_placed"] for r in results if r["ok"]].count(False) == 1
-    # Neither turn says nothing was ordered; each shows the one order.
-    assert first.of("notice") == [] and second.of("notice") == []
-    assert len(first.of("order")) == 1 and len(second.of("order")) == 1
-    placed = first.of("order") + second.of("order")
-    assert placed and {o["order"]["order_id"] for o in placed} == {
-        (await orders(token))[0]["order_id"]
-    }
 
 
 # --- rate limit -------------------------------------------------------------------------------

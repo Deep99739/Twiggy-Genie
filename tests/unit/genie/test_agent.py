@@ -137,6 +137,8 @@ def test_usage_names_the_model_that_served_the_last_call():
         model=None,
         intent_model=None,
         sessionmaker=cast(Any, None),
+        turn_id="turn_1",
+        trace_id="tw_0123456789",
     )
     assert turn.usage_event()["model"] is None  # no model ran (a typed yes, say)
     turn.use_model(FunctionModel(lambda m, i: ModelResponse(parts=[]), model_name="intent"))

@@ -138,12 +138,26 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=15)
 
 
+@dataclass(frozen=True)
+class Server:
+    url: str
+    proc: subprocess.Popen[bytes]
+    log: Path
+
+
 @contextmanager
 def run_server(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator[str]:
     """Start the app in its own uvicorn process; yield its base URL; stop it after.
 
     `env` adds to (or overrides) the server environment from `_server_env`.
     """
+    with run_server_process(tmp_path_factory, **env) as server:
+        yield server.url
+
+
+@contextmanager
+def run_server_process(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator[Server]:
+    """`run_server`, for a test that stops or kills the process itself or reads its log."""
     port = _free_port()
     url = f"http://{HOST}:{port}"
     log = tmp_path_factory.mktemp("live-server") / "uvicorn.log"
@@ -170,7 +184,7 @@ def run_server(tmp_path_factory: pytest.TempPathFactory, **env: str) -> Iterator
         )
         try:
             _wait_for_health(url, proc, log)
-            yield url
+            yield Server(url=url, proc=proc, log=log)
         finally:
             _stop(proc)
 

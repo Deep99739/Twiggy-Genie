@@ -16,13 +16,16 @@ import pytest
 from mcp.shared.exceptions import MCPError
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from sqlalchemy import select, update
+from sqlalchemy import desc, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.e2e.conftest import EvalUser
 from twiggy.db.models import ChatTurn
 from twiggy.db.models import Profile as ProfileRow
 from twiggy.genie import agent as agent_module
+from twiggy.genie import turns
 from twiggy.genie.agent import run_turn
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, connect_twiggy
 from twiggy.genie.models import MockStep, MockToolCall, mock_model
@@ -52,6 +55,42 @@ ALL_TOOLS = {
 
 def wall_clock() -> datetime:
     return datetime.now(UTC)
+
+
+async def play(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    user_id: str,
+    message: str,
+    *,
+    model: Model | None = None,
+    intent_model: Model | None = None,
+) -> list[dict[str, Any]]:
+    """One whole turn in this process, begun and run as the route does; its events."""
+    async with sessionmaker() as session:
+        begun = await turns.begin(
+            session, user_id=user_id, chat_id="chat_test", message=message, message_id=None
+        )
+    events = run_turn(
+        user_id=user_id,
+        chat_id=begun.chat_id,
+        turn_id=begun.turn_id,
+        trace_id=begun.trace_id,
+        message=message,
+        now=wall_clock,
+        model=model,
+        intent_model=intent_model,
+        sessionmaker=sessionmaker,
+    )
+    return [event async for event in events]
+
+
+async def last_turn(sessionmaker: async_sessionmaker[AsyncSession], user_id: str) -> ChatTurn:
+    async with sessionmaker() as session:
+        turn = await session.scalar(
+            select(ChatTurn).where(ChatTurn.user_id == user_id).order_by(desc(ChatTurn.created_at))
+        )
+    assert turn is not None
+    return turn
 
 
 async def test_model_toolset_cannot_order(eval_user: EvalUser):
@@ -204,18 +243,8 @@ async def _usual_in_prompt(user_id: str, sessionmaker: Any) -> Any:
         return ModelResponse(parts=[TextPart("ok")])
 
     intent = mock_model([MockStep(text=json.dumps(REORDER_INTENT))])
-    events = [
-        event
-        async for event in run_turn(
-            chat_id="chat_test",
-            user_id=user_id,
-            message="my usual",
-            now=wall_clock,
-            model=FunctionModel(respond, stream_function=stream),
-            intent_model=intent,
-            sessionmaker=sessionmaker,
-        )
-    ]
+    model = FunctionModel(respond, stream_function=stream)
+    events = await play(sessionmaker, user_id, "my usual", model=model, intent_model=intent)
     assert not [e for e in events if e["type"] == "error"], events
     assert seen and seen[0] is not None
     match = re.search(r"<state>\n(.*)\n</state>", seen[0], re.S)
@@ -261,24 +290,15 @@ async def test_a_stalled_model_ends_at_the_deadline_with_a_generic_error_and_is_
 
     intent = mock_model([MockStep(text=json.dumps(ORDER_INTENT))])
     started = time.monotonic()
-    events = [
-        event
-        async for event in run_turn(
-            chat_id="chat_test",
-            user_id=eval_user.user_id,
-            message="a masala dosa please",
-            now=wall_clock,
-            model=FunctionModel(never, stream_function=stalls),
-            intent_model=intent,
-            sessionmaker=sessionmaker,
-        )
-    ]
+    model = FunctionModel(never, stream_function=stalls)
+    events = await play(
+        sessionmaker, eval_user.user_id, "a masala dosa please", model=model, intent_model=intent
+    )
     assert time.monotonic() - started < 15
     assert [e["type"] for e in events][-3:] == ["error", "usage", "done"]
-    assert events[-3]["message"] == agent_module.GENERIC_ERROR
-    async with sessionmaker() as s:
-        saved = (
-            await s.execute(select(ChatTurn).where(ChatTurn.user_id == eval_user.user_id))
-        ).scalar_one()
+    saved = await last_turn(sessionmaker, eval_user.user_id)
+    assert events[-3]["message"] == f"{agent_module.GENERIC_ERROR} Reference: {saved.trace_id}"
+    assert saved.status == "failed" and saved.trace is not None
+    assert saved.trace["failure"] == "deadline"
     assert saved.user_text == "a masala dosa please"
     assert any(p.get("type") == "error" for p in saved.parts)

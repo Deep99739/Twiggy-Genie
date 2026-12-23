@@ -19,21 +19,39 @@ from twiggy.api import chat as chat_routes
 from twiggy.config import get_settings
 from twiggy.core.constants import CHAT_TURNS_PER_MINUTE, MAX_CHAT_MESSAGE_CHARS
 from twiggy.db.models import ChatTurn
+from twiggy.genie.turns import finish
 
 URL = "/api/chat"
 
 
+async def _end(turn: dict[str, Any]) -> None:
+    """What the real turn does before `done`: store the reply."""
+    async with turn["sessionmaker"]() as session:
+        await finish(
+            session,
+            turn["turn_id"],
+            status="done",
+            parts=[{"type": "text", "text": "Hello"}],
+            model_messages=[],
+            trace={},
+        )
+
+
 class FakeTurns:
-    """Stands in for `run_turn`: records its arguments, streams a fixed reply."""
+    """Stands in for `run_turn`: records its arguments, streams a fixed reply. With `ends`
+    off, the turn is left running, as while a real one works."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.ends = True
 
     def __call__(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         self.calls.append(kwargs)
 
         async def events() -> AsyncIterator[dict[str, Any]]:
             yield {"type": "text", "delta": "Hello"}
+            if self.ends:
+                await _end(kwargs)
             yield {"type": "done"}
 
         return events()
@@ -152,6 +170,30 @@ async def test_turns_are_rate_limited_per_user(client: AsyncClient, turns: FakeT
     assert other.status_code == 200
 
 
+async def test_a_running_chat_refuses_another_message(client: AsyncClient, turns: FakeTurns):
+    turns.ends = False
+    auth = await _token(client)
+    message_id = "0b0f6a86-5c0e-4a7e-9d0c-1f2e3d4c5b6a"
+    sent = await client.post(URL, json={"message": "hi", "message_id": message_id}, headers=auth)
+    chat_id = sent.headers["x-chat-id"]
+    for body in ({"message": "hi", "message_id": message_id}, {"message": "and a coffee"}):
+        refused = await client.post(URL, json=body, headers=auth)
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "chat_busy"
+        assert refused.json()["error"]["details"] == {"chat_id": chat_id, "message_id": message_id}
+    assert len(turns.calls) == 1
+    (turn,) = (await client.get(URL, headers=auth)).json()["turns"]
+    assert (turn["user_text"], turn["status"]) == ("hi", "running")
+
+
+async def test_somebody_elses_message_id_is_not_a_repeat(client: AsyncClient, turns: FakeTurns):
+    body = {"message": "hi", "message_id": "0b0f6a86-5c0e-4a7e-9d0c-1f2e3d4c5b6a"}
+    for _ in range(2):
+        r = await client.post(URL, json=body, headers=await _token(client))
+        assert r.status_code == 200
+    assert len(turns.calls) == 2
+
+
 async def test_mock_header_has_no_effect_without_the_flag(client: AsyncClient, turns: FakeTurns):
     assert not get_settings().ALLOW_MOCK_MODELS
     auth = await _token(client)
@@ -195,7 +237,8 @@ async def test_history_lists_and_clears_only_the_callers_turns(
     listed = (await client.get(URL, headers=mine)).json()["turns"]
     assert [t["user_text"] for t in listed] == ["message 0", "message 1"]
     assert listed[0]["parts"] == [{"type": "text", "text": "reply 0"}]
-    assert set(listed[0]) == {"user_text", "parts", "created_at"}
+    assert set(listed[0]) == {"user_text", "parts", "created_at", "status"}
+    assert listed[0]["status"] == "done"
 
     assert (await client.delete(URL, headers=mine)).status_code == 200
     assert (await client.get(URL, headers=mine)).json() == {"chat_id": None, "turns": []}

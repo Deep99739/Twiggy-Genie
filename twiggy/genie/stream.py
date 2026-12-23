@@ -21,7 +21,8 @@ blank line, and carries a `type`:
     notice      code, content                      something the user should know
     usage       model, input_tokens, output_tokens, cached_input_tokens, model_calls,
                 tool_calls (names, in order), ms, ttft_ms
-    error       message                            generic; details stay in the server log
+    error       message                            generic, with the turn's reference; details
+                                                   stay in the server log
     speech      text                               only when the request said `"voice": true`:
                                                    what to say aloud (twiggy.genie.speech),
                                                    once, just before `done`
@@ -68,6 +69,11 @@ def fold_parts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         parts.append(dict(event))
     return parts
+
+
+def as_events(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The events that fold back into `parts`: a stored reply, told again."""
+    return [text(p["text"]) if p.get("type") == TEXT else p for p in parts]
 
 
 # --- event builders: one place that knows each event's fields -------------------------------

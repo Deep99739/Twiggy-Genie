@@ -194,6 +194,8 @@ async def test_a_turn_reads_its_history_through_the_cap(
         model=None,
         intent_model=None,
         sessionmaker=sessionmaker,
+        turn_id="turn_next",
+        trace_id="tw_0123456789",
     )
     previous = await turn._previous()  # pyright: ignore[reportPrivateUsage]
     assert previous.assistant_text == "answer 5"

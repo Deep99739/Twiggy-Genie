@@ -3,15 +3,27 @@ new message.
 
 `POST /api/chat` takes `{"message": str}` (1 to MAX_CHAT_MESSAGE_CHARS characters), and
 optionally `"voice": bool` (strictly a JSON boolean; true adds one `speech` event before
-`done`) and `"chat_id"`: one of the caller's chats, null to start a new one, or left out to
-carry on with the latest. It answers `text/event-stream` (see twiggy.genie.stream for the
-events), with the chat's id in the CHAT_ID_HEADER header.
+`done`), `"chat_id"`: one of the caller's chats, null to start a new one, or left out to
+carry on with the latest, and `"message_id"`: a UUID the client makes for the message and
+sends again if it sends that same message again. It answers `text/event-stream` (see
+twiggy.genie.stream for the events), with the chat's id in the CHAT_ID_HEADER header.
 Before a turn starts the route checks, in order: who is calling (a bearer token, or the
-session cookie with the CSRF rule), the body, the mock header, the per-user turn limit and
-the chat. A refusal is a plain JSON error, never a stream. `GET` lists the last
-HISTORY_LIMIT turns of the caller's latest chat (or of `?chat_id=`), the tool results of all
-but the newest FULL_RESULT_TURNS cut to `{ok, code}` (`trim_results`); `DELETE` clears every
-chat the caller has.
+session cookie with the CSRF rule), the body, the mock header, whether the server is
+stopping (503), the per-user turn limit and the chat. A refusal is a plain JSON error, never
+a stream.
+
+The message is stored before anything runs (twiggy.genie.turns), and a chat answers one
+message at a time: while a turn runs, another message to that chat is a 409 `chat_busy`,
+with the chat's id and the running message's id in `details`. A `message_id` that was sent
+before starts nothing: it gets the same 409 while its turn runs, and the stored reply after.
+A turn outlives the request that started it: a client that lost the stream reads the chat
+again.
+
+`GET` lists the last HISTORY_LIMIT turns of the caller's latest chat (or of `?chat_id=`),
+each with its `status` (running, done, failed, interrupted), the tool results of all but the
+newest FULL_RESULT_TURNS cut to `{ok, code}` (`trim_results`); `DELETE` clears every chat the
+caller has. Reading a chat also settles it: a turn whose server is gone is marked
+interrupted, and an order that a turn placed without hearing back is found and added to it.
 
 `GET /api/chats` lists the caller's chats, the latest first, each titled by its first
 message; `DELETE /api/chats/{chat_id}` deletes one.
@@ -33,8 +45,11 @@ without being parsed, so it can never fail or change a request.
 import base64
 import binascii
 import json
-from collections.abc import AsyncIterator, Mapping
+import logging
+import uuid
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -42,21 +57,28 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from pydantic_ai.models import Model
 from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 from sse_starlette import EventSourceResponse
 
 from twiggy.api.deps import ApiError, ClockDep, UserDep, read_json, request_sessionmaker
 from twiggy.config import get_settings
 from twiggy.core.constants import CHAT_TURNS_PER_MINUTE, MAX_CHAT_MESSAGE_CHARS
+from twiggy.core.quotes import get_quote_outcome
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
 from twiggy.core.tokens import new_id
+from twiggy.core.types import Ctx
 from twiggy.db.models import ChatTurn
+from twiggy.genie import turns
 from twiggy.genie.agent import run_turn
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 from twiggy.genie.models import MockStep, mock_model
+from twiggy.genie.speech import spoken_text
+from twiggy.genie.stream import as_events, done, speech, sse
 from twiggy.genie.stream import order as order_part
-from twiggy.genie.stream import sse
 from twiggy.mcp.tools import run_tool
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/chat")
 chats_router = APIRouter(prefix="/api/chats")
@@ -76,6 +98,7 @@ STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 # A comment line (": ping") this often while a turn is quiet (a slow model call, say), so
 # a proxy does not drop the connection as idle. Clients ignore comments.
 PING_SECONDS = 15
+RESTART_SECONDS = 10  # Retry-After while the server is stopping
 
 
 # --- mock models (tests only) ----------------------------------------------------------------
@@ -164,6 +187,18 @@ def _chat_id(body: Any) -> str | None:
     return chat_id
 
 
+def _message_id(body: Any) -> str | None:
+    """`message_id`, if sent, must be a UUID."""
+    if not isinstance(body, dict) or "message_id" not in body:
+        return None
+    try:
+        return str(uuid.UUID(body["message_id"]))
+    except (AttributeError, TypeError, ValueError):
+        raise ApiError(
+            422, "invalid_input", '"message_id" must be a UUID.', details={"field": "message_id"}
+        ) from None
+
+
 def _no_such_chat() -> ApiError:
     return ApiError(404, "not_found", "That chat isn't here any more.")
 
@@ -189,7 +224,15 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
     message = _message(payload)
     voice = _voice(payload)
     wanted = _chat_id(payload)
+    message_id = _message_id(payload)
     mocks = read_mock_header(request.headers)
+    if request.app.state.shutdown.stopping:
+        raise ApiError(
+            503,
+            "restarting",
+            "Twiggy is restarting. Send that again in a moment.",
+            headers={"Retry-After": str(RESTART_SECONDS)},
+        )
 
     maker = request_sessionmaker(request)
     now = clock()
@@ -203,16 +246,18 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
             "Too many messages; wait a moment and try again.",
             headers={"Retry-After": str(retry_after_seconds(now))},
         )
-    chat_id = None
-    if wanted != NEW_CHAT:
-        async with maker() as session:
-            chat_id = await _find_chat(session, user_id, wanted)
-    if chat_id is None:
-        chat_id = new_id("chat")
+    async with maker() as session:
+        await turns.interrupt_dead(session, user_id)
+    started = await _begin(maker, user_id, wanted, message, message_id)
+    if isinstance(started, ChatTurn):
+        parts = await _settled_parts(maker, clock, started)
+        return _stream(started.chat_id, _told_again(parts, voice=voice))
 
     events = run_turn(
         user_id=user_id,
-        chat_id=chat_id,
+        chat_id=started.chat_id,
+        turn_id=started.turn_id,
+        trace_id=started.trace_id,
         message=message,
         now=clock,
         model=mocks.model if mocks is not None else None,
@@ -220,7 +265,45 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
         sessionmaker=maker,
         voice=voice,
     )
+    return _stream(started.chat_id, events)
 
+
+async def _begin(
+    maker: async_sessionmaker[AsyncSession],
+    user_id: str,
+    wanted: str | None,
+    message: str,
+    message_id: str | None,
+) -> turns.Started | ChatTurn:
+    """Store the message as a running turn; or the turn it already has, which has ended."""
+    async with maker() as session:
+        await turns.hold_user(session, user_id)
+        if message_id is not None:
+            earlier = await turns.sent_before(session, user_id, message_id)
+            if earlier is not None:
+                if earlier.status == turns.RUNNING:
+                    raise _busy(earlier)
+                return earlier
+        chat_id = None if wanted == NEW_CHAT else await _find_chat(session, user_id, wanted)
+        if chat_id is None:
+            chat_id = new_id("chat")
+        elif running := await turns.running_turn(session, user_id, chat_id):
+            raise _busy(running)
+        return await turns.begin(
+            session, user_id=user_id, chat_id=chat_id, message=message, message_id=message_id
+        )
+
+
+def _busy(running: ChatTurn) -> ApiError:
+    return ApiError(
+        409,
+        "chat_busy",
+        "Genie is still answering your last message. Send this one when that reply is done.",
+        details={"chat_id": running.chat_id, "message_id": running.message_id},
+    )
+
+
+def _stream(chat_id: str, events: AsyncIterator[dict[str, Any]]) -> EventSourceResponse:
     async def body() -> AsyncIterator[bytes]:
         async for event in events:
             yield sse(event)
@@ -228,6 +311,40 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
     # sse() frames each event itself; sep="\n" makes the pings match.
     headers = {**STREAM_HEADERS, CHAT_ID_HEADER: chat_id}
     return EventSourceResponse(body(), headers=headers, ping=PING_SECONDS, sep="\n")
+
+
+async def _told_again(parts: list[dict[str, Any]], *, voice: bool) -> AsyncIterator[dict[str, Any]]:
+    """A stored reply as the stream that first told it."""
+    for event in as_events(parts):
+        yield event
+    if voice:
+        yield speech(spoken_text(parts))
+    yield done()
+
+
+async def _settled_parts(
+    maker: async_sessionmaker[AsyncSession], clock: Callable[[], datetime], turn: ChatTurn
+) -> list[dict[str, Any]]:
+    """The parts of a turn that has ended. If it tried to place an order and never heard back,
+    this looks up what became of it, and adds the order to the turn if there is one."""
+    confirmation_id = turns.unanswered_placement(turn.parts)
+    if confirmation_id is None:
+        return turn.parts
+    async with maker() as session:
+        ctx = Ctx(session=session, user_id=turn.user_id, now=clock)
+        outcome = await get_quote_outcome(ctx, confirmation_id)
+    if outcome is None or outcome.order_id is None:
+        return turn.parts
+    tracked = await run_tool(
+        maker, turn.user_id, "track_order", {"order_id": outcome.order_id}, clock
+    )
+    if tracked.get("ok") is not True:
+        logger.warning("could not read an order a turn placed before it was cut off")
+        return turn.parts
+    part = order_part(tracked["order"])
+    async with maker() as session:
+        await turns.add_order(session, turn.id, part)
+    return [*turn.parts, part]
 
 
 def trim_results(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -245,26 +362,36 @@ def trim_results(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @router.get("")
-async def history(request: Request, user_id: UserDep, chat_id: str | None = None) -> JSONResponse:
-    async with request_sessionmaker(request)() as session:
+async def history(
+    request: Request, user_id: UserDep, clock: ClockDep, chat_id: str | None = None
+) -> JSONResponse:
+    maker = request_sessionmaker(request)
+    async with maker() as session:
+        await turns.interrupt_dead(session, user_id)
         found = await _find_chat(session, user_id, chat_id)
         rows = (
-            await session.execute(
-                select(ChatTurn.user_text, ChatTurn.parts, ChatTurn.created_at)
+            await session.scalars(
+                select(ChatTurn)
+                .options(defer(ChatTurn.model_messages), defer(ChatTurn.trace))
                 .where(ChatTurn.user_id == user_id, ChatTurn.chat_id == found)
                 .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
                 .limit(HISTORY_LIMIT)
             )
         ).all()
-    turns = [
-        {
-            "user_text": row.user_text,
-            "parts": row.parts if newest < FULL_RESULT_TURNS else trim_results(row.parts),
-            "created_at": row.created_at.isoformat(),
-        }
-        for newest, row in reversed(list(enumerate(rows)))
-    ]
-    return JSONResponse({"chat_id": found, "turns": turns})
+    listed: list[dict[str, Any]] = []
+    for newest, row in enumerate(rows):
+        running = row.status == turns.RUNNING
+        parts = row.parts if running else await _settled_parts(maker, clock, row)
+        listed.append(
+            {
+                "user_text": row.user_text,
+                "parts": parts if newest < FULL_RESULT_TURNS else trim_results(parts),
+                "created_at": row.created_at.isoformat(),
+                "status": row.status,
+            }
+        )
+    listed.reverse()
+    return JSONResponse({"chat_id": found, "turns": listed})
 
 
 @router.delete("")

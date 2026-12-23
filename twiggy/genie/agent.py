@@ -38,15 +38,24 @@ The models are GENIE_INTENT_MODEL and GENIE_MODEL, each backed by its fallback s
 (see twiggy.genie.models): a provider error on the first is retried on the fallback before
 anything has streamed. `usage.model` names the model that answered the turn's last call.
 
+The user's message is stored before any of this runs, and the reply when the turn ends (see
+twiggy.genie.turns). While it runs the turn keeps its lease (`keep_lease`).
+
 An exception anywhere, or the turn running past TURN_DEADLINE_SECONDS, ends the turn with
-a generic `error` (the details go to the log); the turn is still stored and `done` still
-comes last.
+a generic `error` and the turn's reference (the details go to the log); the turn is still
+stored and `done` still comes last. The deadline never cuts off an order being placed: one
+that passes before `place_order` is called prevents the call, and from the call on only
+PLACEMENT_SECONDS bounds it. A call that gives no answer in that time is looked up, and the
+user is told what became of it, or to check their orders; never that nothing was ordered.
+A server that is stopping gives turns a while to finish (`finish_running`), and cuts the rest
+off with a line that says so.
 
 Database sessions are short and never span a model call or a tool call: the tool calls go
 over HTTP to this same server, which needs pool connections of its own to answer them.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import re
@@ -90,22 +99,40 @@ from twiggy.db.models import ChatTurn
 from twiggy.db.models import Profile as ProfileRow
 from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
+from twiggy.genie import turns
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent
 from twiggy.genie.limits import limit_hint, stated_limit, without_profile_limit
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS, TwiggyConnection, connect_twiggy
-from twiggy.genie.models import genie_intent_model, genie_model, served_models, should_fall_back
+from twiggy.genie.models import (
+    TracedModel,
+    failure_kind,
+    genie_intent_model,
+    genie_model,
+    model_calls_into,
+    served_models,
+    should_fall_back,
+)
 from twiggy.genie.prompt import build_system_prompt
 from twiggy.genie.speech import ERROR_SPEECH, budget_is_the_limit, spoken_text
 from twiggy.genie.swaps import swap_note
+from twiggy.genie.tracing import Trace, log_as
+from twiggy.genie.tracing import ms_since as _ms_since
 
 logger = logging.getLogger(__name__)
 
 # A whole turn, model calls and tool calls together, ends with a generic error past this
 # (the turn is still stored). Well above a normal turn; it bounds a provider that stalls.
 TURN_DEADLINE_SECONDS = 120.0
+# place_order has a bound of its own, and so has finding out what became of it after no answer.
+PLACEMENT_SECONDS = 20.0
+PLACEMENT_CHECK_SECONDS = 5.0
+# What a turn gets at least, once an order was placed or refused, to say so and end.
+WRAP_UP_SECONDS = 10.0
+# How long a stopping server waits for the turns it cut off to be stored.
+CUT_OFF_SECONDS = 3.0
 # The model gets at most this many calls per turn; past it the turn ends with a notice.
 MODEL_CALL_LIMIT = 12
 MAX_BROKEN_REPLIES = 2  # a reply that breaks off partway is asked for again this often
@@ -121,6 +148,10 @@ _OFFER = re.compile(r"let me know|(?:if|would) you(?:['’]d| would)? like", re.
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
 ORDER_PLACED = "Order placed. I'll keep you posted here."
+ORDER_PLACED_UNREAD = "Your order went through. You'll find it in your orders."
+ORDER_UNKNOWN = (
+    "I couldn't confirm whether your order went through. Check your orders before you try again."
+)
 ALREADY_PLACED = "That order is already placed. I'll keep you posted here."
 # A "no" to a preview that was already placed, worded by what the order is now.
 ALREADY_PLACED_ON_NO = (
@@ -379,11 +410,11 @@ class _Tools(WrapperToolset[Any]):
         return for_model(name, result)
 
 
-def _ms_since(started: float) -> int:
-    return max(0, round((time.perf_counter() - started) * 1000))
-
-
 # --- one turn --------------------------------------------------------------------------------
+
+
+class DeadlinePassed(TimeoutError):
+    """The turn's deadline passed before something that must not be cut off could start."""
 
 
 class _Turn:
@@ -397,7 +428,14 @@ class _Turn:
         model: Model | None,
         intent_model: Model | None,
         sessionmaker: async_sessionmaker[AsyncSession],
+        turn_id: str,
+        trace_id: str,
     ) -> None:
+        self.turn_id = turn_id
+        self.trace = Trace(trace_id)
+        self.deadline = asyncio.Timeout(None)  # `_play_out` sets the real one
+        self.lost = False  # the turn is no longer this server's (see `keep_lease`)
+        self.unanswered = False  # place_order gave no answer; the user is told what is known
         self.user_id = user_id
         self.chat_id = chat_id
         self.message = message
@@ -415,6 +453,48 @@ class _Turn:
         self.history: list[ModelMessage] = []
         self.started = time.perf_counter()
         self.first_text_ms: int | None = None
+
+    # -- its time and its lease
+
+    def _hold_deadline(self) -> float | None:
+        """Set the deadline aside, for a call that must not be cut off. Raises DeadlinePassed
+        if it has passed. Returns it, for `_resume_deadline`."""
+        when = self.deadline.when()
+        if when is not None and when <= asyncio.get_running_loop().time():
+            raise DeadlinePassed
+        self.deadline.reschedule(None)
+        return when
+
+    def _resume_deadline(self, when: float | None) -> None:
+        now = asyncio.get_running_loop().time()
+        if self.lost:
+            self.deadline.reschedule(now)
+        elif when is not None:
+            self.deadline.reschedule(max(when, now + WRAP_UP_SECONDS))
+
+    async def keep_lease(self) -> None:
+        """Renew the turn's lease until cancelled. If the turn is no longer ours (it was marked
+        interrupted while this server stalled, or its chat was deleted), end it, as the deadline
+        would: at once, or once an order being placed has its answer."""
+        while True:
+            await asyncio.sleep(turns.RENEW_SECONDS)
+            try:
+                async with self.maker() as session:
+                    ours = await turns.renew(session, self.turn_id, self.trace.as_json())
+            except Exception:
+                logger.exception("could not renew a Genie turn's lease")
+                continue
+            if not ours:
+                break
+        self.lost = True
+        if self.deadline.when() is not None:
+            with contextlib.suppress(RuntimeError):  # it is already ending
+                self.deadline.reschedule(asyncio.get_running_loop().time())
+
+    @property
+    def placed(self) -> bool:
+        """The user has been shown an order in this turn."""
+        return any(e["type"] == "order" for e in self.events)
 
     # -- events
 
@@ -473,31 +553,45 @@ class _Turn:
 
     async def _previous(self) -> _Previous:
         """The previous turn's parts, and the last turns' model messages as history: the
-        last two whole, older ones as plain text within a cap (`build_history`)."""
+        last two whole, older ones as plain text within a cap (`build_history`).
+
+        A turn that was cut off is no part of the history. Right before this one, it leaves
+        nothing to answer either: a yes after it answers no preview.
+        """
         async with self.maker() as session:
             rows = (
                 await session.execute(
-                    select(ChatTurn.parts, ChatTurn.model_messages, ChatTurn.user_text)
-                    .where(ChatTurn.user_id == self.user_id, ChatTurn.chat_id == self.chat_id)
+                    select(
+                        ChatTurn.parts,
+                        ChatTurn.model_messages,
+                        ChatTurn.user_text,
+                        ChatTurn.status,
+                    )
+                    .where(
+                        ChatTurn.user_id == self.user_id,
+                        ChatTurn.chat_id == self.chat_id,
+                        ChatTurn.id != self.turn_id,
+                    )
                     .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
                     .limit(HISTORY_TURNS)
                 )
             ).all()
-        turns: list[list[ModelMessage]] = []
-        for _, stored, _ in reversed(rows):
+        ended = [row for row in rows if row.status != turns.INTERRUPTED]
+        replayed: list[list[ModelMessage]] = []
+        for row in reversed(ended):
             try:
-                turns.append(ModelMessagesTypeAdapter.validate_python(stored))
+                replayed.append(ModelMessagesTypeAdapter.validate_python(row.model_messages))
             except ValidationError:
                 logger.warning("skipping a stored chat turn whose messages no longer load")
-        self.history = build_history(turns)
+        self.history = build_history(replayed)
         if not rows:
             return _Previous()
         limit = stated_limit((row.user_text, row.parts) for row in rows)
         return _Previous(
-            parts=list(rows[0].parts),
+            parts=list(rows[0].parts) if rows[0].status != turns.INTERRUPTED else [],
             limit=limit,
             asked_what=_asked_what(r.parts for r in rows),
-            offered_dishes=_offered_dishes(r.parts for r in rows[:FULL_HISTORY_TURNS]),
+            offered_dishes=_offered_dishes(r.parts for r in ended[:FULL_HISTORY_TURNS]),
             said=[r.user_text for r in rows],
         )
 
@@ -525,7 +619,11 @@ class _Turn:
             if pending is not None and live:
                 finished = False
                 async for event in self._place(tw, snap, pending, prev):
-                    finished = finished or event["type"] in {"order", "preview"}
+                    finished = (
+                        finished
+                        or event["type"] in {"order", "preview"}
+                        or event.get("code") == turns.OUTCOME_UNKNOWN
+                    )
                     yield event
                 if finished:
                     return
@@ -537,7 +635,7 @@ class _Turn:
             intent_model = self.intent_model or genie_intent_model()
             self.use_model(intent_model)
             intent = await parse_intent(
-                intent_model,
+                TracedModel(intent_model),
                 self.message,
                 cart_item_count=int(snap.cart.get("item_count") or 0),
                 last_assistant_text=prev.assistant_text,
@@ -609,11 +707,25 @@ class _Turn:
         if pending.ack_challenged:
             args["acknowledged_total"] = pending.total
         call_id = new_id("srv")
-        self.tool_names.append("place_order")
-        yield ev.tool_start(call_id, "place_order", args)
+        start = ev.tool_start(call_id, turns.PLACE_ORDER, args)
+        # Stored first, so that an order nobody hears about can still be found.
+        async with self.maker() as session:
+            if not await turns.note_placement(session, self.turn_id, start):
+                self.lost = True
+                raise RuntimeError("the turn was ended elsewhere; nothing was placed")
+        when = self._hold_deadline()
+        self.tool_names.append(turns.PLACE_ORDER)
+        yield start
         started = time.perf_counter()
-        result = await tw.call("place_order", **args)
-        yield ev.tool_end(call_id, "place_order", result, _ms_since(started))
+        result = await self._call_place_order(tw, args)
+        yield ev.tool_end(call_id, turns.PLACE_ORDER, result, _ms_since(started))
+        if (result.get("error") or {}).get("code") == turns.OUTCOME_UNKNOWN:
+            self.unanswered = True
+            async for event in self._after_no_answer(tw, pending.confirmation_id):
+                yield event
+            self._resume_deadline(when)
+            return
+        self._resume_deadline(when)
 
         if result.get("ok") is True:
             yield ev.order(result["order"])
@@ -635,6 +747,40 @@ class _Turn:
             yield ev.text(over_limit_text(total, reasons, budget))
             return
         yield ev.notice(str(error.get("code") or "order_failed"), place_failure_text(error))
+
+    async def _call_place_order(self, tw: TwiggyConnection, args: dict[str, Any]) -> dict[str, Any]:
+        """The call itself. No answer, for any reason, is a result too: the order may exist."""
+        try:
+            async with asyncio.timeout(PLACEMENT_SECONDS):
+                return await tw.call(turns.PLACE_ORDER, **args)
+        except Exception:
+            logger.exception("place_order gave no answer")
+        error = {"code": turns.OUTCOME_UNKNOWN, "message": "place_order gave no answer."}
+        return {"ok": False, "error": error, "messages": []}
+
+    async def _after_no_answer(
+        self, tw: TwiggyConnection, confirmation_id: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """What became of a place_order call that gave no answer: the order, if there is one by
+        now, else that it is not known. Nothing says it was not placed: it still may be."""
+        order_id: str | None = None
+        order: dict[str, Any] | None = None
+        try:
+            async with asyncio.timeout(PLACEMENT_CHECK_SECONDS):
+                order_id = await self._placed_order(confirmation_id)
+                if order_id is not None:
+                    order = (await tw.call("track_order", order_id=order_id)).get("order")
+        except Exception:
+            logger.exception("could not look up what became of an order")
+        if order is not None:
+            yield ev.order(order)
+            yield ev.text(ORDER_PLACED)
+        elif order_id is not None:
+            yield ev.text(ORDER_PLACED_UNREAD)
+        else:
+            self.trace.failure = turns.OUTCOME_UNKNOWN
+            words = turns.with_reference(ORDER_UNKNOWN, self.trace.id)
+            yield ev.notice(turns.OUTCOME_UNKNOWN, words)
 
     async def _add_allergens(self, declared: list[str]) -> tuple[list[str], dict[str, Any] | None]:
         """Add the stated allergens the profile lacks; never remove one.
@@ -694,7 +840,7 @@ class _Turn:
             while True:
                 async with _agent.run_stream_events(
                     None if finished else self.message,
-                    model=model,
+                    model=TracedModel(model),
                     instructions=prompt,
                     message_history=[*self.history, *finished] or None,
                     usage=usage,
@@ -751,6 +897,7 @@ class _Turn:
                     "messages": [],
                 }
                 ms = 0
+                self.trace.tool(name, ms, "invalid_call")
             else:
                 result, ms = kept
             yield ev.tool_end(event.tool_call_id, name, result, ms)
@@ -770,70 +917,114 @@ class _Turn:
             ModelResponse(parts=[TextPart(reply)]),
         ]
 
-    async def save(self) -> None:
+    async def save(self, status: str) -> None:
         async with self.maker() as session:
-            session.add(
-                ChatTurn(
-                    id=new_id("turn"),
-                    user_id=self.user_id,
-                    chat_id=self.chat_id,
-                    user_text=self.message,
-                    parts=ev.fold_parts(self.events),
-                    model_messages=ModelMessagesTypeAdapter.dump_python(
-                        self._messages_to_store(), mode="json"
-                    ),
-                )
+            if status == turns.INTERRUPTED:
+                await turns.interrupt(session, self.turn_id, self.trace.as_json())
+                return
+            await turns.finish(
+                session,
+                self.turn_id,
+                status=status,
+                parts=ev.fold_parts(self.events),
+                model_messages=ModelMessagesTypeAdapter.dump_python(
+                    self._messages_to_store(), mode="json"
+                ),
+                trace=self.trace.as_json(),
             )
-            await session.commit()
+
+
+async def _play_out(turn: _Turn, emit: Callable[[dict[str, Any]], None]) -> str:
+    """Play the turn to its end, whatever happens, and return the status it ended with.
+
+    It gets TURN_DEADLINE_SECONDS in all; past it, it ends with the generic error like any
+    other failed turn. Once the user has been shown the order they placed, or told that it is
+    not known whether it went through, no later trouble is reported: "try again" is the one
+    thing they must not be told.
+    """
+    turn.deadline = asyncio.timeout(TURN_DEADLINE_SECONDS)
+    try:
+        async with turn.deadline:
+            with served_models(turn.served), model_calls_into(turn.trace.model_calls):
+                async with connect_twiggy(turn.user_id, turn.now, turn.trace) as tw:
+                    async for event in turn.play(tw):
+                        emit(turn.record(event))
+    except asyncio.CancelledError:  # only `finish_running` cancels a turn
+        logger.warning("a Genie turn was cut off: the server is stopping")
+        turn.trace.failure = turns.SERVER_STOPPED
+        if turn.placed:
+            return turns.DONE
+        turn.events.clear()  # what a cut-off reply had said so far is not kept, or spoken
+        emit(turn.record(turns.interrupted_notice(turn.trace.id)))
+        return turns.INTERRUPTED
+    except Exception as error:
+        if turn.lost:
+            logger.warning("a Genie turn was ended elsewhere")
+            turn.trace.failure = "ended_elsewhere"
+        elif turn.deadline.expired() or isinstance(error, DeadlinePassed):
+            logger.warning("a Genie turn passed its %.0f s deadline", TURN_DEADLINE_SECONDS)
+            turn.trace.failure = "deadline"
+        else:
+            logger.exception("a Genie turn failed")
+            turn.trace.failure = failure_kind(error)
+        if turn.placed:
+            return turns.DONE
+        if not turn.unanswered:
+            emit(turn.record(ev.error(turns.with_reference(GENERIC_ERROR, turn.trace.id))))
+        return turns.FAILED
+    return turns.FAILED if turn.trace.failure is not None else turns.DONE
 
 
 async def _drive(
     turn: _Turn, emit: Callable[[dict[str, Any]], None], *, voice: bool = False
 ) -> None:
-    """Play the turn to the end, whatever happens; `done` is always the last event.
-
-    The turn gets TURN_DEADLINE_SECONDS in all; past it, it ends with the generic error
-    and is stored like any other failed turn.
+    """Play the turn and store it; `done` is always the last event.
 
     With `voice`, one `speech` event comes just before `done`, derived from the turn's
     parts; it is not recorded, so it is never stored.
     """
-    try:
-        deadline = asyncio.timeout(TURN_DEADLINE_SECONDS)
+    with log_as(turn.trace.id):
+        lease = asyncio.create_task(turn.keep_lease())
         try:
-            async with deadline:
-                with served_models(turn.served):
-                    async with connect_twiggy(turn.user_id, turn.now) as tw:
-                        async for event in turn.play(tw):
-                            emit(turn.record(event))
-        except Exception:
-            if deadline.expired():
-                logger.warning("a Genie turn passed its %.0f s deadline", TURN_DEADLINE_SECONDS)
-            else:
-                logger.exception("a Genie turn failed")
-            emit(turn.record(ev.error(GENERIC_ERROR)))
-        if turn.serving_model is not None:
-            logger.info("a Genie turn was served by %s", turn.serving_model)
-        emit(turn.record(turn.usage_event()))
-        try:
-            await turn.save()
-        except Exception:
-            logger.exception("could not store a Genie turn")
-    finally:
-        if voice:
+            status = await _play_out(turn, emit)
+            lease.cancel()
+            if turn.serving_model is not None:
+                logger.info("a Genie turn was served by %s", turn.serving_model)
+            emit(turn.record(turn.usage_event()))
             try:
-                said = spoken_text(ev.fold_parts(turn.events))
+                await turn.save(status)
             except Exception:
-                logger.exception("could not build the spoken reply")
-                said = ERROR_SPEECH
-            emit(ev.speech(said))
-        emit(ev.done())
+                logger.exception("could not store a Genie turn")
+            logger.info("a Genie turn ended: %s", status)
+        finally:
+            lease.cancel()
+            if voice:
+                try:
+                    said = spoken_text(ev.fold_parts(turn.events))
+                except Exception:
+                    logger.exception("could not build the spoken reply")
+                    said = ERROR_SPEECH
+                emit(ev.speech(said))
+            emit(ev.done())
 
 
-async def run_turn(
+async def finish_running(seconds: float) -> None:
+    """For a server that is stopping: give running turns up to `seconds` to end, then cut off
+    the rest, each stored as interrupted."""
+    if _running:
+        await asyncio.wait(_running, timeout=seconds)
+    if cut_off := list(_running):
+        for task in cut_off:
+            task.cancel()
+        await asyncio.wait(cut_off, timeout=CUT_OFF_SECONDS)
+
+
+def run_turn(
     *,
     user_id: str,
     chat_id: str,
+    turn_id: str,
+    trace_id: str,
     message: str,
     now: Callable[[], datetime],
     model: Model | None = None,
@@ -841,11 +1032,11 @@ async def run_turn(
     sessionmaker: async_sessionmaker[AsyncSession] | None = None,
     voice: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Play one turn of `chat_id` for `user_id` and yield its events, `done` last (`speech`
-    just before it when `voice`).
+    """Play the turn `turn_id` of `chat_id`, stored by `turns.begin`, for `user_id`. Its events
+    come from the iterator this returns, `done` last (`speech` just before it when `voice`).
 
-    The turn runs in its own task, so a client that disconnects mid-stream does not cut
-    it short: an order being placed is placed, and the turn is stored either way.
+    The turn starts now, in its own task, so a client that disconnects does not cut it short:
+    an order being placed is placed, and the turn is stored either way.
     `model` and `intent_model` default to the GENIE_MODEL and GENIE_INTENT_MODEL settings,
     each with its fallback; `sessionmaker` to DATABASE_URL's.
     """
@@ -857,13 +1048,19 @@ async def run_turn(
         model=model,
         intent_model=intent_model,
         sessionmaker=sessionmaker if sessionmaker is not None else get_sessionmaker(),
+        turn_id=turn_id,
+        trace_id=trace_id,
     )
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     task = asyncio.create_task(_drive(turn, queue.put_nowait, voice=voice))
     _running.add(task)
     task.add_done_callback(_running.discard)
-    while True:
-        event = await queue.get()
-        yield event
-        if event["type"] == "done":
-            return
+
+    async def events() -> AsyncIterator[dict[str, Any]]:
+        while True:
+            event = await queue.get()
+            yield event
+            if event["type"] == "done":
+                return
+
+    return events()

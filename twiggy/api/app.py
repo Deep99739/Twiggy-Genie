@@ -1,7 +1,10 @@
 import asyncio
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -17,12 +20,15 @@ from twiggy.api import groups as groups_routes
 from twiggy.api import oauth as oauth_routes
 from twiggy.api import v1 as v1_routes
 from twiggy.api.deps import ApiError, api_error_handler, request_sessionmaker
+from twiggy.api.shutdown import Shutdown
 from twiggy.api.web import mount_web_app
 from twiggy.config import Settings, get_settings
+from twiggy.genie.tracing import TraceFilter
 from twiggy.mcp.server import MCP_PATH, build_mcp_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# %(trace)s is the reference of the Genie turn a line belongs to, if any (TraceFilter).
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s%(trace)s: %(message)s"
 HEALTH_DB_TIMEOUT_SECONDS = 5
 
 logger = logging.getLogger(__name__)
@@ -34,7 +40,9 @@ def configure_logging(settings: Settings) -> None:
     Only when nothing has configured logging yet (a test runner or an embedding process
     keeps its own handlers); uvicorn's access and error loggers keep their own format.
     """
-    logging.basicConfig(level=settings.LOG_LEVEL, format=LOG_FORMAT)
+    handler = logging.StreamHandler()
+    handler.addFilter(TraceFilter())
+    logging.basicConfig(level=settings.LOG_LEVEL, format=LOG_FORMAT, handlers=[handler])
     logging.getLogger("twiggy").setLevel(settings.LOG_LEVEL)
 
 
@@ -71,9 +79,18 @@ def create_app(sessionmaker: async_sessionmaker[AsyncSession] | None = None) -> 
     configure_logging(settings)
     quiet_pydantic_ai()
     mcp = build_mcp_app(sessionmaker)
-    # FastMCP's lifespan starts its session manager; without it /mcp cannot answer.
-    app = FastAPI(title="Twiggy", lifespan=mcp.lifespan)
+    shutdown = Shutdown()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
+        # FastMCP's lifespan starts its session manager; without it /mcp cannot answer. Turns
+        # call /mcp, so they end before it does.
+        async with mcp.lifespan(app) as state, shutdown.let_turns_finish():
+            yield state
+
+    app = FastAPI(title="Twiggy", lifespan=lifespan)
     app.state.sessionmaker = sessionmaker
+    app.state.shutdown = shutdown
     app.add_exception_handler(ApiError, api_error_handler)
 
     @app.get("/api/health")
