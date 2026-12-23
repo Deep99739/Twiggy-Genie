@@ -131,6 +131,22 @@ async def test_place_order_elicits_when_the_client_supports_it(
     assert "₹343" in prompts[0]
 
 
+@pytest.mark.parametrize("name", ["confirmationId", "confirmationID", "confirm_id"])
+async def test_the_users_answer_counts_whatever_the_id_is_called(
+    mcp_with_elicitation: ElicitingFactory, mint_token: MintToken, name: str
+):
+    """The gate and the handler read the same id, so a no is a no and a yes is a yes."""
+    prompts: list[str] = []
+    async with mcp_with_elicitation(await mint_token(**VEG), answer("decline"), prompts) as c:
+        refused = await call(c, "place_order", **{name: await _preview(c)})
+        assert refused["error"]["code"] == "user_declined"
+        assert await _orders(c) == []
+    async with mcp_with_elicitation(await mint_token(**VEG), answer("accept"), prompts) as c:
+        assert (await call(c, "place_order", **{name: await _preview(c)}))["ok"] is True
+        assert len(await _orders(c)) == 1
+    assert len(prompts) == 2
+
+
 @pytest.mark.parametrize(
     "reply",
     [answer("decline"), answer("cancel"), answer("accept", confirm=False)],

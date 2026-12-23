@@ -122,12 +122,18 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "order_id": ("order", "id"),
     "per_person_cap": ("cap", "per_person_limit"),
 }
+# A limit the user set: never guess which of two values they meant.
+LIMITS = frozenset({"max_price", "max_total", "max_eta_minutes", "per_person_cap"})
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 def _snake(name: str) -> str:
     """`confirmationId`, `confirmationID` and `confirmation-id` as `confirmation_id`."""
     return _CAMEL.sub("_", name).replace("-", "_").replace(" ", "_").lower()
+
+
+def _blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 class ToolInput(BaseModel):
@@ -139,25 +145,31 @@ class ToolInput(BaseModel):
         """An optional field sent as null or "" is treated as not sent."""
         if not isinstance(data, dict):
             return data  # pydantic then reports "Input should be a valid dictionary"
-        out = cls.named(data)
-        for name, field in cls.model_fields.items():
-            if field.is_required() or name not in out:
-                continue
-            value = out[name]
-            if value is None or (isinstance(value, str) and not value.strip()):
-                del out[name]
-        return out
+        return cls.named(data)
 
     @classmethod
     def named(cls, data: dict[Any, Any]) -> dict[str, Any]:
-        """The arguments under this tool's own names; the ones it does not take are dropped."""
-        data = dict(data)
+        """The arguments under this tool's own names; the ones it does not take are dropped.
+
+        A null or blank optional argument counts as not sent, so it never hides a value sent
+        under another name. Two different values for one limit are refused, not guessed at.
+        """
+        fields = cls.model_fields
+        data = {
+            k: v
+            for k, v in dict(data).items()
+            if k not in fields or fields[k].is_required() or not _blank(v)
+        }
         out = {k: v for k, v in data.items() if k in cls.model_fields}
         others = {_snake(k): v for k, v in data.items() if isinstance(k, str) and k not in out}
         for name in cls.model_fields:
             for other in (name, *ALIASES.get(name, ())):
-                if name not in out and other in others:
+                if other not in others or _blank(others[other]):
+                    continue
+                if name not in out:
                     out[name] = others.pop(other)
+                elif name in LIMITS and str(out[name]).strip() != str(others[other]).strip():
+                    raise ValueError(f"{name} was sent twice, with different values")
         return out
 
     @classmethod

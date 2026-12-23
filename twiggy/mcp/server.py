@@ -59,7 +59,7 @@ from twiggy.core.tokens import INTERNAL_TOKEN_PREFIX, verify_bearer
 from twiggy.db.session import get_sessionmaker
 from twiggy.mcp import elicit
 from twiggy.mcp.envelope import Envelope, dump, fail_internal
-from twiggy.mcp.tools import TOOLS, ToolDef, run_tool
+from twiggy.mcp.tools import TOOLS, PlaceOrderInput, ToolDef, run_tool
 
 MCP_PATH = "/mcp"
 SERVER_NAME = "Twiggy"
@@ -338,7 +338,12 @@ class RegistryTool(Tool):
         try:
             now = self._runtime.now()
             gate = elicit.decide(
-                get_context(), user_id=user_id, arguments=arguments, secret=secret, now=now
+                get_context(),
+                user_id=user_id,
+                # Under our own names, so the gate reads the id the handler will use.
+                arguments=PlaceOrderInput.named(arguments),
+                secret=secret,
+                now=now,
             )
         except Exception as err:
             # Nothing has run yet. Refuse rather than fall back to `off`: if the user's
