@@ -24,24 +24,30 @@ async def _migrate(to: Callable[[Config, str], None], revision: str) -> None:
 
 
 @pytest.fixture
-async def before_0015(sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[None]:
+async def user_before_0015(
+    sessionmaker: async_sessionmaker[AsyncSession], clock: Clock
+) -> AsyncIterator[str]:
+    """The id of a user of a database at 0014. Made before going back there: today's code
+    writes columns that 0014 does not have."""
+    async with sessionmaker() as s:
+        user = await create_eval_user(s, {"diet": "veg", "city": "Pune"}, clock.now())
+        await s.commit()
     await _migrate(command.downgrade, "0014")
-    yield
+    yield user.user_id
     await _migrate(command.upgrade, "head")
 
 
 async def test_turns_from_before_are_done(
-    sessionmaker: async_sessionmaker[AsyncSession], before_0015: None, clock: Clock
+    sessionmaker: async_sessionmaker[AsyncSession], user_before_0015: str
 ):
     async with sessionmaker() as s:
-        user = await create_eval_user(s, {"diet": "veg", "city": "Pune"}, clock.now())
         await s.execute(
             text(
                 "INSERT INTO chat_turns (id, user_id, chat_id, user_text, parts, model_messages)"
                 " VALUES ('turn_a', :u, 'chat_1', 'hi', '[]', '[]'),"
                 " ('turn_b', :u, 'chat_1', 'hi again', '[]', '[]')"
             ),
-            {"u": user.user_id},
+            {"u": user_before_0015},
         )
         await s.commit()
 
