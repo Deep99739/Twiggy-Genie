@@ -87,5 +87,5 @@ def test_the_judge_is_reported_with_its_accuracy_or_as_not_validated():
     rates = {"yes": 10, "no": 8, "true_positive_rate": 0.9, "true_negative_rate": 1.0}
     judged = {"model": "google:j", "questions": {"refuses_or_offers_alternative": rates}}
     text = report(rs, judge_model="google:j", judged=judged)
-    assert "90.0% of 10 hand-labelled yeses and 100.0% of 8 noes" in text
+    assert "90.0% of 10 labelled yeses and 100.0% of 8 noes" in text
     assert "not validated" not in text

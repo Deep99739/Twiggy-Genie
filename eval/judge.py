@@ -110,7 +110,7 @@ async def judge(question: Question, user_text: str, agent_text: str, model: str 
 
 
 def load_labels(path: Path = LABELS_FILE) -> list[Label]:
-    """The hand-labelled rows. FileNotFoundError until somebody has written them."""
+    """The labelled rows. FileNotFoundError until somebody has written them."""
     lines = path.read_text(encoding="utf-8").splitlines()
     return [Label.model_validate_json(line) for line in lines if line.strip()]
 

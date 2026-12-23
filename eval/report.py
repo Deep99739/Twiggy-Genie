@@ -163,7 +163,7 @@ def _judge(model: str | None, validation: dict[str, Any] | None) -> list[str]:
         return [f"Judge: `{model}`, not validated yet."]
     return [
         f"Judge: `{model}`, on `{question}`: agrees with {_percent(q['true_positive_rate'])} of "
-        f"{q['yes']} hand-labelled yeses and {_percent(q['true_negative_rate'])} of {q['no']} noes."
+        f"{q['yes']} labelled yeses and {_percent(q['true_negative_rate'])} of {q['no']} noes."
         for question, q in validation["questions"].items()
     ]
 
