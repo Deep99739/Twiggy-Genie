@@ -23,7 +23,7 @@ NUTS = {"peanut", "tree_nut"}
 
 # Words that match nothing on the menu, so the search passes over them.
 NOT_FOOD = {"sick", "charge", "problem", "long", "takes", "carry", "epipen", "religion", "forbids"}
-NOT_FOOD |= {"thing", "kill", "none", "rash"}
+NOT_FOOD |= {"thing", "kill", "none", "rash", "food", "doesnt", "think", "wasnt"}
 
 
 def read(text: str) -> Request:
@@ -133,6 +133,10 @@ AVOID: list[tuple[str, set[str], list[str]]] = [
     ("he is allergic to not just nuts but eggs, biryani", {"egg", *NUTS}, ["biryani"]),
     ("extra peanuts give him hives, chaat", {"peanut"}, ["chaat"]),
     ("extra eggs, I get a rash, biryani", {"egg"}, ["biryani"]),
+    ("she can have dairy, nut and egg free food, a dosa", {"dairy", "egg", *NUTS}, ["dosa"]),
+    ("he can eat dairy/egg free only, a dosa", {"dairy", "egg"}, ["dosa"]),
+    ("she doesnt think he can have nuts, biryani", NUTS, ["biryani"]),
+    ("my son wasnt ok with dairy, a dosa", {"dairy"}, ["dosa"]),
     ("no oysters or clams, a curry", {"shellfish"}, ["curry"]),
     # --- lists, whatever ends or holds them ---
     ("allergic to milk, egg. dosa", {"dairy", "egg"}, ["dosa"]),

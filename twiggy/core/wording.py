@@ -243,10 +243,15 @@ _DENIALS = re.compile(
 
 # "Eggs are fine", "ok with nuts", "sick of peanut chikki": unless something before it turns it
 # round ("not ok with eggs", "I doubt nuts are fine").
+# Not "can have dairy, nut and egg free".
+_NO_MARK = (
+    rf"(?!(?:(?:\s*[,&/+]\s*|\s+)(?:(?:and|or|nor|n|aur|ya)\s+)?{_A}){{0,8}}+"
+    r"[\s-]*(?:free|less|allerg\w*|intoler\w*)\b)"
+)
 _ALLOWED = re.compile(
     rf"(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
     rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
-    rf"|\bcan\s+(?:have|eat|take)\s+{_LIST_AND}(?![\s-]*(?:free|less|allerg\w*|intoler\w*)\b)"
+    rf"|\bcan\s+(?:have|eat|take)\s+{_LIST_AND}{_NO_MARK}"
     rf"|\b{_LIST_AND}\s+lovers?\b"
     rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
     rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
@@ -258,7 +263,7 @@ _ALLOWED = re.compile(
 _TURNED_ROUND = re.compile(
     r"\b(?:not|never|no|none|hardly|if|unless|whether|doubt|nobody|nothing|cannot|cant|dont|isnt|arent"
     r"|nor|neither|when|only|avoid\w*|skip|without|exclud\w*|except|allerg\w*|intoler\w*)\b"
-    r"|n['\u2019]t\b",
+    r"|n['\u2019]t\b|\b(?:ca|wo|do|does|did|is|are|was|were|has|have|had|could|would|should|must)nt\b",
     re.IGNORECASE,
 )
 
