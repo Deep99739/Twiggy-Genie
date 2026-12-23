@@ -1,0 +1,73 @@
+"""What `Held` checks is what the server will act on, however the model wrote the call."""
+
+from typing import Any
+
+import pytest
+
+from twiggy.db.models import Dish
+from twiggy.genie.brief import Brief, Place
+from twiggy.genie.toolset import Held
+
+RICE = Dish(
+    id="D0010",
+    restaurant_id="R001",
+    name="Lemon Rice",
+    veg_type="veg",
+    allergens=["peanut"],
+    jain_friendly=True,
+)
+NO_PEANUT = Brief(avoid=("peanut",))
+
+
+async def find(dish_id: str) -> Dish | None:
+    return RICE if dish_id == RICE.id else None
+
+
+async def no_call(name: str, **args: Any) -> dict[str, Any]:
+    raise AssertionError(f"{name} was called")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"dish_id": "D0010"},
+        {"dish_id": " d0010 "},
+        {"id": "D0010"},
+        {"item_id": "D0010"},
+        {"dishId": "D0010"},
+        {"dish_id": "D0010", "id": "D0001"},
+    ],
+)
+async def test_a_dish_is_checked_whatever_its_id_is_called(args: dict[str, Any]):
+    _, refusal = await Held(brief=NO_PEANUT, dish=find).check(no_call, "add_to_cart", args)
+    assert refusal is not None and "peanut" in refusal["error"]["message"]
+
+
+async def test_a_dish_that_cannot_be_looked_up_is_not_added():
+    held = Held(brief=NO_PEANUT, dish=find)
+    _, refusal = await held.check(no_call, "add_to_cart", {"dish_id": "D9999"})
+    assert refusal is not None
+
+
+@pytest.mark.parametrize("answer", [{"ok": False, "error": {}}, {"ok": True}, {}])
+async def test_a_cart_that_cannot_be_read_is_not_previewed(answer: dict[str, Any]):
+    async def call(name: str, **args: Any) -> dict[str, Any]:
+        return answer
+
+    for brief in (NO_PEANUT, Brief(restaurant=Place(id="R001", name="Chaat Hub 1"))):
+        _, refusal = await Held(brief=brief).check(call, "preview_order", {})
+        assert refusal is not None and "could not be read" in refusal["error"]["message"]
+
+
+async def test_the_limit_holds_under_any_name():
+    held = Held(brief=Brief(max_price=300))
+    args, _ = await held.check(no_call, "preview_order", {"budget": 900})
+    assert args == {"max_total": 300}
+    args, _ = await held.check(no_call, "search_restaurants", {"q": "dosa", "price_max": 900})
+    assert args == {"query": "dosa", "max_price": 300}
+
+
+async def test_what_the_tool_does_not_take_is_still_sent():
+    """The server says it ignored it, which is how the model learns that it did not apply."""
+    sent = {"query": "dosa", "allergens": ["peanut"]}
+    assert (await Held().check(no_call, "search_restaurants", sent))[0] == sent

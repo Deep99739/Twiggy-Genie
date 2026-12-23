@@ -8,7 +8,8 @@ shown to the user as if the model had made it. It saves two model calls an order
 Every call passes `Held` first, which applies the chat's `Brief`: the first search is given
 what the model left out, a dish that is not what was asked for is refused before it reaches
 the cart, and the user's limit goes with every preview. The refusal reads like the server's
-own, so the model explains it like one.
+own, so the model explains it like one. What is checked is what is sent: the server also takes
+a dish's id as `id` or `item_id`, so its own reader of arguments is used here.
 
 Once a preview is on screen there is nothing left for the model to decide, so `Closing` ends
 the turn with a line written by code (`closing_line`) instead of asking the model for one.
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.messages import (
     ModelMessage,
@@ -46,6 +47,7 @@ from twiggy.db.models import Dish, Restaurant
 from twiggy.genie.brief import Brief, cart_conflict, dish_conflict, filled_search, held_preview
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS
 from twiggy.genie.tracing import Trace, ms_since
+from twiggy.mcp.tools import TOOLS_BY_NAME, AddToCartInput
 
 type Call = Callable[..., Awaitable[dict[str, Any]]]
 type Envelope = dict[str, Any]
@@ -98,6 +100,17 @@ def _refused(message: str) -> Envelope:
     return {"ok": False, "error": error, "messages": []}
 
 
+def _as_the_server_reads(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """`args` under the tool's own names. What the tool does not take is still sent, since the
+    server's answer says that it was ignored; so is what the server will refuse."""
+    tool = TOOLS_BY_NAME[name].input
+    try:
+        read = tool.named(args)
+        return {**{k: v for k, v in args.items() if not tool.named({k: v})}, **read}
+    except ValueError:  # one limit sent twice, with different values
+        return args
+
+
 @dataclass
 class Held:
     """The chat's brief, applied to the model's calls of one turn."""
@@ -113,19 +126,29 @@ class Held:
         self, call: Call, name: str, args: dict[str, Any]
     ) -> tuple[dict[str, Any], Envelope | None]:
         """The arguments to send, and a refusal if the call must not be made."""
+        if name in (SEARCH, ADD, PREVIEW):
+            args = _as_the_server_reads(name, args)
         if name == SEARCH:
             first, self._searched = not self._searched, True
             # Only the first: with nothing found, the model may look wider for what to offer.
             if first and self.fill_search:
                 return filled_search(self.brief, args, self.restaurants), None
         elif name == ADD and self.dish is not None:
-            dish = await self.dish(str(args.get("dish_id")))
-            conflict = dish_conflict(self.brief, dish) if dish is not None else None
-            if conflict is not None:
+            try:
+                dish_id = AddToCartInput.model_validate(args).dish_id
+            except ValidationError:
+                return args, None  # the server refuses it, by the same rules
+            dish = await self.dish(dish_id)
+            if dish is None:
+                return args, _refused(f"There is no dish {dish_id}. Search for it first.")
+            if (conflict := dish_conflict(self.brief, dish)) is not None:
                 return args, _refused(conflict)
         elif name == PREVIEW:
             if self.brief.restaurant is not None or self.brief.avoid:
-                cart = (await call("view_cart")).get("cart") or {}
+                seen = await call("view_cart")
+                cart = seen.get("cart")
+                if seen.get("ok") is not True or not isinstance(cart, dict):
+                    return args, _refused("The cart could not be read. Try the preview again.")
                 if (conflict := cart_conflict(self.brief, cart)) is not None:
                     return args, _refused(conflict)
             return held_preview(self.brief, args, budget=self.budget), None

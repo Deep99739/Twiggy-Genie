@@ -12,7 +12,7 @@ Who decides what:
   a search never disagree about "300 ke andar".
 - The intent model only fills in what that reader cannot see (a dish's name, "four hundred"),
   and proposes what a message takes back (`Intent.drops`). A dish it names must be in the
-  message, and an allergen is never dropped on its word.
+  message, and an allergen is never dropped on its word: only "nuts are fine" does that.
 - A new dish keeps the limits and forgets what was about the old dish (its quantity, how
   spicy, vegetarian) and the restaurant, unless the user said only that one would do. A dish
   named in answer to a question ("masala or plain?") is still the same request.
@@ -69,6 +69,14 @@ _BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNOREC
 _FROM_NAME = re.compile(
     r"\b(?:from|at|From|At)\s+([A-Z][\w'\u2019&]*(?:\s+[A-Z0-9][\w'\u2019&]*)*)"
 )
+# "Peanuts are fine", and what makes such a sentence mean something else.
+_SENTENCE = re.compile(r"[^.;!?,\n]+\??")
+_FINE = re.compile(
+    r"\b(?:is|are)\s+(?:totally\s+|perfectly\s+|also\s+)?(?:fine|ok|okay|alright|allowed)"
+    r"(?:\s+(?:now|too|today|with\s+me|by\s+me|for\s+me))?\s*$|\bchaleg[ai]\s*$",
+    re.IGNORECASE,
+)
+_FILLER = re.compile(r"\b(?:actually|but|and|now|well|then|the|some|a|bit|of)\b", re.IGNORECASE)
 _RUPEES = re.compile(r"₹\s*(\d[\d,]*)")
 _WORDS = re.compile(r"\w+")
 
@@ -180,10 +188,23 @@ def merge(
         new["veg"] = True
     if read.diet.jain_only:
         new["jain"] = True
-    excluded = set(read.diet.exclude)
-    wanted = set(normalize_allergens([dish])[0]) if dish else set[str]()
-    new["avoid"] = tuple(sorted((set(brief.avoid) - wanted) | excluded))
+    allowed = _allowed_again(text) if brief.avoid else set[str]()
+    new["avoid"] = tuple(sorted((set(brief.avoid) - allowed) | set(read.diet.exclude)))
     return brief.model_copy(update=new)
+
+
+def _allowed_again(text: str) -> set[str]:
+    """Allergens the user says are fine after all. Only that, in so many words, ends "no nuts":
+    a dish that is named "nut" something does not, nor "nut-free is fine", nor a question."""
+    allowed: set[str] = set()
+    for sentence in _SENTENCE.findall(text):
+        if (fine := _FINE.search(sentence)) is None:
+            continue
+        # All of what is said to be fine must be the name of an allergen, not only part of it.
+        tags, not_understood = normalize_allergens([_FILLER.sub(" ", sentence[: fine.start()])])
+        if not not_understood:
+            allowed.update(tags)
+    return allowed
 
 
 def _unknown_place(text: str, name: str | None) -> Place | None:
@@ -230,7 +251,7 @@ def dish_conflict(brief: Brief, dish: Dish) -> str | None:
     elif refused is not None:
         why = f"is from {refused.name}, which the user asked to avoid"
     elif unwanted:
-        why = f"contains {_spoken(unwanted)}, which the user asked to leave out"
+        why = f"contains {_spoken(unwanted)}, which the user asked to leave out of this order"
     elif brief.veg and dish.veg_type != "veg":
         why = "is not vegetarian, which the user asked for"
     elif brief.jain and not dish.jain_friendly:

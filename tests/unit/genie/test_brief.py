@@ -95,11 +95,11 @@ def test_a_dish_the_model_made_up_is_not_taken():
     assert said(Brief(), "something nice", intent(target=True, dish="biryani")).dish is None
 
 
-def test_allergens_to_leave_out_add_up_until_the_user_asks_for_one():
+def test_allergens_to_leave_out_add_up_and_a_dish_does_not_end_them():
     brief = said(said(Brief(), "dinner without egg"), "and no peanuts please")
     assert brief.avoid == ("egg", "peanut")
     asked = said(brief, "egg curry", intent(target=True, dish="egg curry"))
-    assert asked.avoid == ("peanut",)
+    assert asked.avoid == ("egg", "peanut")  # refused with the reason; "egg is fine" ends it
 
 
 def test_a_restaurant_refused_is_remembered_and_never_the_one_wanted():
@@ -277,3 +277,36 @@ def test_a_limit_the_user_never_gave_is_not_sent():
 def test_at_least_is_not_a_limit():
     text = "A feast for ten of us, at least 3,000 rupees of food."
     assert said(Brief(), text).max_price is None
+
+
+# --- "no nuts" ends only when the user says so --------------------------------------------------
+
+NO_NUTS = Brief(dish="upma", avoid=("tree_nut",))
+
+
+@pytest.mark.parametrize(
+    "text", ["nuts are fine", "actually nuts are ok now", "ok, cashews are fine with me"]
+)
+def test_an_allergen_is_allowed_again_in_so_many_words(text: str):
+    assert merge(NO_NUTS, text, intent(), []).avoid == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a cashew korma",
+        "nut-free is fine",
+        "anything without nuts is fine",
+        "anything but nuts is fine",
+        "nuts are not fine",
+        "nuts are fine for my brother",
+        "are nuts ok?",
+        "nuts are ok?",
+        "peanuts are fine",
+        "yes",
+        "you choose",
+    ],
+)
+def test_nothing_else_allows_it(text: str):
+    read = intent(target="korma" in text, dish="cashew korma")
+    assert "tree_nut" in merge(NO_NUTS, text, read, []).avoid
