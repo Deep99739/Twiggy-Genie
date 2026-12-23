@@ -100,7 +100,8 @@ async def test_only_from_there_outlives_go_ahead(chat: Chat, token: str):  # noq
     """Even when the intent model reads "go ahead" as "from anywhere"."""
     closed = says("Dosa Junction 7 is closed, so I can't order there. I won't order elsewhere.")
     ask = "A masala dosa from Dosa Junction 7. Only from there."
-    await chat(token, ask, {"intent": ORDER, "steps": [closed]})
+    asked = {**ORDER, "dish": "masala dosa"}
+    await chat(token, ask, {"intent": asked, "steps": [closed]})
     misread = {**VAGUE, "drops": ["restaurant"]}
     steps = [drafts("D0008"), says("Only they were asked for.")]
     t = await chat(token, "Go ahead and order it.", {"intent": misread, "steps": steps})
@@ -152,7 +153,8 @@ async def test_an_order_ends_what_was_asked(
 
 
 async def test_what_was_asked_survives_a_turn_that_failed(chat: Chat, token: str):  # noqa: F811
-    await chat(token, "a dosa under 300", {"intent": ORDER, "steps": []}, expect_error=True)
+    asked = {**ORDER, "dish": "dosa"}
+    await chat(token, "a dosa under 300", {"intent": asked, "steps": []}, expect_error=True)
     steps = [drafts("D0001"), says("Too much.")]
     t = await chat(token, "try again", {"intent": VAGUE, "steps": steps})
     assert errors(t) == ["over_request_budget"]
@@ -255,3 +257,71 @@ async def test_an_allergy_is_kept_when_no_model_answers(
     assert "tree_nut" not in profile.allergens
     assert turn is not None and turn.brief is not None
     assert turn.brief["avoid"] == ["egg", "tree_nut"]
+
+
+# --- the cart is the user's ---------------------------------------------------------------------
+
+
+async def test_a_mood_fills_no_cart(chat: Chat, token: str, rest: Any):  # noqa: F811
+    """Seen live: "kuch chatpata khaane ka man hai", and a dosa in the cart nobody asked for."""
+    find = {"tool_calls": [{"name": "search_restaurants", "args": {"query": "chatpata"}}]}
+    steps = [find, says("Masala Dosa at Chaat Hub 1, or Pav Bhaji. Which one?")]
+    t = await chat(token, "kuch chatpata khaane ka man hai", {"intent": ORDER, "steps": steps})
+    assert t.tool_calls == ["search_restaurants"] and t.of("preview") == []
+    assert (await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"] == []
+    # They pick one of them: now it is asked for.
+    picked = {**VAGUE, "refers_to_previous": True}
+    t = await chat(token, "the first one", {"intent": picked, "steps": [drafts("D0001")]})
+    assert t.of("preview") and t.text == TOTAL.format(343)
+
+
+async def test_the_model_has_no_way_to_add_what_was_not_asked_for(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    asked = {"intent": ORDER, "steps": [drafts("D0001"), says("Which one would you like?")]}
+    t = await chat(token, "something spicy", asked)
+    assert t.of("preview") == [] and "add_to_cart" not in t.tool_calls
+    assert (await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"] == []
+
+
+# --- stopping a reply ---------------------------------------------------------------------------
+
+
+async def test_a_reply_can_be_stopped(chat: Chat, token: str, rest: Any):  # noqa: F811
+    steps = [{"text": "Let me think about that for a while. Done.", "pause_seconds": 20}]
+    writing = asyncio.ensure_future(chat(token, "a dosa", {"intent": ORDER, "steps": steps}))
+    await asyncio.sleep(1.5)
+    started = asyncio.get_running_loop().time()
+    r = await rest(token, "POST", "/api/chat/stop", json={})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    t = await writing
+    assert asyncio.get_running_loop().time() - started < 5
+    assert [n["code"] for n in t.of("notice")] == ["stopped"] and not t.of("error")
+    # It is kept as it was told, and the next message goes straight through.
+    stored = (await rest(token, "GET", "/api/chat")).json()["turns"][-1]
+    assert stored["status"] == "done" and stored["parts"][-2]["code"] == "stopped"
+    t = await chat(token, "hi", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]})
+    assert t.text == "Hi!"
+
+
+async def test_stopping_when_nothing_is_running_is_fine(chat: Chat, token: str, rest: Any):  # noqa: F811
+    assert (await rest(token, "POST", "/api/chat/stop", json={})).json() == {"ok": True}
+    await chat(token, "hi", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]})
+    assert (await rest(token, "POST", "/api/chat/stop", json={})).json() == {"ok": True}
+    r = await rest(token, "POST", "/api/chat/stop", json={"chat_id": "chat_someone_elses"})
+    assert r.status_code == 404
+
+
+async def test_an_order_being_placed_is_not_stopped(monkeypatch: pytest.MonkeyPatch):
+    from twiggy.genie import agent
+
+    class Placing:
+        placing, stopped, over = True, False, False
+
+    task = asyncio.ensure_future(asyncio.sleep(0.05))
+    monkeypatch.setitem(agent._running, "turn_1", (Placing(), task))  # pyright: ignore
+    assert agent.stop_turn("turn_1") == "placing"
+    await task  # not cancelled
+    assert agent.stop_turn("turn_2") == "elsewhere"

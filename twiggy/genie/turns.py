@@ -45,6 +45,7 @@ RENEW_SECONDS = 8.0
 PLACE_ORDER = "place_order"
 OUTCOME_UNKNOWN = "outcome_unknown"  # the code of a place_order call that gave no answer
 SERVER_STOPPED = "server_stopped"
+STOPPED = "stopped"  # by the user
 
 
 def with_reference(message: str, trace_id: str | None) -> str:

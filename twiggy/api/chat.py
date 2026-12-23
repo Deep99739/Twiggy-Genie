@@ -70,7 +70,7 @@ from twiggy.core.tokens import new_id
 from twiggy.core.types import Ctx
 from twiggy.db.models import ChatTurn, Order
 from twiggy.genie import turns
-from twiggy.genie.agent import run_turn
+from twiggy.genie.agent import run_turn, stop_turn
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 from twiggy.genie.models import MockStep, mock_model
 from twiggy.genie.speech import spoken_text
@@ -266,6 +266,30 @@ async def chat(request: Request, user_id: UserDep, clock: ClockDep) -> EventSour
         voice=voice,
     )
     return _stream(started.chat_id, events)
+
+
+@router.post("/stop")
+async def stop(request: Request, user_id: UserDep) -> JSONResponse:
+    """End the reply being written in a chat. Fine if there is none: it had just finished."""
+    wanted = _chat_id(await read_json(request))
+    maker = request_sessionmaker(request)
+    async with maker() as session:
+        chat_id = await _find_chat(session, user_id, wanted or None)
+        turn = None
+        if chat_id is not None:
+            turn = await turns.running_turn(session, user_id, chat_id)
+        if turn is None:
+            return JSONResponse({"ok": True})
+        stopped = stop_turn(turn.id)
+        if stopped == "placing":
+            raise ApiError(
+                409,
+                "order_being_placed",
+                "Your order is being placed right now, so this reply can't be stopped.",
+            )
+        if stopped == "elsewhere":  # another server's: it ends when it next looks at the row
+            await turns.interrupt(session, turn.id, turn.trace or {})
+    return JSONResponse({"ok": True})
 
 
 async def _begin(

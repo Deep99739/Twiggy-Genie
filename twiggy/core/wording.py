@@ -373,7 +373,7 @@ def _from_hindi(text: str) -> str:
 
 
 _LEAVING_OUT = re.compile(
-    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|al+erg\w*|neither|nor|zero|except|skip|hate|cant|dont|cannot|algy|bina|nahi|dikkat|sick|kills?"
+    r"\b(?:allerg\w*|no|not|without|free|less|avoid\w*|al+erg\w*|neither|nor|zero|except|skip|hate|cant|dont|cannot|algy|nahin|nahii|nhi|nai|mat|bina|nahi|dikkat|sick|kills?"
     r"|hives|reaction|react)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )

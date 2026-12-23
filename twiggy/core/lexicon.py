@@ -79,6 +79,7 @@ FILLER: frozenset[str] = frozenset(
         *("bhejo", "thoda", "zara", "bahut", "zyada", "jyada", "yaar", "bhai", "andar"),
         *("tak", "sirf", "abhi", "jo", "acha", "accha", "achha", "wo", "woh", "ye", "yeh"),
         *("dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"),
+        *("khaane", "khaana", "khaani", "khaya", "mann", "man", "karta", "karti", "karne"),
         *("liye", "liy", "khani", "khane", "khilao", "khila", "lagi", "ekdum", "cheez", "cheezein"),
         *("batao", "bata", "batana", "dikhao", "dikha", "na"),
     }

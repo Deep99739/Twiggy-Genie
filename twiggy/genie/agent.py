@@ -65,7 +65,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 from pydantic_ai import Agent
@@ -88,6 +88,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from twiggy.core.catalog import dish_names, read_request
 from twiggy.core.constants import REASK_THRESHOLD_INR
 from twiggy.core.live import notify
 from twiggy.core.policy import normalize_allergens
@@ -101,6 +102,7 @@ from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
 from twiggy.genie.brief import Brief, merge, note, standing
+from twiggy.genie.choice import SUGGEST, may_add
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
@@ -174,6 +176,7 @@ PLACED_ON_NO_BY_STATUS = {
     "CANCELLED": "That order was already placed, and it has since been cancelled.",
 }
 PLACED_ON_NO_UNKNOWN = "That order is already placed. You'll find it in your orders."
+STOPPED_NOTICE = "You stopped this reply. Anything already in your cart is still there."
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
 ENGLISH_HINT = "The user wrote this message in English. Reply in English, with no Hindi words."
@@ -209,7 +212,7 @@ TURN_LIMIT_NOTICE = (
     "I stopped there: that needed more steps than one reply allows. Tell me how to carry on."
 )
 # Turns run in their own tasks (see `run_turn`); keep a reference until each finishes.
-_running: set[asyncio.Task[None]] = set()
+_running: dict[str, tuple["_Turn", asyncio.Task[None]]] = {}  # by turn id
 
 _agent: Agent[None, str] = Agent(name="genie", retries={"tools": TOOL_RETRIES})
 
@@ -402,6 +405,9 @@ class _Turn:
         self.trace = Trace(trace_id)
         self.deadline = asyncio.Timeout(None)  # `_play_out` sets the real one
         self.lost = False  # the turn is no longer this server's (see `keep_lease`)
+        self.stopped = False  # the user asked for no more of it (`stop_turn`)
+        self.placing = False  # an order is being placed: that is never cut off
+        self.over = False  # the reply is whole, and only has to be stored
         self.unanswered = False  # place_order gave no answer; the user is told what is known
         self.user_id = user_id
         self.chat_id = chat_id
@@ -640,13 +646,27 @@ class _Turn:
                 return
             hint = language_hint(intent)
 
-        hint = " ".join(filter(None, (note(brief), hint))) or None
-        async for event in self._run_model(tw, snap, hint, brief, intent):
+        adds = intent is None or await self._may_add(prev, intent)
+        hint = " ".join(filter(None, (note(brief), None if adds else SUGGEST, hint))) or None
+        async for event in self._run_model(tw, snap, hint, brief, intent, adds):
             yield event
 
     async def _restaurants(self) -> list[Restaurant]:
         async with self.maker() as session:
             return list(await session.scalars(select(Restaurant).order_by(Restaurant.id)))
+
+    async def _may_add(self, prev: _Previous, intent: Intent) -> bool:
+        async with self.maker() as session:
+            names = await dish_names(session)
+        return may_add(
+            self.message,
+            intent,
+            read_request(self.message, await self._restaurants()),
+            names=names,
+            wanted=(prev.brief.dish or "").lower().split(),
+            offered=prev.offered_dishes,
+            asked=prev.asked,
+        )
 
     async def _dish(self, dish_id: str) -> Dish | None:
         async with self.maker() as session:
@@ -699,6 +719,7 @@ class _Turn:
                 )
                 return
             args["acknowledged_total"] = pending.total
+        self.placing = True
         call_id = new_id("srv")
         start = ev.tool_start(call_id, turns.PLACE_ORDER, args)
         # Stored first, so that an order nobody hears about can still be found.
@@ -819,6 +840,7 @@ class _Turn:
         hint: str | None,
         brief: Brief,
         intent: Intent | None,
+        adds: bool,
     ) -> AsyncIterator[dict[str, Any]]:
         model = self.model or genie_model()
         self.use_model(model)
@@ -828,6 +850,7 @@ class _Turn:
             budget=snap.profile.get("budget"),
             fill_search=intent is None or intent.kind != "question",
             dish=self._dish,
+            may_add=adds,
         )
         tools = genie_tools(tw.toolset, call=tw.call, held=held, trace=self.trace)
         language = intent.language if intent is not None else None
@@ -923,6 +946,17 @@ class _Turn:
                 if step.name == PREVIEW and step.result.get("ok") is True:
                     yield ev.preview("confirm", preview_data(step.result))
 
+    def unfinished_calls(self) -> list[dict[str, Any]]:
+        """An end for each tool call that was cut off, so that none is left running."""
+        ended = {e["id"] for e in self.events if e["type"] == "tool_end"}
+        error = {"code": turns.STOPPED, "message": "Stopped.", "details": {}}
+        result: dict[str, Any] = {"ok": False, "error": error, "messages": []}
+        return [
+            ev.tool_end(e["id"], e["name"], result, 0)
+            for e in self.events
+            if e["type"] == "tool_start" and e["id"] not in ended
+        ]
+
     # -- storing
 
     def _messages_to_store(self) -> list[ModelMessage]:
@@ -968,7 +1002,12 @@ async def _play_out(turn: _Turn, emit: Callable[[dict[str, Any]], None]) -> str:
                 async with connect_twiggy(turn.user_id, turn.now, turn.trace) as tw:
                     async for event in turn.play(tw):
                         emit(turn.record(event))
-    except asyncio.CancelledError:  # only `finish_running` cancels a turn
+    except asyncio.CancelledError:  # only `finish_running` and `stop_turn` cancel a turn
+        if turn.stopped:
+            for call in turn.unfinished_calls():
+                emit(turn.record(call))
+            emit(turn.record(ev.notice(turns.STOPPED, STOPPED_NOTICE)))
+            return turns.DONE
         logger.warning("a Genie turn was cut off: the server is stopping")
         turn.trace.failure = turns.SERVER_STOPPED
         if turn.placed:
@@ -1006,6 +1045,7 @@ async def _drive(
         lease = asyncio.create_task(turn.keep_lease())
         try:
             status = await _play_out(turn, emit)
+            turn.over = True
             lease.cancel()
             if turn.serving_model is not None:
                 logger.info("a Genie turn was served by %s", turn.serving_model)
@@ -1031,11 +1071,31 @@ async def finish_running(seconds: float) -> None:
     """For a server that is stopping: give running turns up to `seconds` to end, then cut off
     the rest, each stored as interrupted."""
     if _running:
-        await asyncio.wait(_running, timeout=seconds)
-    if cut_off := list(_running):
+        await asyncio.wait(_tasks(), timeout=seconds)
+    if cut_off := _tasks():
         for task in cut_off:
             task.cancel()
         await asyncio.wait(cut_off, timeout=CUT_OFF_SECONDS)
+
+
+def _tasks() -> list[asyncio.Task[None]]:
+    return [task for _, task in _running.values()]
+
+
+def stop_turn(turn_id: str) -> Literal["stopped", "placing", "elsewhere"]:
+    """End a running reply because the user asked to. What it said so far is kept, and so is
+    what it put in the cart. "placing": it is placing the order the user said yes to, which is
+    left to finish. "elsewhere": no turn of this server's has that id."""
+    found = _running.get(turn_id)
+    if found is None:
+        return "elsewhere"
+    turn, task = found
+    if turn.placing:
+        return "placing"
+    if not (turn.stopped or turn.over):
+        turn.stopped = True
+        task.cancel()
+    return "stopped"
 
 
 def run_turn(
@@ -1072,8 +1132,8 @@ def run_turn(
     )
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     task = asyncio.create_task(_drive(turn, queue.put_nowait, voice=voice))
-    _running.add(task)
-    task.add_done_callback(_running.discard)
+    _running[turn_id] = (turn, task)
+    task.add_done_callback(lambda _: _running.pop(turn_id, None))
 
     async def events() -> AsyncIterator[dict[str, Any]]:
         while True:

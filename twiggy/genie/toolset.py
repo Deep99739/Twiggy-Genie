@@ -46,6 +46,7 @@ from pydantic_ai.toolsets import (
 
 from twiggy.db.models import Dish, Restaurant
 from twiggy.genie.brief import Brief, cart_conflict, dish_conflict, filled_search, held_preview
+from twiggy.genie.choice import SUGGEST
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS
 from twiggy.genie.tracing import Trace, ms_since
 from twiggy.mcp.tools import TOOLS_BY_NAME, AddToCartInput
@@ -54,6 +55,7 @@ type Call = Callable[..., Awaitable[dict[str, Any]]]
 type Envelope = dict[str, Any]
 
 DRAFT_ORDER = "draft_order"
+ADDING = frozenset({DRAFT_ORDER, "add_to_cart"})
 PREVIEW = "preview_order"
 ADD = "add_to_cart"
 SEARCH = "search_restaurants"
@@ -125,6 +127,7 @@ class Held:
     budget: int | None = None  # the profile's
     fill_search: bool = True  # not for a plain question, which may be about anything
     dish: Callable[[str], Awaitable[Dish | None]] | None = None
+    may_add: bool = True  # False: the user has not said which dish (`choice`)
     _searched: bool = False
 
     async def check(
@@ -138,6 +141,8 @@ class Held:
             # Only the first: with nothing found, the model may look wider for what to offer.
             if first and self.fill_search:
                 return filled_search(self.brief, args, self.restaurants), None
+        elif name == ADD and not self.may_add:
+            return args, _refused(SUGGEST)
         elif name == ADD and self.dish is not None:
             try:
                 dish_id = AddToCartInput.model_validate(args).dish_id
@@ -208,6 +213,8 @@ class GenieTools(WrapperToolset[Any]):
         """Every tool as a `sequential` barrier, so one step's calls run one at a time in the
         model's order (pydantic-ai runs them in parallel otherwise, racing on the cart)."""
         tools = await super().get_tools(ctx)
+        if not self.held.may_add:
+            tools = {name: tool for name, tool in tools.items() if name not in ADDING}
         return {
             name: dataclasses.replace(
                 tool, tool_def=dataclasses.replace(tool.tool_def, sequential=True)

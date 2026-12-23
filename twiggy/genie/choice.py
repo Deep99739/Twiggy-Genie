@@ -1,0 +1,89 @@
+"""Whether a message asks for a dish, or leaves Genie to guess one.
+
+Nothing goes into the user's cart that they did not ask for. "One masala dosa" asks for it.
+"Kuch chatpata khane ka man hai", "a dessert under 150" and "biryani" do not say which, so
+Genie names a few and asks; it adds one when they pick it, say yes, or leave it to Genie.
+
+What names a dish is read from the menu: words that fit one or two of its dishes ("dosa",
+"fried rice") name one, and words that fit many ("paneer", "biryani") do not. `may_add` is a
+rule in code, and the model of a turn that may not add has no tool to add with.
+"""
+
+import re
+from collections.abc import Collection, Iterable
+
+from twiggy.core.catalog import Request, dishes_called
+from twiggy.core.query_diet import MENU_WORDS
+from twiggy.genie.confirm import classify_reply
+from twiggy.genie.intent import Intent
+
+A_FEW = 2  # words that fit more kinds of dish than this leave a choice
+
+# "You choose", "surprise me", "whatever they recommend".
+_LEFT_TO_GENIE = re.compile(
+    r"\bsurprise\s+(?:me|us)\b|\byou\s+(?:choose|pick|decide|select)\b|\b(?:your|ur)\s+(?:choice|pick|call)\b"
+    r"|\bup\s+to\s+you\b|\b(?:choose|pick|decide)\s+(?:one\s+)?(?:for\s+(?:me|us)|yourself)\b"
+    r"|\bwhatever\s+(?:you|they|the\s+chef|is\s+good|looks\s+good)\b"
+    r"|\b(?:tum|aap|tu|tumhi)\s+(?:hi\s+)?(?:choose|decide|pick|dekh)\b|\bapni\s+pasand\s+(?:se|ka|ki)\b",
+    re.IGNORECASE,
+)
+# An answer to dishes that were just shown: "yes, go ahead", "the first one", "that works".
+_TAKES_IT = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|haan|han|ji|theek|thik|done|perfect|great)\b"
+    r"|\bgo\s+ahead\b|\border\s+(?:it|that|this|one|them)\b|\b(?:add|get|take|send)\s+(?:me\s+)?(?:it|that|this|them)\b"
+    r"|\b(?:the\s+)?(?:first|second|third|last|1st|2nd|3rd|cheapest|cheaper|other)\s+(?:one|wala|wali)\b"
+    r"|\b(?:pehla|pehli|doosra|dusra|dusri|teesra|wahi|yehi|yahi)\b|\bthat\s+(?:one|works|sounds)\b"
+    r"|\b(?:kar|mangwa|bhej|order\s+kar)\s*do\b",
+    re.IGNORECASE,
+)
+_NOT_THAT = re.compile(
+    r"\b(?:but|no|not|nahi|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao))\b",
+    re.IGNORECASE,
+)
+
+SUGGEST = (
+    "This message does not say which dish, so nothing goes in the cart yet, and you have no tool "
+    "to add one. Find what fits, then name two or three of those dishes, each with its restaurant "
+    "and price, and ask which one they would like. The app shows them as cards with an Add button. "
+    "Never say that you added, chose or will order something."
+)
+
+
+def names_a_dish(request: Request, names: Collection[str]) -> bool:
+    """Whether the food words fit one or two kinds of dish on the menu. Of several dishes
+    named together, one is enough."""
+    return any(
+        1 <= len(dishes_called(words, names)) <= A_FEW for words in (request.words, *request.groups)
+    )
+
+
+def may_add(
+    message: str,
+    intent: Intent,
+    request: Request,
+    *,
+    names: Collection[str],
+    wanted: Iterable[str] = (),
+    offered: bool = False,
+    asked: bool = False,
+) -> bool:
+    """Whether this message lets Genie put a dish in the cart.
+
+    `names`: every dish on the menu. `wanted`: the food words asked for earlier in this chat,
+    if they still stand. `offered`: dishes were shown lately. `asked`: Genie's last words were a
+    question."""
+    if intent.kind in {"edit_cart", "reorder", "checkout"}:
+        return True
+    if _LEFT_TO_GENIE.search(message):
+        return True
+    if (offered or asked) and _NOT_THAT.search(message) is None:
+        picked = _TAKES_IT.search(message) is not None or classify_reply(message) == "yes"
+        if picked or (offered and intent.refers_to_previous):
+            return True
+    if intent.kind == "question" and "?" in message:
+        return False  # "is the pav bhaji spicy?"
+    if names_a_dish(request, names):
+        return True
+    # "Try again", "anywhere is fine": the dish was named before, and nothing new is asked for.
+    new_food = any({w, w + "s", w.removesuffix("s")} & MENU_WORDS for w in request.words)
+    return not new_food and 1 <= len(dishes_called(wanted, names)) <= A_FEW

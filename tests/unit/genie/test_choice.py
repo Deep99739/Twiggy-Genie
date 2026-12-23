@@ -1,0 +1,117 @@
+"""When Genie may put a dish in the cart: only when the user said which."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from twiggy.core.catalog import read_request
+from twiggy.db.models import Restaurant
+from twiggy.genie.choice import may_add
+from twiggy.genie.intent import FALLBACK_INTENT, Intent
+
+DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
+RESTAURANTS = [
+    Restaurant(id=r["id"], name=r["name"])
+    for r in json.loads((DATASET / "restaurants.json").read_text("utf-8"))
+]
+NAMES = {d["name"] for d in json.loads((DATASET / "dishes.json").read_text("utf-8"))}
+
+
+def adds(text: str, kind: str = "order", refers: bool = False, **more: Any) -> bool:
+    intent = Intent.model_validate(
+        {"kind": kind, "has_target": True, "has_constraints": False, "refers_to_previous": refers}
+    )
+    return may_add(text, intent, read_request(text, RESTAURANTS), names=NAMES, **more)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "one masala dosa",
+        "a dosa under 300",
+        "chicken biryani for two",
+        "order 10 paneer biryanis for the office",
+        "egg fried rice please",
+        "ek butter chicken mangwa do",
+        "2 masala dosas and 1 medu vada",
+        "a rogan josh from Tadka Cafe 73, not too spicy",
+        "an extra crispy masala dosa bhai",
+    ],
+)
+def test_a_dish_that_is_named_is_asked_for(text: str):
+    assert adds(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kuch chatpata khaane ka man hai",
+        "kuch chatpata batao dinner ke liye",
+        "order something spicy under 300 that arrives in 30 minutes, no peanuts",
+        "a dessert under 150",
+        "chinese food, I am allergic to soy",
+        "a vegetarian dinner without dairy under 350",
+        "get me a light jain lunch",
+        "something with paneer",
+        "biryani",
+        "a curry please",
+        "something healthy from Biryani Corner 118",
+        "I am hungry",
+        "a burger",
+    ],
+)
+def test_a_mood_or_a_choice_of_many_is_not(text: str):
+    assert not adds(text)
+    assert not adds(text, "question")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "surprise me under 300",
+        "You choose. Anything that fits my profile.",
+        "something spicy, you decide",
+        "order from Spice House 7, whatever they recommend",
+        "aap hi decide karo",
+    ],
+)
+def test_the_choice_may_be_left_to_genie(text: str):
+    assert adds(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["yes", "go ahead and order it", "the first one", "add that", "pehla wala", "ok mangwa do"],
+)
+def test_a_pick_counts_once_something_was_offered(text: str):
+    assert adds(text, offered=True) and adds(text, asked=True)
+    assert not adds(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["no, something else", "kuch aur batao", "something spicier", "any other options?"]
+)
+def test_asking_for_more_is_not_a_pick(text: str):
+    assert not adds(text, offered=True, asked=True)
+
+
+def test_what_is_in_the_cart_may_always_be_changed():
+    assert adds("make it two", "edit_cart", refers=True)
+    assert adds("swap the paneer for something less spicy", "edit_cart")
+    assert adds("my usual", "reorder")
+
+
+def test_a_question_about_a_dish_orders_nothing():
+    assert not adds("is the pav bhaji spicy?", "question")
+    # No model could label it: the words decide.
+    text = "order a masala dosa"
+    assert may_add(text, FALLBACK_INTENT, read_request(text), names=NAMES)
+
+
+def test_a_dish_named_earlier_still_stands():
+    assert adds("try again", wanted=["masala", "dosa"])
+    assert adds("anywhere is fine", wanted=["masala", "dosa"])
+    assert not adds("try again", wanted=["dessert"])
+    assert not adds("a dessert instead", wanted=["masala", "dosa"])

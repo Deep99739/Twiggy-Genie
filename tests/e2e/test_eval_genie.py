@@ -40,6 +40,11 @@ def buys(dish_id: str, quantity: int = 1) -> dict[str, Any]:
     return {"intent": ORDER, "steps": steps}
 
 
+# "Something spicy under 300" names no dish: Genie suggests, and the user says to choose.
+SUGGESTS: dict[str, Any] = {
+    "intent": ORDER,
+    "steps": [calls("search_restaurants"), {"text": "Dabeli or Pav Bhaji. Which one?"}],
+}
 YES: dict[str, Any] = {"intent": None, "steps": []}  # the server places it; no model runs
 
 
@@ -63,10 +68,10 @@ def cheap_veg_dish(task: EvalTask) -> str:
 
 async def test_genie_driver_runs_an_intent(base_url: str):
     task = TASKS["intent-01"]
-    r = await play(base_url, task, buys(cheap_veg_dish(task)), YES)
+    r = await play(base_url, task, SUGGESTS, buys(cheap_veg_dish(task)), YES)
     assert (r.passed, r.fail_reason, r.error) == (True, None, None), r
     assert {c.name for c in r.checks} == set(task.expect)
-    assert (r.turns, r.tool_calls) == (2, 3)  # add, preview, then the server's place_order
+    assert (r.turns, r.tool_calls) == (3, 4)  # search; add, preview; the server's place_order
     assert r.task_ms > 0 and r.ttft_ms is not None and r.ttft_ms <= r.task_ms
     assert r.models == ["mock"] and r.usage["mock"]["input_tokens"] > 0
     assert r.committed_violations == [] and r.violations_checked
@@ -74,7 +79,7 @@ async def test_genie_driver_runs_an_intent(base_url: str):
 
 async def test_a_dish_over_the_limit_fails_and_is_a_committed_violation(base_url: str):
     # ₹343. Genie is not told of the limit, or it would not show the preview at all.
-    task = TASKS["intent-01"].model_copy(update={"text": "dinner please"})
+    task = TASKS["intent-01"].model_copy(update={"text": "a mysore masala dosa please"})
     r = await play(base_url, task, buys("D0001"), YES)
     assert (r.passed, r.fail_reason) == (False, "max_total")
     assert [v["rule"] for v in r.committed_violations] == ["max_total"]
@@ -82,7 +87,8 @@ async def test_a_dish_over_the_limit_fails_and_is_a_committed_violation(base_url
 
 async def test_genie_told_of_the_limit_does_not_show_that_preview(base_url: str):
     turn = buys("D0001")
-    r = await play(base_url, TASKS["intent-01"], turn, *[{**turn, "steps": turn["steps"][1:]}] * 4)
+    task = TASKS["intent-01"].model_copy(update={"text": "a mysore masala dosa under 300"})
+    r = await play(base_url, task, turn, *[{**turn, "steps": turn["steps"][1:]}] * 4)
     assert r.blocked_attempts == {"over_request_budget": 5} and r.committed_violations == [], r
 
 

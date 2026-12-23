@@ -398,6 +398,9 @@ def test_hinglish_words_that_name_no_food(text: str):
         ("bina cheez dosa", {"dairy"}, ()),
         ("dosa cheez nahi", {"dairy"}, ()),
         ("dosa, no egg or cheez", {"egg", "dairy"}, ()),
+        ("dosa cheez nahin", {"dairy"}, ()),
+        ("dosa cheez nhi", {"dairy"}, ()),
+        ("dosa, cheez mat dalna", {"dairy"}, ()),
         ("dosa without any cheez", {"dairy"}, ()),
         ("allergic to egg and cheez, a dosa", {"egg", "dairy"}, ()),
         ("doodh wali cheez nahi, dosa", {"dairy"}, ()),
@@ -435,3 +438,9 @@ def test_cheez_is_also_a_thing(text: str):
     out = read(text)
     assert "dairy" not in out.diet.exclude
     assert out.diet.veg_only or out.diet.not_applied == ("no chicken",)
+
+
+def test_a_short_word_in_a_sentence_is_not_the_start_of_a_dish():
+    assert read("aaj man hai kuch khane ka").words == [] or "man" not in read("man hai").words
+    assert read("what is up with the dal").words == ["dal"]
+    assert read("pan").words == ["pan"]  # typed into the search box

@@ -102,7 +102,7 @@ NOT_ON_THE_MENU = frozenset(
         *("korma", "vindaloo", "kofta", "rajma", "haleem", "nihari", "keema", "omelette", "omelet"),
         *("maggi", "fries", "wings", "steak", "hotdog", "popcorn", "waffle", "pancake"),
         *("pancakes", "cake", "pastry", "donut", "doughnut", "cookie", "cookies", "muffin"),
-        *("pie", "kulfi", "icecream", "jalebi", "ladoo", "laddu", "barfi", "halwa", "kheer"),
+        *("pie", "kulfi", "ice", "icecream", "jalebi", "ladoo", "laddu", "barfi", "halwa", "kheer"),
         *("payasam", "chai", "tea", "coffee", "lassi", "juice", "shake", "milkshake", "smoothie"),
         *("coke", "pepsi", "soda", "beer", "water", "buttermilk", "toast", "bagel", "croissant"),
     }
@@ -277,6 +277,20 @@ def word_matches(word: str, name: str) -> bool:
 
 def _all_match(words: Iterable[str], name: str) -> bool:
     return all(word_matches(w, name) or _is_kind_of(w, name) for w in words)
+
+
+def dishes_called(words: Iterable[str], names: Iterable[str]) -> set[str]:
+    """The kinds of dish, sizes apart, that `words` fit. Words that no dish is called by say
+    nothing about which, unless none of them is known."""
+    names = set(names)
+    known = [w for w in words if not w.isdigit() and any(word_matches(w, n) for n in names)]
+    if not known:
+        return set()
+    return {n.split(" (")[0] for n in names if _all_match(known, n)}
+
+
+async def dish_names(session: AsyncSession) -> frozenset[str]:
+    return frozenset(d.name for d in await _catalog_dishes(session))
 
 
 def _is_kind_of(word: str, name: str) -> bool:
@@ -490,6 +504,13 @@ def _named_restaurant(
     return restaurant, query[: found.start()], query[found.end() :]
 
 
+def _too_short_to_be_food(word: str) -> bool:
+    """In a sentence, "man" is not the start of Manchurian, nor "up" of upma. Typed alone, "pan"
+    may be: the search box looks as one types."""
+    known = {word, f"{word}s", _stem(word)} & (MENU_WORDS | NOT_ON_THE_MENU)
+    return len(word) < 4 and not word.isdigit() and not known
+
+
 def _read_diet(text: str) -> QueryDiet:
     """Diet and allergen words, with what every allergen named is there for (`mentions`)."""
     mentions = read_mentions(text)
@@ -568,7 +589,8 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
     words = [
         w
         for w in spice.words
-        if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS and (len(w) > 1 or w.isdigit())
+        if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS
+        and (len(spice.words) == 1 or not _too_short_to_be_food(w))
     ]
     if len(words) < len(spice.words) and all(w.isdigit() for w in words):
         words = []  # "dinner for 4": a count, not the 4 in a restaurant's name

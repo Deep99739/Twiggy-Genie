@@ -213,7 +213,7 @@ async def test_another_message_waits_for_the_reply(
 async def test_two_first_messages_at_once_are_one_chat(api: Api):
     """With no chat yet and no chat named, both mean the same new chat."""
     answers = await asyncio.gather(
-        api.send("one masala dosa", ADDS_ONE_SLOWLY), api.send("a coffee", ADDS_ONE_SLOWLY)
+        api.send("one masala dosa", ADDS_ONE_SLOWLY), api.send("a medu vada", ADDS_ONE_SLOWLY)
     )
     assert sorted(r.status_code for r in answers) == [200, 409]
     assert await api.cart_quantities() == [1]

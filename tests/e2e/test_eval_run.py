@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from tests.e2e.conftest import ROOT, local_only
-from tests.e2e.test_eval_genie import TASKS, YES, buys, cheap_veg_dish
+from tests.e2e.test_eval_genie import SUGGESTS, TASKS, YES, buys, cheap_veg_dish
 
 pytestmark = [local_only, pytest.mark.usefixtures("live_server")]
 
@@ -33,7 +33,7 @@ def scripts(tmp_path: Path) -> str:
     """Intent 1 passes, intent 4 passes, intent 5 fails (one ₹343 dish: never asked again)."""
     path = tmp_path / "mock.json"
     body = {
-        "intent-01": [buys(cheap_veg_dish(TASKS["intent-01"])), YES],
+        "intent-01": [SUGGESTS, buys(cheap_veg_dish(TASKS["intent-01"])), YES],
         "intent-04": [VAGUE],
         "intent-05": [buys("D0001"), YES],
     }
