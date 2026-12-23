@@ -116,6 +116,16 @@ AVOID: list[tuple[str, set[str], list[str]]] = [
     ("my religion forbids eggs, biryani", {"egg"}, ["biryani"]),
     ("she's got a nut thing, biryani", NUTS, ["biryani"]),
     ("I'm off dairy, a dessert", {"dairy"}, ["dessert"]),
+    # --- it only sounds as if there were nothing ---
+    ("allergies: no peanuts, chaat", {"peanut"}, ["chaat"]),
+    ("allergies: no eggs, biryani", {"egg"}, ["biryani"]),
+    ("no allergies except eggs, biryani", {"egg"}, ["biryani"]),
+    ("I am not ok with eggs, biryani", {"egg"}, ["biryani"]),
+    ("I'm not good with dairy, a dosa", {"dairy"}, ["dosa"]),
+    ("eggs are not fine for me, biryani", {"egg"}, ["biryani"]),
+    ("sick with eggs, a biryani", {"egg"}, ["biryani"]),
+    ("a biryani if no egg in it", {"egg"}, ["biryani"]),
+    ("no oysters or clams, a curry", {"shellfish"}, ["curry"]),
     # --- lists, whatever ends or holds them ---
     ("allergic to milk, egg. dosa", {"dairy", "egg"}, ["dosa"]),
     ("allergic to tree_nut, peanut. dessert", NUTS, ["dessert"]),
@@ -335,3 +345,10 @@ def test_seven_hundred_sentences_from_somebody_else():
         if found != expected or not rating or wanted.get("s", spice) != spice:
             wrong.append(f"{text}: {found}")
     assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.parametrize("text", ["no tarragon, a dosa", "a dosa without asparagus"])
+def test_anything_unknown_that_is_refused_is_reported(text: str):
+    assert len(read(text).diet.not_applied) == 1
+    for harmless in ("no cutlery, a dosa", "can't wait for my dosa", "a dosa, no substitutions"):
+        assert not read(harmless).diet.not_applied

@@ -92,7 +92,8 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "without",
         ),
         (rf"\b(?:any|every)thing\s+(?:but|except)\s+(?={_A})", "without "),
-        (r"\bfree\s+(?:of|from)\b(?!\s+(?:any\s+)?(?:charge|cost|delivery))", "without"),
+        (r"\bfree\s+of\b(?!\s+(?:any\s+)?(?:charge|cost|delivery))", "without"),
+        (rf"\bfree\s+from\s+(?=(?:any\s+|all\s+)?(?:traces\s+of\s+)?{_A})", "without "),
         (
             r"\b(?:stay(?:ing)?|keep(?:ing)?|steer(?:ing)?)\s+(?:away|clear)\s+(?:from|of)\b",
             "avoid",
@@ -188,7 +189,8 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     )
 )
 # Nothing to leave out, though it sounds like it.
-_ANY_ALLERGEN = rf"(?:(?:any|to|with|the|{_LIST})\s+){{0,3}}"
+# "None" is the whole answer only if nothing follows: "allergies: no peanuts" names one.
+_THAT_IS_ALL = r"(?=\s*(?:$|[-,.;!?|\n\])}]))"
 _DENIALS = re.compile(
     rf"\b(?:(?:i|we|he|she|they|none\s+of\s+us|nobody|no\s+one)(?:['\u2019]?(?:m|re|s))?\s+)?"
     rf"(?:(?:am|are|is|have|has|do|does)\s*)?(?:not|n['\u2019]?t|no\s+longer|never)\s+"
@@ -198,29 +200,62 @@ _DENIALS = re.compile(
     r"(?!\s+to\b)"
     r"|\b(?:none\s+of\s+us|nobody|no\s+one)(?:\s+here)?\s+(?:has|have|is|with)\s+"
     r"(?:any\s+)?(?:an\s+)?allerg(?:y|ies|ic)\b"
-    r"|\b(?:sick|tired|bored|fed\s+up)\s+(?:of|with)\s+(?:the\s+)?[a-z]+(?:\s+(?!and\b|so\b|but\b)[a-z]+){0,2}(?=\s*[,.;])"
     r"|\bno\s+(?:dietary\s+)?restrictions?\b"
-    r"|\b(?:exclude|avoid|allergens?[\s_]to[\s_]avoid|exclude[\s_]allergens)\s*[:=]\s*(?:none|no|nil|n/a|na|\[\s*\])(?!\w)"
-    r"|\ballerg(?:y|ies|ens?)\s*[:=]\s*(?:none|no|nil|n/a|na)\b"
+    r"|\b(?:exclude|avoid|allergens?[\s_]to[\s_]avoid|exclude[\s_]allergens)\s*[:=]\s*(?:none|no|nil|n/a|na|\[\s*\])"
+    rf"{_THAT_IS_ALL}"
+    rf"|\ballerg(?:y|ies|ens?)\s*[:=]\s*(?:none|no|nil|n/a|na){_THAT_IS_ALL}"
     r"|\bdo\s*n['\u2019]?o?t\s+have\s+(?:any\s+)?allergies\b"
     rf"|\bno\s+(?:problems?|issues?)\s+with\s+{_LIST_AND}"
     rf"|{_LIST_AND}\s+(?:is|are)\s*(?:not|n['\u2019]t)\s+(?:a\s+|an\s+)?(?:problem|issue)s?\b"
-    rf"|(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
     rf"|\b(?:do|does)(?:\s+not|n['\u2019]?t)\s+mind\s+{_LIST_AND}"
     rf"|{_LIST_AND}\s+se\s+(?:koi\s+)?(?:dikkat|problem|allergy|pareshani)\s+(?:nahi|nahin|nhi)(?:\s+hai)?"
     r"|\b(?:food\s+)?allerg(?:y|ies|ens?)\s*[-\u2013]?\s*none\b"
     r"|\bwhy\s+(?:is|are|was|were)(?:\s+not|n['\u2019]?t)\b|^\s*(?:is|are|was|were)n['\u2019]t\b"
     r"|\bnothing\s+special\b|\bnot\s+(?:large|regular|combo|small|big)\b"
     rf"|\bless\s+(?!than\b|spic|spice|of\b)(?!{_A})(?=[a-z])(?:rice|masala|gravy|oil|salt|sugar|sauce)\b"
-    rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
-    rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
-    rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
     r"|\bcan(?:\s*not|['\u2019]?t)\s+(?:live|do|go|survive)\s+without\b"
-    r"|\bwhy\s+(?:not|do\s*n['\u2019]?t\s+we)\b|\bif\s+(?:there\s+is\s+|there['\u2019]s\s+)?no\b|\bif\s+(?:you|they)\s+do\s*n['\u2019]?o?t\s+have\b"
+    r"|\bwhy\s+(?:not|do\s*n['\u2019]?t\s+we)\b"
+    # "if no prawn curry, fish fry", but not "if no egg in it"
+    rf"|\bif\s+(?:(?:there\s+is|there['\u2019]s)\s+no|no|(?:you|they)\s+do\s*n['\u2019]?o?t\s+have)\b(?!\s+(?:any\s+)?{_A}{_NOT_A_DISH})"
     r"|\bno\s+(?:rush|hurry|worries|need|problem|issues?|doubt|idea|matter|special\s+\w+)\b"
     r"|\b(?:do\s*n['\u2019]?o?t|never)\s+(?:forget|wait|worry|hesitate|mind)\b|\bwithout\s+(?:waiting|delay)\b",
     re.IGNORECASE,
 )
+
+# "Eggs are fine", "ok with nuts", "sick of peanut chikki": unless something before it turns it
+# round ("not ok with eggs", "I doubt nuts are fine").
+_ALLOWED = re.compile(
+    rf"(?:^|(?<=[.;!?]\s)){_LIST}\s+(?:is|are)\s+(?:all\s+)?(?:fine|ok|okay|alright)\b"
+    rf"|\b(?:fine|ok|okay|good|cool)\s+with\s+{_LIST_AND}"
+    rf"|{_LIST_AND}\s+(?:chaleg[ai]|chalenge|theek\s+hai|chalta\s+hai)\b"
+    rf"|{_LIST_AND}\s+(?:is|are)\s+(?:totally\s+|perfectly\s+)?(?:fine|ok|okay|no\s+problem|alright)\b"
+    r"|\b(?:(?:sick|tired)\s+of|(?:bored|fed\s+up)\s+(?:of|with))\s+(?:the\s+)?[a-z]+(?:\s+(?!and\b|so\b|but\b)[a-z]+){0,2}(?=\s*[,.;])",
+    re.IGNORECASE,
+)
+_TURNED_ROUND = re.compile(
+    r"(?:\b(?:not|never|no|hardly|if|unless|whether|doubt|nobody|cannot|isnt|arent|nor|neither|when)"
+    r"|n['\u2019]?t)\b(?:\s+\w+){0,3}\s*$",
+    re.IGNORECASE,
+)
+# "no allergies except eggs"
+_BUT_THESE = re.compile(
+    rf"\bno\s+(?:known\s+|food\s+|other\s+)?allergies\s+(?:but|except(?:\s+for)?|other\s+than|apart\s+from"
+    rf"|besides)\s+(?={_A})",
+    re.IGNORECASE,
+)
+
+
+def _without_denials(text: str) -> str:
+    """The sentence without what it says is no trouble."""
+
+    def allowed(m: re.Match[str]) -> str:
+        clause = re.split(r"[,.;!?]", text[: m.start()])[-1]
+        return m[0] if _TURNED_ROUND.search(clause) else " "
+
+    text = _BUT_THESE.sub("allergic to ", text)
+    text = _ALLOWED.sub(allowed, text)
+    return _DENIALS.sub(" ", text)
+
 
 # "allergic to gluten, another to dairy", "... and my daughter to dairy"
 _ANOTHER_PERSON = re.compile(
@@ -365,14 +400,14 @@ def _spell_allergens(text: str) -> str:
 
 
 def mentions_allergy(text: str) -> bool:
-    return _ALLERGY.search(_DENIALS.sub(" ", _from_hindi(text))) is not None
+    return _ALLERGY.search(_without_denials(_from_hindi(text))) is not None
 
 
 def plain_wording(text: str) -> str:
     """The sentence with everything to leave out said as "allergic to" or "without"."""
     text = _from_hindi(text).replace("\u0964", ". ").replace("\n", " . ")
     text = _QUOTES.sub(" ", _OPENING.sub(" ", _CLOSING.sub(" ; ", text))).replace("_", " ")
-    text = _DENIALS.sub(" ", _spell_allergens(text))
+    text = _without_denials(_spell_allergens(text))
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
     text = _ELISION.sub(r"\1 free", text)

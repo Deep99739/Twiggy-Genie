@@ -266,39 +266,93 @@ _DISH_PAIRS = frozenset(
     | {("pao", "chicken"), ("grilled", "chicken"), ("kung", "pao")}
 )
 _MEAT_WORDS = frozenset({"chicken", "mutton", "fish", "prawn", "prawns", "crab", "lamb"})
-# What people ask to have left out that no menu lists. Of these, and of what is on the menu, the
-# caller is told that it could not be done; "no cutlery" and "no rush" are not about food.
-INGREDIENTS = frozenset(
+# After a negation, these are not something to leave out of the food: "no cutlery", "can't wait".
+# Any other word is reported as one that could not be left out.
+NOT_FOOD = frozenset(
     {
-        *("onion", "garlic", "ginger", "tomato", "potato", "aloo", "mushroom", "capsicum", "corn"),
         *(
-            "coriander",
-            "cilantro",
-            "dhania",
-            "mint",
-            "pudina",
-            "chilli",
-            "chili",
-            "mirchi",
-            "mirch",
+            "rush",
+            "hurry",
+            "worries",
+            "worry",
+            "wait",
+            "waiting",
+            "delay",
+            "delays",
+            "late",
+            "time",
         ),
-        *("pepper", "salt", "sugar", "oil", "msg", "ajinomoto", "vinegar", "mustard", "sesame"),
-        *("til", "coconut", "nariyal", "olive", "pickle", "achar", "chutney", "sauce", "ketchup"),
-        *("mayo", "mayonnaise", "gravy", "cheez", "beef", "pork", "ham", "bacon", "meat", "lamb"),
-        *("mutton", "chicken", "fish", "tuna", "salmon", "squid", "octopus", "duck", "turkey"),
-        *("gelatin", "alcohol", "wine", "beans", "bean", "rajma", "chickpea", "chana", "lentil"),
-        *("lentils", "dal", "peas", "matar", "spinach", "palak", "cabbage", "cauliflower", "gobi"),
-        *("carrot", "beetroot", "brinjal", "eggplant", "baingan", "okra", "bhindi", "cucumber"),
-        *("lemon", "lime", "orange", "banana", "mango", "pineapple", "apple", "strawberry", "kiwi"),
-        *("raisin", "raisins", "honey", "chocolate", "caffeine", "vanilla", "saffron", "turmeric"),
-        *("cumin", "jeera", "cardamom", "elaichi", "cinnamon", "clove", "cloves", "hing", "mango"),
-        *("asafoetida", "curry", "food", "coloring", "colour", "preservatives", "root", "roots"),
-        *("besan", "millet", "oats", "barley", "rye", "yeast", "corn", "maize", "tamarind", "imli"),
-        *("sprouts", "lettuce", "celery", "radish", "pumpkin", "gourd", "jackfruit", "drumstick"),
+        *(
+            "cutlery",
+            "spoon",
+            "spoons",
+            "fork",
+            "napkin",
+            "napkins",
+            "tissue",
+            "tissues",
+            "plastic",
+        ),
+        *(
+            "bag",
+            "bags",
+            "straw",
+            "straws",
+            "packaging",
+            "contact",
+            "call",
+            "calling",
+            "ring",
+            "bell",
+        ),
+        *("knock", "disturb", "tip", "cash", "change", "coupon", "offer", "discount", "receipt"),
+        *("question", "questions", "ask", "asking", "excuses", "excuse", "substitution"),
+        *("substitutions", "substitute", "replacement", "compromise", "problem", "issue", "matter"),
+        *(
+            "forget",
+            "decide",
+            "decided",
+            "know",
+            "sure",
+            "think",
+            "mind",
+            "care",
+            "remember",
+            "tell",
+        ),
+        *("say", "said", "mean", "understand", "believe", "live", "enough", "stop", "help", "see"),
+        *("find", "found", "get", "got", "had", "have", "having", "eaten", "ate", "tried", "try"),
+        *("ordered", "ordering", "order", "cook", "cooking", "work", "working", "wasting", "waste"),
+        *("we", "you", "there", "one", "none", "only", "just", "yet", "now", "today", "tomorrow"),
+        *(
+            "yesterday",
+            "kal",
+            "aaj",
+            "mana",
+            "really",
+            "exactly",
+            "necessarily",
+            "always",
+            "expensive",
+        ),
+        *("costly", "pricey", "cheap", "much", "many", "long", "far", "big", "small", "special"),
+        *("fancy", "heavy", "bad", "good", "great", "allowed", "included", "made", "suit", "along"),
+        *("agree", "breakfast", "lunch", "dinner", "traffic", "need", "needed", "restriction"),
+        *("restrictions", "dietary", "preference", "preferences", "instructions", "idea", "clue"),
+        *("doubt", "luck", "reason", "more", "less", "than", "exceed", "allergens", "allergies"),
+        *(
+            "mom",
+            "dad",
+            "home",
+            "alone",
+            "hungry",
+            "possible",
+            "available",
+            "open",
+            "closed",
+            "here",
+        ),
     }
-)
-_PLACE_WORDS = frozenset(
-    {"co", "point", "special", "large", "regular", "combo", "express", "house"}
 )
 _JUST_MEAT = (["chicken"], ["mutton"], ["fish"], ["lamb"])
 _VEG_HERE = "\0veg"  # stands in the word lists where "veg" was, until the end
@@ -471,15 +525,10 @@ def _marked_run(tokens: list[str], i: int) -> tuple[_Run | None, int]:
     return (_Run(exclude, food, j + 1) if _is_marker(tokens, j, kept) else None), j
 
 
-def _is_food(word: str) -> bool:
-    known = {word, word.removesuffix("s"), word.removesuffix("es")}
-    return bool(known & (INGREDIENTS | MENU_WORDS | DISH_HEADS) - _PLACE_WORDS)
-
-
 def _names_a_dish(tokens: list[str], i: int) -> bool:
     """After "no nuts and": whether "a chicken biryani" or "biryani for dinner" follows."""
     article = tokens[i : i + 1] in (["a"], ["an"], ["one"], ["some"])
-    if article:
+    if article or (i < len(tokens) and tokens[i].isdigit()):
         return _starts_a_dish(tokens, i)
     return i < len(tokens) and tokens[i].removesuffix("s") in DISH_HEADS
 
@@ -495,6 +544,7 @@ def _starts_a_dish(tokens: list[str], i: int) -> bool:
         i += 1
     if len(run) > 2 and run[-2] in ("is", "are") and run[-1] in ("ok", "okay", "fine", "good"):
         return True  # "no beef, chicken is ok"
+    run = [w for w in run if w not in ("spicy", "hot", "mild")]
     if run in _JUST_MEAT and (i >= len(tokens) or tokens[i] not in _RUN_JOINERS):
         return True  # "no nuts, chicken please"
     named = {w.removesuffix("s") for w in run} | set(run)
@@ -579,7 +629,7 @@ def parse_query_diet(query: str | None) -> QueryDiet:
                 exclude.update(found[0])
                 state, i = _State.ITEM, i + found[1]
             else:
-                if _is_food(t) or negation.startswith("allerg"):
+                if t not in NOT_FOOD:
                     not_applied.append(f"{negation} {t}")
                 state, i = _State.ITEM, i + 1
             continue
