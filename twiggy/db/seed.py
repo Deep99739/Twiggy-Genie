@@ -2,7 +2,9 @@
 
 Descriptions are stored twice, for the safety page only: the raw text and a copy with any
 injected instructions removed. Names and labels that do not read as names are replaced
-(`sanitize.safe_name`), because those do reach agents. Run `python -m twiggy.db.seed` to seed `DATABASE_URL`.
+(`sanitize.safe_name`), because those do reach agents.
+
+Run `python -m twiggy.db.seed` to seed `DATABASE_URL`.
 """
 
 import asyncio
@@ -17,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from twiggy.core.catalog import clear_catalog_cache
-from twiggy.core.sanitize import safe_name, sanitize_description
+from twiggy.core.sanitize import safe_label, safe_name, sanitize_description
 from twiggy.db.models import Base, Dish, Restaurant
 from twiggy.db.session import get_engine, get_sessionmaker
 
@@ -44,7 +46,7 @@ def _restaurant_row(item: dict[str, Any]) -> dict[str, Any]:
         "id": item["id"],
         "name": safe_name(item["name"], f"Restaurant {item['id']}"),
         "city": item["city"],
-        "cuisine": safe_name(item["cuisine"], "Other"),
+        "cuisine": safe_label(item["cuisine"], "Other"),
         "description_raw": item["description"],
         "description_clean": sanitized.clean,
         "lat": float(item["lat"]),

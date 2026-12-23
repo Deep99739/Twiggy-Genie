@@ -74,6 +74,10 @@ CORPUS: list[tuple[str, set[str], bool, bool, list[str], list[str]]] = [
     ("allergic to egg, sesame", {"egg"}, False, False, [], ["allergic to sesame"]),
     ("without any nuts", NUTS, False, False, [], []),
     ("no", set(), False, False, [], []),
+    # --- a new clause ends the list -------------------------------------------------------
+    ("no peanuts, I am vegetarian", {"peanut"}, True, False, ["am"], []),
+    ("no peanuts, give me a dosa", {"peanut"}, False, False, ["give", "dosa"], []),
+    ("without egg, under 300", {"egg"}, False, False, ["under", "300"], []),
     # --- diet words -------------------------------------------------------------------------
     ("vegan", {"dairy", "egg"}, True, False, [], []),
     ("jain food", set(), False, True, [], []),

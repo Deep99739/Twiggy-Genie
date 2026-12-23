@@ -6,9 +6,11 @@ restaurant in the searched area sells matching food, and only for a strong match
 The server never substitutes a different restaurant; with no match anywhere it
 offers `did_you_mean` suggestions instead.
 
-Queries are normalised first (`lexicon.normalize_query`: Hinglish and misspellings to the
-dataset's spelling), then read for diet words. Spelling help only finds more of what the
-profile already allows; every diet and allergen check runs on dish tags, never on names.
+Queries may be whole sentences. `read_request` takes out, in order: a restaurant named in
+full, limits ("under 150", "in 30 minutes"), Hinglish and misspellings (`lexicon`), diet
+words, spice, and words that only make it a request. What is left is food. Limits and diet
+words only narrow a search; spelling help only finds more of what the profile already
+allows; every diet and allergen check runs on dish tags, never on names.
 
 Nothing a restaurant wrote about itself reaches a caller: `get_menu`'s `about` is built from
 our own fields, and a description that tried to instruct AI agents is only mentioned.
@@ -35,7 +37,18 @@ from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
 from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import check_dish
-from twiggy.core.query_diet import FILLER_WORDS, parse_query_diet
+from twiggy.core.query_diet import QueryDiet, parse_query_diet
+from twiggy.core.query_limits import (
+    CHEAPEST_WORDS,
+    CHOOSE_FOR_ME,
+    DESCRIPTIVE_WORDS,
+    MEAL_WORDS,
+    REQUEST_WORDS,
+    QueryLimits,
+    Spice,
+    read_limits,
+    read_spice,
+)
 from twiggy.core.types import (
     CartRestaurantRef,
     Ctx,
@@ -56,6 +69,14 @@ NOTHING_SIMILAR = (
     "query or cuisine and the same other filters, and name one or two of those dishes."
 )
 MAX_SUGGESTIONS = 3
+DESSERTS = "Desserts"  # listed last when someone asks for lunch or dinner
+OPEN_ENDED = Message(
+    code="request_open_ended",
+    severity="requires_buyer_input",
+    content="The user has not said what they want to eat. Unless they already told you to "
+    "choose, do not pick for them: ask one short question, such as what kind of food or how "
+    "much to spend, and end your turn.",
+)
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -210,9 +231,78 @@ def _all_match(words: Iterable[str], name: str) -> bool:
     return all(word_matches(word, name) for word in words)
 
 
-def query_words(query: str | None) -> list[str]:
-    """Search words of a query, with filler words dropped."""
-    return [w for w in _split(query or "") if w not in FILLER_WORDS]
+@dataclass(frozen=True)
+class Request:
+    """What a search sentence asks for."""
+
+    named: Restaurant | None  # a restaurant named in full
+    limits: QueryLimits
+    diet: QueryDiet
+    spice: Spice
+    words: list[str]  # food, or a restaurant we do not know
+    descriptive: list[str]  # "light", "filling": nothing in the menu data says so
+    cheapest: bool
+    a_meal: bool
+    open_ended: bool  # it says nothing about what to eat: "something nice", "make it two"
+
+    def describe(self) -> str:
+        parts = [self.diet.describe(), *self.limits.describe(), *self.spice.describe()]
+        return "; ".join(p for p in parts if p)
+
+
+def _named_restaurant(
+    query: str, restaurants: Iterable[Restaurant]
+) -> tuple[Restaurant, str] | None:
+    """The restaurant whose whole name is in the query, and the query without the name."""
+    lowered = query.lower()
+    best: tuple[Restaurant, re.Match[str]] | None = None
+    for r in restaurants:
+        name_words = _split(r.name)
+        if len(name_words) < 2 or not lowered.count(name_words[0]):
+            continue
+        pattern = r"\b" + r"\W+".join(map(re.escape, name_words)) + r"\b"
+        found = re.search(pattern, lowered)
+        if found and (best is None or len(found[0]) > len(best[1][0])):
+            best = (r, found)
+    if best is None:
+        return None
+    restaurant, found = best
+    return restaurant, f"{query[: found.start()]} {query[found.end() :]}"
+
+
+def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> Request:
+    """Read a search sentence (see the module docstring for the order)."""
+    text = query or ""
+    named = _named_restaurant(text, restaurants)
+    if named is not None:
+        text = named[1]
+    limits = read_limits(text)
+    # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
+    diet = parse_query_diet(normalize_query(limits.rest))
+    spice = read_spice(diet.words)
+    words = [w for w in spice.words if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS]
+    descriptive = [w for w in spice.words if w in DESCRIPTIVE_WORDS]
+    said = set(_split(text))
+    open_ended = (
+        bool(said)
+        and named is None
+        and not (words or descriptive)
+        and limits == QueryLimits(rest=limits.rest)
+        and spice == Spice(words=spice.words)
+        and not (diet.describe() or diet.not_applied)
+        and not said & (CHOOSE_FOR_ME | CHEAPEST_WORDS)
+    )
+    return Request(
+        named=named[0] if named is not None else None,
+        limits=limits,
+        diet=diet,
+        spice=spice,
+        words=words,
+        descriptive=descriptive,
+        a_meal=bool(said & MEAL_WORDS),
+        cheapest=bool(said & CHEAPEST_WORDS),
+        open_ended=open_ended,
+    )
 
 
 # --- validation ---------------------------------------------------------------------------
@@ -238,6 +328,14 @@ def _check_non_negative(field: str, value: float | None) -> None:
 # --- dish views and filters ---------------------------------------------------------------
 
 
+def _least(*values: int | None) -> int | None:
+    return min((v for v in values if v is not None), default=None)
+
+
+def _most[N: (int, float)](*values: N | None) -> N | None:
+    return max((v for v in values if v is not None), default=None)
+
+
 @dataclass(frozen=True)
 class _DishFilters:
     veg_only: bool = False
@@ -246,6 +344,18 @@ class _DishFilters:
     max_spice: int | None = None
     max_eta: int | None = None
     jain_only: bool = False
+
+    def narrowed(self, request: Request) -> "_DishFilters":
+        """These filters and the ones a sentence states; the stricter of each counts."""
+        limits, spice = request.limits, request.spice
+        return _DishFilters(
+            veg_only=self.veg_only or request.diet.veg_only,
+            max_price=_least(self.max_price, limits.max_price),
+            min_spice=_most(self.min_spice, spice.minimum),
+            max_spice=_least(self.max_spice, spice.maximum),
+            max_eta=_least(self.max_eta, limits.max_eta),
+            jain_only=self.jain_only or request.diet.jain_only,
+        )
 
     def passes(self, view: DishView) -> bool:
         return (
@@ -289,6 +399,10 @@ def located(view: DishView, restaurant_name: str) -> LocatedDishView:
     return LocatedDishView(**dict(view), restaurant_name=restaurant_name)
 
 
+def _ranked(views: Iterable[DishView], cheapest: bool) -> list[DishView]:
+    return sorted(views, key=lambda d: (d.price if cheapest else 0, -d.rating, d.id))
+
+
 def _by_rating[V: DishView](views: Iterable[V]) -> list[V]:
     return sorted(views, key=lambda d: (-d.rating, d.id))
 
@@ -320,25 +434,32 @@ def _distance(caller: _Caller, restaurant: Restaurant) -> tuple[float, int]:
 
 def restaurant_messages(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
     """Warnings about a restaurant itself: closed now, or far from the delivery address."""
-    messages: list[Message] = []
-    if not restaurant.is_open:
-        messages.append(
-            Message(
-                code="restaurant_closed",
-                severity="recoverable",
-                content=f"{restaurant.name} is closed now and cannot take orders.",
-            )
+    return [*_closed_message(restaurant), *_far_message(restaurant, km, travel)]
+
+
+def _closed_message(restaurant: Restaurant) -> list[Message]:
+    if restaurant.is_open:
+        return []
+    return [
+        Message(
+            code="restaurant_closed",
+            severity="recoverable",
+            content=f"{restaurant.name} is closed now and cannot take orders.",
         )
-    if km > FAR_DISTANCE_KM:
-        messages.append(
-            Message(
-                code="far_restaurant",
-                severity="requires_buyer_review",
-                content=f"{restaurant.name} is in {restaurant.city}, {km:.0f} km away. "
-                f"Delivery would take about {travel} minutes.",
-            )
+    ]
+
+
+def _far_message(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
+    if km <= FAR_DISTANCE_KM:
+        return []
+    return [
+        Message(
+            code="far_restaurant",
+            severity="requires_buyer_review",
+            content=f"{restaurant.name} is in {restaurant.city}, {km:.0f} km away. "
+            f"Delivery would take about {travel} minutes.",
         )
-    return messages
+    ]
 
 
 def about_restaurant(restaurant: Restaurant) -> str:
@@ -421,6 +542,40 @@ def _candidates(
         if food:
             return food
     return [_Candidate(r, dishes.get(r.id, [])) for r in pool if _strong_name_match(r, name_words)]
+
+
+ASK_BEFORE_SWITCHING = (
+    " Tell the user. Order from another restaurant only if they say that is fine."
+)
+
+
+def _nothing_here(restaurant: Restaurant, words: Sequence[str]) -> Message:
+    return Message(
+        code="no_dish_match",
+        severity="requires_buyer_review",
+        content=f"{restaurant.name} has no dish matching '{' '.join(words)}'."
+        + ASK_BEFORE_SWITCHING,
+    )
+
+
+def _named_candidate(
+    restaurant: Restaurant,
+    dishes: dict[str, list[DishRow]],
+    food_words: list[str],
+    include_closed: bool,
+) -> tuple[list[_Candidate], list[Message]]:
+    """The one restaurant the user named, with the dishes they asked for there."""
+    menu = dishes.get(restaurant.id, [])
+    matching = [d for d in menu if _all_match(food_words, d.name)]
+    messages = [
+        m.model_copy(update={"content": m.content + ASK_BEFORE_SWITCHING})
+        for m in _closed_message(restaurant)
+    ]
+    if food_words and not matching:
+        messages.append(_nothing_here(restaurant, food_words))
+    if not matching or not (restaurant.is_open or include_closed):
+        return [], messages
+    return [_Candidate(restaurant, matching)], messages
 
 
 def _vocabulary(restaurants: Iterable[Restaurant], dishes: Iterable[DishRow]) -> set[str]:
@@ -521,31 +676,27 @@ async def search_restaurants(
 
     caller = await _caller(ctx)
     profile = caller.profile
-    # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
-    query_diet = parse_query_diet(normalize_query(query or ""))
+    # Restaurants fresh from the database; dishes from the process-wide copy.
+    restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
+    request = read_request(query, restaurants)
+    query_diet = request.diet
     # Every remaining word: used for name matches and suggestions.
-    words = list(query_diet.words)
+    words = request.words
     cuisine_words = _split(cuisine or "")
     filters = _DishFilters(
-        veg_only or query_diet.veg_only,
-        max_price,
-        min_spice_level,
-        max_spice_level,
-        max_eta_minutes,
-        jain_only=query_diet.jain_only,
-    )
+        veg_only, max_price, min_spice_level, max_spice_level, max_eta_minutes
+    ).narrowed(request)
+    min_rating = _most(min_rating, request.limits.min_rating)
     # Query exclusions are checked like profile allergens, so blocked dishes say why.
     search_profile = profile.model_copy(
         update={"allergens": sorted({*profile.allergens, *query_diet.exclude})}
     )
 
-    # Restaurants fresh from the database; dishes from the process-wide copy. Every city's
-    # dishes are needed only for a query (to build the vocabulary) or a cuisine (for the
-    # fallback).
-    restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
+    # Every city's dishes are needed only for a query (to build the vocabulary, or to find a
+    # named restaurant's) or a cuisine (for the fallback).
     city_ids = {r.id for r in restaurants if r.city == caller.city}
     all_dishes = await _catalog_dishes(ctx.session)
-    if not (words or cuisine_words):
+    if not (words or cuisine_words or request.named):
         all_dishes = tuple(d for d in all_dishes if d.restaurant_id in city_ids)
     dishes: dict[str, list[DishRow]] = {}
     for dish in all_dishes:
@@ -560,14 +711,25 @@ async def search_restaurants(
                 content=f"Couldn't apply '{phrase}' as a filter; results may include it.",
             )
         )
-    if query_diet.describe():
+    if applied := request.describe():
         messages.append(
             Message(
                 code="query_filters_applied",
                 severity="info",
-                content=f"Applied from your search: {query_diet.describe()}.",
+                content=f"Applied from your search: {applied}.",
             )
         )
+    if request.descriptive:
+        messages.append(
+            Message(
+                code="filter_not_applied",
+                severity="info",
+                content=f"The menu data does not say which dishes are "
+                f"{' or '.join(request.descriptive)}. Pick one that sounds right and say why.",
+            )
+        )
+    if request.open_ended and not cuisine_words and filters == _DishFilters():
+        messages.append(OPEN_ENDED)
     # Full sentences are common ("order 10 paneer biryanis for the office"). Words that
     # match nothing in the catalogue are skipped for the food match, and numbers never
     # count as food. With no known word left, the query counts as none; otherwise every
@@ -607,7 +769,15 @@ async def search_restaurants(
     city_restaurants = [r for r in restaurants if r.city == caller.city]
     scope: Literal["city", "other_cities"] = "city"
     city_pool = [r for r in city_restaurants if in_pool(r)]
-    candidates = _candidates(city_pool, dishes, food_words, name_words)
+    if request.named is not None:
+        # Only this restaurant: another one is never offered in its place.
+        named = request.named
+        candidates, about = _named_candidate(named, dishes, food_words, include_closed)
+        messages.extend(about)
+        scope = "city" if named.city == caller.city else "other_cities"
+        name_words, may_fall_back = [], False
+    else:
+        candidates = _candidates(city_pool, dishes, food_words, name_words)
     if not candidates and may_fall_back:
         all_pool = [r for r in restaurants if in_pool(r)]
         candidates = _candidates(all_pool, dishes, food_words, name_words)
@@ -639,13 +809,25 @@ async def search_restaurants(
                 distance_km=km,
                 travel_minutes=travel,
                 eta_minutes=min(v.eta_minutes for v in eligible),
-                matching_dishes=_by_rating(eligible)[:MAX_MATCHING_DISHES],
+                matching_dishes=_ranked(eligible, request.cheapest)[:MAX_MATCHING_DISHES],
             )
         )
-    hits.sort(key=lambda h: (not h.is_open, -h.rating, h.eta_minutes, h.id))
+    hits.sort(
+        key=lambda h: (
+            not h.is_open,
+            request.a_meal and h.cuisine == DESSERTS,
+            h.matching_dishes[0].price if request.cheapest else 0,
+            -h.rating,
+            h.eta_minutes,
+            h.id,
+        )
+    )
 
     similar: list[LocatedDishView] = []
-    if scope == "other_cities":
+    if scope == "other_cities" and request.named is not None:
+        named_km, named_travel = _distance(caller, request.named)
+        messages.extend(_far_message(request.named, named_km, named_travel))
+    elif scope == "other_cities":
         similar = _similar_in_city(
             city_restaurants, dishes, food_words, caller, search_profile, filters, include_closed
         )
@@ -742,24 +924,31 @@ async def get_menu(
         )
     caller = await _caller(ctx)
     km, travel = _distance(caller, restaurant)
-    words = query_words(normalize_query(query or ""))
-    filters = _DishFilters(veg_only, max_price, min_spice_level, max_spice_level)
+    request = read_request(query, [restaurant])
+    words = request.words
+    filters = _DishFilters(veg_only, max_price, min_spice_level, max_spice_level).narrowed(request)
+    profile = caller.profile.model_copy(
+        update={"allergens": sorted({*caller.profile.allergens, *request.diet.exclude})}
+    )
+    messages = restaurant_messages(restaurant, km, travel)
+    messages.extend(untracked_message(caller.profile))
+    messages.extend(_withheld_message(restaurant))
 
     rows = await ctx.session.scalars(
         select(Dish).where(Dish.restaurant_id == restaurant.id).order_by(Dish.id)
     )
     views = [
         view
-        for view in (to_dish_view(d, caller.profile, travel) for d in rows)
+        for view in (to_dish_view(d, profile, travel) for d in rows)
         if filters.passes(view)
         and _all_match(words, view.name)
         and (view.compatible or not only_compatible)
     ]
-    views.sort(key=lambda d: (not d.compatible, -d.rating, d.id))
-
-    messages = restaurant_messages(restaurant, km, travel)
-    messages.extend(untracked_message(caller.profile))
-    messages.extend(_withheld_message(restaurant))
+    if words and not views:
+        messages.append(_nothing_here(restaurant, words))
+    views.sort(
+        key=lambda d: (not d.compatible, d.price if request.cheapest else 0, -d.rating, d.id)
+    )
 
     return MenuResult(
         restaurant=RestaurantInfo(

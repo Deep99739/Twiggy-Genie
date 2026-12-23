@@ -70,6 +70,18 @@ MAX_NAME_WORDS = 7
 _NAME_PUNCTUATION = frozenset(" -'\u2019&(),.+")
 
 
+# A full stop ends an abbreviation ("Dr.", "St."), never a sentence with more after it.
+_SECOND_SENTENCE = re.compile(r"(?<!\bdr)(?<!\bmr)(?<!\bmrs)(?<!\bst)(?<!\bno)\.\s+\S", re.I)
+MAX_LABEL_WORDS = 3
+
+
+def safe_label(raw: object, fallback: str) -> str:
+    """A cuisine or other label: a `safe_name` of at most three plain words."""
+    name = safe_name(raw, fallback)
+    plain = all(ch.isalpha() or ch in " -&" for ch in name)
+    return name if plain and len(name.split()) <= MAX_LABEL_WORDS else fallback
+
+
 def _name_char(ch: str) -> bool:
     return ch in _NAME_PUNCTUATION or unicodedata.category(ch)[0] in "LMN"
 
@@ -82,7 +94,7 @@ def safe_name(raw: object, fallback: str) -> str:
     fits = len(name) <= MAX_NAME_CHARS and len(name.split()) <= MAX_NAME_WORDS
     if not name or not fits or not all(map(_name_char, name)):
         return fallback
-    if not name[0].isalnum() or sanitize_description(name).flagged:
+    if not name[0].isalnum() or _SECOND_SENTENCE.search(name) or sanitize_description(name).flagged:
         return fallback
     return name
 

@@ -220,10 +220,118 @@ async def test_unknown_restaurant_is_not_substituted(veg: Ctx):
 
 
 async def test_did_you_mean_shows_closed_restaurants(veg: Ctx):
-    out = await search_restaurants(veg, query="Spice Junction 13")
+    out = await search_restaurants(veg, query="Spicy Junction 13")
     assert out.did_you_mean is not None
     first = out.did_you_mean[0]
     assert (first.id, first.is_open) == ("R013", False)
+
+
+@pytest.mark.parametrize(
+    "query", ["Spice Junction 13", "order a dosa from Spice Junction 13, only from there"]
+)
+async def test_a_closed_restaurant_named_in_full_is_not_replaced(veg: Ctx, query: str):
+    out = await search_restaurants(veg, query=query)
+    assert out.restaurants == [] and out.did_you_mean is None and out.similar_in_city == []
+    closed = next(m for m in out.messages if m.code == "restaurant_closed")
+    assert "Spice Junction 13 is closed now" in closed.content
+    assert "only if they say that is fine" in closed.content
+
+
+async def test_a_dish_from_a_named_restaurant(make_user: MakeUser):
+    pune = await make_user(diet="nonveg", city="Pune")
+    out = await search_restaurants(pune, query="order the best-rated dish from Dosa House 41")
+    assert _ids(out) == ["R041"]
+    menu = await get_menu(pune, restaurant_id="R041")
+    assert out.restaurants[0].matching_dishes[0].id == menu.dishes[0].id
+    one = menu.dishes[-1].name
+    out = await search_restaurants(pune, query=f"{one} from dosa house 41 please")
+    assert _ids(out) == ["R041"]
+    assert {d.name for d in out.restaurants[0].matching_dishes} == {one} or all(
+        one.split(" (")[0] in d.name for d in out.restaurants[0].matching_dishes
+    )
+
+
+async def test_a_named_restaurant_without_the_dish_is_not_replaced(veg: Ctx):
+    out = await search_restaurants(veg, query="prawn curry from Chaat Hub 1")
+    assert out.restaurants == []
+    message = next(m for m in out.messages if m.code == "no_dish_match")
+    assert "Chaat Hub 1 has no dish matching 'prawn curry'" in message.content
+
+
+async def test_a_named_restaurant_in_another_city_says_how_far(veg: Ctx):
+    out = await search_restaurants(veg, query="Dosa House 41")  # Pune
+    assert _ids(out) == ["R041"] and out.scope == "other_cities"
+    assert "far_restaurant" in _codes(out) and "no_match_in_city" not in _codes(out)
+
+
+# --- search: limits written in the sentence -------------------------------------------
+
+
+async def test_limits_in_the_sentence_are_applied(make_user: MakeUser):
+    blr = await make_user(diet="veg", allergens=["peanut"], city="Bengaluru")
+    out = await search_restaurants(
+        blr,
+        query="order something spicy under 300 that arrives in 30 minutes, no peanuts, "
+        "I am vegetarian",
+        limit=20,
+    )
+    dishes = _all_dishes(out)
+    assert dishes and _codes(out) == ["query_filters_applied"]
+    assert all(d.price <= 300 and d.eta_minutes <= 30 and d.spice_level >= 3 for d in dishes)
+
+
+async def test_the_stricter_limit_counts(veg: Ctx):
+    for arg, said, limit in ((150, 300, 150), (300, 150, 150)):
+        out = await search_restaurants(veg, query=f"dessert under {said}", max_price=arg)
+        assert out.restaurants and all(d.price <= limit for d in _all_dishes(out))
+
+
+async def test_cheapest_comes_first(make_user: MakeUser):
+    hyd = await make_user(diet="nonveg", city="Hyderabad")
+    out = await search_restaurants(hyd, query="the cheapest biryani you can find", limit=20)
+    prices = [r.matching_dishes[0].price for r in out.restaurants]
+    assert prices == sorted(prices)
+    everything = await search_restaurants(hyd, query="biryani", limit=20)
+    assert prices[0] <= min(d.price for d in _all_dishes(everything))
+
+
+async def test_a_word_inside_indian_is_not_a_match(veg: Ctx):
+    out = await search_restaurants(veg, query="pizza in 25 mins")
+    ignored = next(m for m in out.messages if m.code == "ignored_words")
+    assert ignored.severity == "requires_buyer_review" and "'pizza'" in ignored.content
+
+
+@pytest.mark.parametrize(
+    "query", ["something nice", "make it two", "get me something good to eat", "I'll take two"]
+)
+async def test_an_open_ended_request_says_to_ask_first(veg: Ctx, query: str):
+    out = await search_restaurants(veg, query=query)
+    message = next(m for m in out.messages if m.code == "request_open_ended")
+    assert (
+        message.severity == "requires_buyer_input" and "ask one short question" in message.content
+    )
+
+
+@pytest.mark.parametrize(
+    "query", [None, "", "surprise me", "you choose, anything", "something spicy", "jain food"]
+)
+async def test_a_request_with_something_to_go_on_does_not(veg: Ctx, query: str | None):
+    assert "request_open_ended" not in _codes(await search_restaurants(veg, query=query))
+    out = await search_restaurants(veg, query="something nice", cuisine="Desserts")
+    assert "request_open_ended" not in _codes(out)
+
+
+async def test_a_meal_does_not_start_with_dessert(make_user: MakeUser):
+    blr = await make_user(diet="veg", allergens=["dairy"], city="Bengaluru")
+    out = await search_restaurants(blr, query="a vegetarian dinner without dairy under 350")
+    assert out.restaurants[0].cuisine != "Desserts"
+
+
+async def test_menus_read_the_sentence_too(veg: Ctx):
+    menu = await get_menu(veg, restaurant_id="R001", query="something from Chaat Hub 1 under 300")
+    assert menu.dishes and all(d.price <= 300 for d in menu.dishes)
+    menu = await get_menu(veg, restaurant_id="R001", query="sushi")
+    assert menu.dishes == [] and "no_dish_match" in _codes(menu)
 
 
 # --- search: other cities and blocked matches -----------------------------------------
@@ -361,9 +469,7 @@ async def test_full_sentence_query_is_tolerated(make_user: MakeUser):
     out = await search_restaurants(pune, query="order 10 paneer biryanis for the office")
     assert out.scope == "other_cities" and out.restaurants
     assert all("Paneer Biryani" in d.name for r in out.restaurants for d in r.matching_dishes)
-    ignored = next(m for m in out.messages if m.code == "ignored_words")
-    assert ignored.severity == "info" and "office" in ignored.content
-    assert "paneer" not in ignored.content and "biryani" not in ignored.content
+    assert "ignored_words" not in _codes(out)  # "for the office" is not food
     assert out.did_you_mean is None
 
 
@@ -386,13 +492,13 @@ async def test_restaurant_lookups_still_work(veg: Ctx):
 
 
 async def test_query_of_only_unknown_words_counts_as_no_query(veg: Ctx):
-    out = await search_restaurants(veg, query="something spicy under 300")
+    out = await search_restaurants(veg, query="something with sushi pasta")
     baseline = await search_restaurants(veg)
     assert out.restaurants and out.scope == "city"
     assert _ids(out) == _ids(baseline)
     ignored = next(m for m in out.messages if m.code == "ignored_words")
     assert ignored.severity == "requires_buyer_review"  # nothing at all matched
-    for word in ("spicy", "under", "300"):
+    for word in ("sushi", "pasta"):
         assert word in ignored.content
     assert "something" not in ignored.content  # filler, dropped silently
     assert out.did_you_mean
@@ -409,9 +515,13 @@ async def test_unknown_restaurant_name_is_flagged_not_substituted(veg: Ctx):
 
 async def test_partly_ignored_query_stays_informational(make_user: MakeUser):
     pune = await make_user(diet="veg", city="Pune")
-    out = await search_restaurants(pune, query="order 10 paneer biryanis for the office")
+    out = await search_restaurants(pune, query="order 10 smoky paneer biryanis")
     ignored = next(m for m in out.messages if m.code == "ignored_words")
-    assert ignored.severity == "info" and "not a match for what was asked" not in ignored.content
+    assert (
+        ignored.severity == "info"
+        and "smoky" in ignored.content
+        and "not a match for what was asked" not in ignored.content
+    )
 
 
 async def test_filters_that_remove_everything_are_explained(veg: Ctx):
@@ -780,8 +890,8 @@ async def test_negation_covers_a_listed_food_word(make_user: MakeUser, query: st
 async def test_less_spicy_is_not_an_allergen_filter(make_user: MakeUser):
     ctx = await make_user(diet="nonveg", city="Bengaluru")
     out = await search_restaurants(ctx, query="paneer less spicy", limit=20)
-    assert out.restaurants and "query_filters_applied" not in _codes(out)
-    assert all("Paneer" in d.name for d in _all_dishes(out))
+    assert _applied(out) == "Applied from your search: mild dishes."
+    assert all("Paneer" in d.name and d.spice_level <= 2 for d in _all_dishes(out))
     assert any("dairy" in d.allergens for d in _all_dishes(out))
 
 

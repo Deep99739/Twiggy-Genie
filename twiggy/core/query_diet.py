@@ -14,7 +14,8 @@ and read left to right by a small state machine:
 - ITEM: just read an item of a negated list. The list continues only across a joiner
   ("," "&" "/" "+" "and" "or" "n" "plus" "nor"); anything else ends it without being
   consumed. A word joined to the list is part of it, so "no egg plus naan" negates naan.
-- JOINED: just read a joiner inside a negated list. The next word is another item.
+- JOINED: just read a joiner inside a negated list. The next word is another item, unless
+  it starts a new clause ("no peanuts, I am vegetarian").
 
 An item is an allergen (excluded) or a food word, which cannot be filtered: it is
 dropped and reported as not applied ("no chicken"). A negation, a diet word or a marker
@@ -44,6 +45,13 @@ FILLER_WORDS = frozenset(
         *("the", "a", "an", "some", "any", "from", "near", "me", "for", "of", "and", "with"),
         *("please", "order", "get", "want", "i", "something", "best"),
     }
+)
+
+# Start a new clause: "no peanuts, I am vegetarian", "no egg, give me a dosa". A negated list
+# never runs on past one of these.
+_CLAUSE_STARTS = frozenset(
+    {"i", "im", "am", "we", "it", "is", "my", "get", "give", "send", "order", "want", "please"}
+    | {"but", "just", "under", "below", "within", "in", "that", "make", "show", "find"}
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
@@ -206,6 +214,8 @@ def parse_query_diet(query: str | None) -> QueryDiet:
                 # A negation straight before a joiner negates nothing; the joiner is stray.
                 state = _State.JOINED if state is not _State.NEGATED else _State.FOOD
                 i += 1
+            elif t in _CLAUSE_STARTS:
+                state = _State.FOOD
             elif t in FILLER_WORDS:
                 i += 1
             elif _negation(tokens, i) or t in _MARKERS:

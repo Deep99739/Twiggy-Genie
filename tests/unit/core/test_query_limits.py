@@ -1,0 +1,122 @@
+"""Limits written inside a search sentence, the way people and assistants write them."""
+
+import json
+import re
+
+import pytest
+
+from twiggy.core.lexicon import normalize_query
+from twiggy.core.query_diet import parse_query_diet
+from twiggy.core.query_limits import REQUEST_WORDS, read_limits, read_spice
+from twiggy.db.seed import DATASET_DIR
+
+# (query, highest price, longest delivery, what is left)
+LIMITS: list[tuple[str, int | None, int | None, str]] = [
+    ("a dessert under 150", 150, None, "a dessert"),
+    ("a vegetarian dinner without dairy under 350", 350, None, "a vegetarian dinner without dairy"),
+    ("biryani below ₹250", 250, None, "biryani"),
+    ("biryani under Rs. 1,200", 1200, None, "biryani"),
+    ("thali for less than 150 rupees", 150, None, "thali for"),
+    ("no more than ₹150 for dessert", 150, None, "for dessert"),
+    ("nothing over 200", 200, None, ""),
+    ("dosa max 200", 200, None, "dosa"),
+    ("dosa 200 max", 200, None, "dosa"),
+    ("dosa for 200 or less", 200, None, "dosa for"),
+    ("A dessert for 100 rupees or less.", 100, None, "A dessert for ."),
+    ("my budget is 400, paneer", 400, None, "paneer"),
+    ("paneer with a 400 rupee budget", 400, None, "paneer with a"),
+    ("between 200 and 300 biryani", 300, None, "biryani"),
+    ("₹300 biryani", 300, None, "biryani"),
+    ("biryani within 1k", 1000, None, "biryani"),
+    ("dosa under three hundred", 300, None, "dosa"),
+    ("dosa under two hundred and fifty rupees", 250, None, "dosa"),
+    ("fifty rupees snack", 50, None, "snack"),
+    ("200 ke andar kuch teekha", 200, None, "kuch teekha"),
+    ("biryani 200 se kam", 200, None, "biryani"),
+    ("dosa 150 tak", 150, None, "dosa"),
+    # time
+    ("pizza delivered in 25 mins", None, 25, "pizza"),
+    ("dosa within half an hour", None, 30, "dosa"),
+    ("something here in under an hour", None, 60, "something here in"),
+    (
+        "order something spicy under 300 that arrives in 30 minutes",
+        300,
+        30,
+        "order something spicy",
+    ),
+    ("30 min delivery", None, 30, "delivery"),
+    ("dosa arriving within 30", None, 30, "dosa"),
+    ("not more than 45 minutes, idli", None, 45, ", idli"),
+    ("aadhe ghante mein dosa", None, 30, "dosa"),
+    # numbers that are not limits
+    ("Dosa Junction 7", None, None, "Dosa Junction 7"),
+    (
+        "order 10 paneer biryanis for the office",
+        None,
+        None,
+        "order 10 paneer biryanis for the office",
+    ),
+    ("chicken biryani for 2", None, None, "chicken biryani for 2"),
+    ("dinner within 15 km", None, None, "dinner within 15 km"),
+    ("a feast for ten, at least 3,000 rupees of food", None, None, "a feast for ten, of food"),
+    ("masala dosa", None, None, "masala dosa"),
+    ("", None, None, ""),
+]
+
+
+@pytest.mark.parametrize(("query", "price", "eta", "rest"), LIMITS, ids=[q for q, *_ in LIMITS])
+def test_limits(query: str, price: int | None, eta: int | None, rest: str):
+    out = read_limits(query)
+    assert (out.max_price, out.max_eta, out.rest) == (price, eta, rest)
+
+
+@pytest.mark.parametrize(
+    ("query", "rating"),
+    [
+        ("rated above 4.5 biryani", 4.5),
+        ("4 star dosa", 4.0),
+        ("dosa 4+ stars", 4.0),
+        ("best rated dosa", None),
+    ],
+)
+def test_rating(query: str, rating: float | None):
+    assert read_limits(query).min_rating == rating
+
+
+@pytest.mark.parametrize(
+    ("query", "low", "high", "words"),
+    [
+        ("something spicy", 3, None, ()),
+        ("very spicy curry", 4, None, ("curry",)),
+        ("less spicy paneer", None, 2, ("paneer",)),
+        ("paneer, not too spicy", None, 2, ("paneer",)),
+        ("mild dosa", None, 2, ("dosa",)),
+        ("no spice please", None, 2, ()),
+        ("i don't want anything spicy", None, 2, ()),
+        ("medium spicy noodles", None, 3, ("noodles",)),
+        ("kam teekha biryani", None, 2, ("biryani",)),
+        ("kuch teekha", 3, None, ()),
+        ("masala dosa", None, None, ("masala", "dosa")),
+    ],
+)
+def test_spice(query: str, low: int | None, high: int | None, words: tuple[str, ...]):
+    left = parse_query_diet(normalize_query(read_limits(query).rest)).words
+    spice = read_spice([w for w in left if w not in REQUEST_WORDS - {"very"}])
+    assert (spice.minimum, spice.maximum, spice.words) == (low, high, words)
+
+
+def test_a_list_of_allergens_before_less_spicy_is_still_excluded():
+    diet = parse_query_diet(normalize_query(read_limits("egg and nut less spicy").rest))
+    assert set(diet.exclude) == {"egg", "peanut", "tree_nut"}
+
+
+def test_no_request_word_is_food_or_a_name():
+    """Dropping a menu word would silently change what is searched for."""
+    menu = {
+        word
+        for name in ("restaurants", "dishes")
+        for row in json.loads((DATASET_DIR / f"{name}.json").read_text())
+        for text in (row["name"], row.get("cuisine", ""))
+        for word in re.findall(r"[a-z]+", text.lower())
+    }
+    assert menu & REQUEST_WORDS == set()
