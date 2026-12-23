@@ -19,8 +19,9 @@ from twiggy.core.catalog import read_request
 from twiggy.core.types import Ctx, Message
 from twiggy.db.models import AuditEvent, Dish, Restaurant
 
+NOT_AS_ASKED = ("asked_to_avoid", "earlier_searches_not_checked")
 LOOK_BACK = timedelta(minutes=30)
-_MAX_SEARCHES = 50  # different ones
+MAX_SEARCHES = 50  # different ones; with more, the oldest are not read, and that is said
 _SEARCHES = ("search_restaurants", "get_menu")
 
 
@@ -28,6 +29,7 @@ _SEARCHES = ("search_restaurants", "get_menu")
 class Asked:
     max_price: int | None = None  # from the latest search that had a limit
     avoid: frozenset[str] = frozenset()  # allergens left out of any of the searches
+    all_read: bool = True  # False when there were too many searches to read them all
 
 
 def _read(query: str | None, stated: int | None, restaurants: Sequence[Restaurant]) -> Asked:
@@ -68,7 +70,7 @@ async def what_was_asked(ctx: Ctx) -> Asked:
         )
         .group_by(query, price)
         .order_by(func.max(AuditEvent.at).desc())
-        .limit(_MAX_SEARCHES)
+        .limit(MAX_SEARCHES + 1)
     )
     searches = rows.all()
     if not searches:
@@ -76,11 +78,11 @@ async def what_was_asked(ctx: Ctx) -> Asked:
     restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
     max_price: int | None = None
     avoid: frozenset[str] = frozenset()
-    for said, stated in searches:
+    for said, stated in searches[:MAX_SEARCHES]:
         found = _read(said, int(stated) if stated is not None else None, restaurants)
         max_price = found.max_price if max_price is None else max_price
         avoid |= found.avoid
-    return Asked(max_price, avoid)
+    return Asked(max_price, avoid, all_read=len(searches) <= MAX_SEARCHES)
 
 
 def above_search_limit(asked: Asked, total: int) -> list[Message]:
@@ -100,8 +102,16 @@ def above_search_limit(asked: Asked, total: int) -> list[Message]:
 
 
 def asked_to_avoid(asked: Asked, dishes: Iterable[Dish]) -> list[Message]:
-    """One message for each dish with an allergen the user's searches left out."""
-    return [
+    """One message for each dish with an allergen the user's searches left out, and one if
+    some searches were too long ago to be read."""
+    unread = Message(
+        code="earlier_searches_not_checked",
+        severity="requires_buyer_review",
+        content="There have been too many searches to check this against all of them. If the user "
+        "named an allergy or anything else to leave out that is not in their profile, make sure "
+        "no dish here has it before going on.",
+    )
+    found_in = [
         Message(
             code="asked_to_avoid",
             severity="requires_buyer_review",
@@ -112,3 +122,4 @@ def asked_to_avoid(asked: Asked, dishes: Iterable[Dish]) -> list[Message]:
         for dish in dishes
         if (found := sorted(asked.avoid & set(dish.allergens)))
     ]
+    return found_in if asked.all_read else [*found_in, unread]

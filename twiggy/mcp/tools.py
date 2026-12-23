@@ -31,6 +31,7 @@ from pydantic import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from twiggy.core.asked import NOT_AS_ASKED
 from twiggy.core.audit import Outcome, record_audit
 from twiggy.core.cart import (
     CartResult,
@@ -455,7 +456,7 @@ def _call_cart(fn: Callable[..., Awaitable[CartResult]]) -> Handler:
 
     async def run(ctx: Ctx, args: BaseModel) -> BaseModel:
         result = await fn(ctx, **args.model_dump())
-        warnings = [m.content for m in result.messages if m.code == "asked_to_avoid"]
+        warnings = [m.content for m in result.messages if m.code in NOT_AS_ASKED]
         return _CartStep(
             cart=result.cart,
             messages=result.messages,

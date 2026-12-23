@@ -18,7 +18,7 @@ from tests.conftest import MakeUser
 from tests.support import Clock, find_dish
 from tests.unit.mcp.test_envelope import without_reference
 from twiggy.config import get_settings
-from twiggy.core import cart, catalog, groups, orders, quotes
+from twiggy.core import asked, cart, catalog, groups, orders, quotes
 from twiggy.core.audit import list_audit
 from twiggy.core.types import Ctx
 from twiggy.db.models import AuditEvent, Order, Quote
@@ -814,6 +814,21 @@ async def test_an_allergy_named_in_a_search_is_remembered(run: Run, query: str):
         note = next(m for m in out["messages"] if m["code"] == "asked_to_avoid")
         assert note["severity"] == "requires_buyer_review" and "contains dairy" in note["content"]
         assert out["next_step"].startswith(note["content"])
+
+
+async def test_more_searches_than_are_read_is_said_out_loud(run: Run, veg_dish: str):
+    """Past the cap an allergy named early on is no longer known: never silently."""
+    await run("search_restaurants", {"query": "dinner for my son, he is allergic to dairy"})
+    for n in range(asked.MAX_SEARCHES - 1):
+        await run("search_restaurants", {"max_price": 5000 + n})
+    out = await run("add_to_cart", {"dish_id": veg_dish})
+    assert not any(m["code"] == "earlier_searches_not_checked" for m in out["messages"])
+    await run("search_restaurants", {"max_price": 9000})
+    for name, raw in (("add_to_cart", {"dish_id": veg_dish}), ("preview_order", {})):
+        out = await run(name, raw)
+        note = next(m for m in out["messages"] if m["code"] == "earlier_searches_not_checked")
+        assert note["severity"] == "requires_buyer_review" and "allerg" in note["content"]
+        assert note["content"] in out["next_step"]
 
 
 async def test_our_own_app_is_not_told_about_search_limits(
