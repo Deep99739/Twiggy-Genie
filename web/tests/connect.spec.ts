@@ -31,3 +31,29 @@ test("setup shows which dishes fit as the choices change", async ({ page }) => {
   await page.getByRole("checkbox", { name: "Dairy" }).check();
   await expect(row("Paneer Butter Masala")).toContainText("Has dairy");
 });
+
+test("a token can be made that cannot place orders", async ({ page }) => {
+  await signUp(page, "token-reader");
+  await page.goto("/connect");
+  const canOrder = page.getByRole("checkbox", { name: "Can place orders" });
+  await expect(canOrder).toBeChecked();
+  await page.getByLabel("Token name").fill("Reader");
+  await canOrder.uncheck();
+  await page.getByRole("button", { name: "Create token" }).click();
+  await expect(page.getByLabel("New token", { exact: true })).toHaveValue(/^twg_/);
+  const token = await page.getByLabel("New token", { exact: true }).inputValue();
+  await expect(canOrder).toBeChecked(); // back to the default for the next one
+
+  await page.getByLabel("Token name").fill("Laptop");
+  await page.getByRole("button", { name: "Create token" }).click();
+  const list = page.getByRole("region", { name: "Your tokens" });
+  await expect(list.getByRole("listitem").filter({ hasText: "Reader" })).toContainText("Can't place orders.");
+  await expect(list.getByRole("listitem").filter({ hasText: "Laptop" })).toBeVisible();
+  await expect(list.getByRole("listitem").filter({ hasText: "Laptop" })).not.toContainText("Can't place orders.");
+
+  const refused = await page.request.post("/api/v1/orders", {
+    headers: { authorization: `Bearer ${token}` },
+    data: { confirmation_id: "cnf_any" },
+  });
+  expect((await refused.json()).error.code).toBe("token_cannot_order");
+});

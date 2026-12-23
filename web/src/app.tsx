@@ -5,6 +5,7 @@ import { BareLayout, PlateLayout } from "./components/bare-layout";
 import { LoadingScreen } from "./components/ui/loading";
 import { useAuth } from "./lib/auth";
 import { type Area, redirectFor, returnPath } from "./lib/routing";
+import { ApprovePage } from "./pages/approve";
 import { AuthorizePage } from "./pages/authorize";
 import { ChatPage } from "./pages/chat";
 import { ConnectPage } from "./pages/connect";
@@ -80,6 +81,16 @@ export function App() {
           <Guard area="consent">
             <BareLayout>
               <AuthorizePage />
+            </BareLayout>
+          </Guard>
+        }
+      />
+      <Route
+        path="/approve/:id"
+        element={
+          <Guard area="consent">
+            <BareLayout>
+              <ApprovePage />
             </BareLayout>
           </Guard>
         }

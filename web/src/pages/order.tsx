@@ -10,6 +10,7 @@ import { LoadError } from "../components/ui/notice";
 import { pictured } from "../lib/dishes";
 import type { Order } from "../lib/genie-types";
 import { orderHeading, useMinutesLeft, useOrderPage } from "../lib/order-page";
+import { approvedText } from "../lib/order-words";
 import { useTitle } from "../lib/title";
 import type { CancelFlow } from "../lib/use-order-tracking";
 
@@ -53,6 +54,7 @@ function Tracked({ order, cancel }: { order: Order; cancel: CancelFlow }) {
   const heading = orderHeading(order.status);
   useTitle(heading);
   const { deliver_to: to, bill } = order;
+  const approved = approvedText(order.approved_by);
 
   return (
     <div className="grid gap-5 nav:grid-cols-[minmax(0,1fr)_24rem] nav:items-start">
@@ -79,6 +81,7 @@ function Tracked({ order, cancel }: { order: Order; cancel: CancelFlow }) {
           </div>
           <BillLines lines={order.lines} />
           <BillTotal delivery={bill.delivery_fee} total={bill.total} />
+          {approved && <p className="border-t border-line pt-5 text-muted">{approved}</p>}
         </div>
       </aside>
     </div>

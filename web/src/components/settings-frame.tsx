@@ -1,4 +1,4 @@
-import { ArrowLeft, Ban, History, type LucideIcon, Plug, Utensils, Wallet } from "lucide-react";
+import { ArrowLeft, Ban, History, type LucideIcon, Plug, ShieldCheck, Utensils, Wallet } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { useAuth } from "../lib/auth";
@@ -7,6 +7,7 @@ import { Initial } from "./account-menu";
 const LINKS: { to: string; label: string; icon: LucideIcon }[] = [
   { to: "/settings#profile", label: "What you eat", icon: Utensils },
   { to: "/settings#spend-limit", label: "Agent spend limit", icon: Wallet },
+  { to: "/settings#approve", label: "Approve orders on Twiggy", icon: ShieldCheck },
   { to: "/settings#memory", label: "What Genie remembers", icon: History },
   { to: "/connect", label: "Connected assistants", icon: Plug },
   { to: "/safety", label: "What was stopped", icon: Ban },

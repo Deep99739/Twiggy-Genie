@@ -41,8 +41,11 @@ export async function listTokens(): Promise<TokenInfo[]> {
   return (await api<{ tokens: TokenInfo[] }>("/api/v1/tokens")).tokens;
 }
 
-export function createToken(label: string): Promise<MintedToken> {
-  return api<MintedToken>("/api/v1/tokens", { method: "POST", body: { label: label.trim() || null } });
+export function createToken(label: string, canOrder: boolean): Promise<MintedToken> {
+  return api<MintedToken>("/api/v1/tokens", {
+    method: "POST",
+    body: { label: label.trim() || null, can_order: canOrder },
+  });
 }
 
 export async function revokeToken(id: string): Promise<void> {
@@ -71,13 +74,13 @@ export function useTokens() {
     void load();
   }, [load]);
 
-  /** Resolves true once the token is created (the caller clears its label field). */
+  /** Resolves true once the token is created (the caller clears its form). */
   const create = useCallback(
-    async (label: string): Promise<boolean> => {
+    async (label: string, canOrder: boolean): Promise<boolean> => {
       setError(null);
       setCreating(true);
       try {
-        const created = await createToken(label);
+        const created = await createToken(label, canOrder);
         setMinted(created);
         setAnnouncement(`Token ${created.label} created. Copy it now; it is shown only once.`);
         await load();

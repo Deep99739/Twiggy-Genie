@@ -43,6 +43,8 @@ export interface Profile {
   memory_enabled: boolean;
   /** Per-order ceiling on what an agent may preview, in rupees; null is no limit. */
   agent_spend_limit: number | null;
+  /** An outside assistant's order waits for the user's yes at /approve/<id>. */
+  approve_on_site: boolean;
 }
 
 export interface ProfileEnvelope {
@@ -113,6 +115,7 @@ export interface TokenInfo {
   created_at: string;
   last_used_at: string | null;
   expires_at: string | null;
+  can_order: boolean;
 }
 
 export interface MintedToken {
@@ -120,6 +123,7 @@ export interface MintedToken {
   token: string;
   label: string;
   created_at: string;
+  can_order: boolean;
 }
 
 /** One of GET /api/v1/suggestions' picks for right now (twiggy/core/suggest.py). */

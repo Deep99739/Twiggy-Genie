@@ -1,9 +1,10 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router";
 import { PageHeading } from "../components/app-layout";
 import { Button, ButtonLink } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { FormError } from "../components/ui/notice";
-import { type ConsentRequest, capabilityList, destinationText, useConsent } from "../lib/consent";
+import { type ConsentRequest, capabilityList, destinationText, useConsent, withoutOrdering } from "../lib/consent";
 
 const MISMATCH = "This sign-in was started in a different browser. Start again from your app.";
 
@@ -12,6 +13,7 @@ export function AuthorizePage() {
   const [params] = useSearchParams();
   const go = useCallback((url: string) => window.location.assign(url), []);
   const { state, answering, answerError, approve, deny } = useConsent(params.get("request") ?? "", go);
+  const [canOrder, setCanOrder] = useState(true);
   const busy = answering !== null;
 
   return (
@@ -21,14 +23,24 @@ export function AuthorizePage() {
       {state.kind === "ready" && (
         <>
           <PageHeading title="Connect an app to your Twiggy account?" />
-          <RequestDetails request={state.request} />
+          <RequestDetails request={state.request} canOrder={canOrder} />
+          <div className="mt-8 border-t border-line pt-6">
+            <Checkbox
+              checked={canOrder}
+              disabled={busy}
+              onChange={(e) => setCanOrder(e.target.checked)}
+              hint="Without this, you finish each order yourself on Twiggy."
+            >
+              Can place orders
+            </Checkbox>
+          </div>
           <p className="mt-8 rounded-control bg-warn-soft px-4 py-3 font-semibold">
             Only approve if you just started connecting from Claude yourself.
           </p>
           <div className="mt-6 grid gap-6">
             <FormError>{answerError}</FormError>
             <div className="flex flex-wrap items-center gap-3">
-              <Button onClick={approve} busy={answering === "approve"} disabled={busy}>
+              <Button onClick={() => void approve(canOrder)} busy={answering === "approve"} disabled={busy}>
                 Approve
               </Button>
               <Button variant="secondary" className="min-h-[3.125rem]" onClick={deny} busy={answering === "deny"} disabled={busy}>
@@ -56,7 +68,8 @@ export function AuthorizePage() {
   );
 }
 
-function RequestDetails({ request }: { request: ConsentRequest }) {
+function RequestDetails({ request, canOrder }: { request: ConsentRequest; canOrder: boolean }) {
+  const can = capabilityList(request.can);
   return (
     <>
       <dl className="grid gap-5 border-y border-line py-6">
@@ -75,7 +88,7 @@ function RequestDetails({ request }: { request: ConsentRequest }) {
             It will be able to
           </h2>
           <ul aria-labelledby="can-title" className="mt-2 list-disc space-y-1 pl-5 marker:text-muted">
-            {capabilityList(request.can).map((c) => (
+            {(canOrder ? can : withoutOrdering(can)).map((c) => (
               <li key={c}>{c}</li>
             ))}
           </ul>
@@ -83,6 +96,7 @@ function RequestDetails({ request }: { request: ConsentRequest }) {
         <div>
           <h2 className="title-row">It won't be able to</h2>
           <p className="mt-2">Change your diet or allergies</p>
+          {!canOrder && <p className="mt-1">Place or cancel orders</p>}
         </div>
       </div>
     </>

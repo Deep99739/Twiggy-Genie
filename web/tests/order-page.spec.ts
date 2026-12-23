@@ -19,6 +19,7 @@ test("follows an order until it is delivered", async ({ page }) => {
   const steps = page.getByRole("group", { name: "Order progress" });
   await expect(steps.getByRole("listitem", { name: "Placed, reached" })).toContainText(/\d{1,2}:\d{2}/);
   await expect(page.getByRole("complementary", { name: "Order summary" })).toContainText("₹343");
+  await expect(page.getByRole("complementary", { name: "Order summary" })).toContainText("You placed this on Twiggy.");
   await expect(steps.getByRole("listitem", { name: "Delivered, reached" })).toBeVisible({ timeout: 90_000 });
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Your order was delivered");
   await expect(page.getByRole("button", { name: "Cancel order" })).toHaveCount(0);

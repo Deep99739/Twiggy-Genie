@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { useLocation } from "react-router";
 import { PageHeading, useFrame } from "../components/app-layout";
+import { ApproveSettings } from "../components/approve-settings";
 import { MemorySettings } from "../components/memory-settings";
 import { ProfileForm } from "../components/profile-form";
 import { SettingsCard, SettingsFrame } from "../components/settings-frame";
@@ -48,6 +49,13 @@ export function SettingsPage() {
               about="Genie and connected assistants can't set up an order above this total. Only you can change it, here."
             >
               <SpendLimitSettings profile={profile} onSaved={onSaved} />
+            </SettingsCard>
+            <SettingsCard
+              id="approve"
+              title="Approve orders on Twiggy"
+              about="For Claude and other connected assistants. Genie and this website always ask you themselves."
+            >
+              <ApproveSettings profile={profile} onSaved={onSaved} />
             </SettingsCard>
             <SettingsCard
               id="memory"

@@ -181,3 +181,32 @@ test("an expired or answered request says so", async ({ page }) => {
   await expect(page.getByText("This sign-in request has expired or was already answered.")).toBeVisible();
   await expect(approve(page)).toHaveCount(0);
 });
+
+test("an app can be connected without being able to place orders", async ({ page }) => {
+  await signUp(page, "consent-reader");
+  const flow = await newFlow(page.request);
+  await catchRedirect(page);
+  await page.goto(flow.url);
+  const canOrder = page.getByRole("checkbox", { name: "Can place orders" });
+  await expect(canOrder).toBeChecked();
+  await canOrder.uncheck();
+  await expect(page.getByRole("list", { name: "It will be able to" }).getByRole("listitem")).toHaveText([
+    "search restaurants",
+    "manage your cart",
+  ]);
+  await expect(page.getByText("Place or cancel orders", { exact: true })).toBeVisible();
+  await approve(page).click();
+  const code = (await landedAt(page)).searchParams.get("code") ?? "";
+  const token = await page.request.post("/oauth/token", {
+    form: {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT,
+      client_id: flow.clientId,
+      code_verifier: flow.verifier,
+    },
+  });
+  expect(token.status(), await token.text()).toBe(200);
+  const { tokens } = await (await page.request.get("/api/v1/tokens")).json();
+  expect(tokens.map((t: { can_order: boolean }) => t.can_order)).toEqual([false]);
+});

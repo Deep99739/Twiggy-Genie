@@ -104,7 +104,11 @@ export interface Order {
   estimated_delivery_at: string;
   cancellable: boolean;
   timeline?: TimelineEntry[];
+  /** How your yes reached Twiggy; null or missing on orders from before it was kept. */
+  approved_by?: ApprovedBy | null;
 }
+
+export type ApprovedBy = "web" | "genie" | "form" | "site" | "assistant";
 
 export type GenieEvent =
   | { type: "text"; delta: string }

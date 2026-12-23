@@ -50,6 +50,11 @@ export function capabilityList(can: unknown): string[] {
   return items.map((c) => c.trim()).filter((c) => c !== "");
 }
 
+/** The capabilities apart from ordering, for an app that is not given it. */
+export function withoutOrdering(capabilities: string[]): string[] {
+  return capabilities.filter((c) => !/^place orders\b/.test(c));
+}
+
 /** `redirect_to` if it is http(s) to the very host the page showed, else null: the page
  * never sends the browser anywhere the user was not told about. */
 export function safeRedirect(redirect: unknown, request: Pick<ConsentRequest, "redirect_host">): string | null {
@@ -105,7 +110,7 @@ export function useConsent(handle: string, go: (url: string) => void) {
   }, [handle]);
 
   const answer = useCallback(
-    async (choice: "approve" | "deny") => {
+    async (choice: "approve" | "deny", body: { can_order?: boolean } = {}) => {
       if (inFlight.current) return;
       inFlight.current = true;
       setAnswering(choice);
@@ -113,7 +118,7 @@ export function useConsent(handle: string, go: (url: string) => void) {
       try {
         const { redirect_to } = await api<{ redirect_to: string }>(`${requestPath(handle)}/${choice}`, {
           method: "POST",
-          body: {},
+          body,
         });
         const target = shown.current ? safeRedirect(redirect_to, shown.current) : null;
         if (target) {
@@ -132,5 +137,5 @@ export function useConsent(handle: string, go: (url: string) => void) {
     [handle, go],
   );
 
-  return { state, answering, answerError, approve: () => answer("approve"), deny: () => answer("deny") };
+  return { state, answering, answerError, approve: (canOrder: boolean) => answer("approve", { can_order: canOrder }), deny: () => answer("deny") };
 }

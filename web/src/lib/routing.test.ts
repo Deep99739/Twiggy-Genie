@@ -47,6 +47,7 @@ describe("returnPath", () => {
   it("brings a signed-out visitor back to the app page or consent request they opened", () => {
     expect(returnPath("app", "/login", "/orders", "")).toBe("/orders");
     expect(returnPath("consent", "/login", "/authorize", "?request=abc")).toBe("/authorize?request=abc");
+    expect(returnPath("consent", "/login", "/approve/cnf_1", "")).toBe("/approve/cnf_1");
     expect(returnPath("app", "/onboarding", "/orders", "")).toBeUndefined();
     expect(returnPath("public", "/chat", "/login", "")).toBeUndefined();
   });
@@ -65,5 +66,7 @@ describe("afterSignIn", () => {
   it("sends a new user to onboarding, except back to a consent request", () => {
     expect(afterSignIn(newUser, "/orders")).toBe("/onboarding");
     expect(afterSignIn(newUser, "/authorize?request=abc")).toBe("/authorize?request=abc");
+    expect(afterSignIn(onboarded, "/approve/cnf_1")).toBe("/approve/cnf_1");
+    expect(afterSignIn(newUser, "/approve/cnf_1")).toBe("/approve/cnf_1");
   });
 });

@@ -1,7 +1,8 @@
 import type { Me } from "./types";
 
-/** Which part of the app a route belongs to. "consent" is the OAuth consent page: any
- * signed-in user may answer it, onboarded or not. */
+/** Which part of the app a route belongs to. "consent" is the pages that ask for a yes
+ * (the OAuth consent page, approving an assistant's order): any signed-in user may answer
+ * them, onboarded or not. */
 export type Area = "public" | "onboarding" | "app" | "consent";
 
 export interface AuthState {
@@ -10,6 +11,7 @@ export interface AuthState {
 }
 
 const CONSENT_PATH = "/authorize";
+const APPROVE_PATH = "/approve/";
 
 /**
  * Where a visitor in `area` must go instead, or null to stay.
@@ -40,10 +42,14 @@ function ours(from: unknown): from is string {
   return typeof from === "string" && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/\\");
 }
 
+function asksForAYes(path: string): boolean {
+  return path === CONSENT_PATH || path.startsWith(`${CONSENT_PATH}?`) || path.startsWith(APPROVE_PATH);
+}
+
 /** Where to go after signing in: back to the page that sent you here, if it was ours. A
- * consent request is answered first, even before onboarding. */
+ * page that asks for a yes comes first, even before onboarding. */
 export function afterSignIn(me: Me, from: unknown): string {
-  if (ours(from) && (from === CONSENT_PATH || from.startsWith(`${CONSENT_PATH}?`))) return from;
+  if (ours(from) && asksForAYes(from)) return from;
   if (!me.onboarded) return "/onboarding";
   return ours(from) ? from : "/chat";
 }

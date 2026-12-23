@@ -3,6 +3,7 @@ import { claudeDesktopConfig, createdOn, cursorConfig, lastUsed, mcpUrl, type us
 import type { MintedToken, TokenInfo } from "../lib/types";
 import { CopyBlock, CopyField } from "./copy-field";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { TextField } from "./ui/field";
 import { FormError } from "./ui/notice";
 
@@ -12,10 +13,14 @@ type Tokens = ReturnType<typeof useTokens>;
 export function CreateToken({ tokens }: { tokens: Tokens }) {
   const { creating, minted, create, dismissMinted } = tokens;
   const [label, setLabel] = useState("");
+  const [canOrder, setCanOrder] = useState(true);
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
-    if (await create(label)) setLabel("");
+    if (await create(label, canOrder)) {
+      setLabel("");
+      setCanOrder(true);
+    }
   }
 
   return (
@@ -31,6 +36,13 @@ export function CreateToken({ tokens }: { tokens: Tokens }) {
             hint="So you can tell your tokens apart later."
           />
         </div>
+        <Checkbox
+          checked={canOrder}
+          onChange={(e) => setCanOrder(e.target.checked)}
+          hint="Without this, the app can find food and fill your cart, but not place or cancel orders."
+        >
+          Can place orders
+        </Checkbox>
         <Button type="submit" variant="secondary" busy={creating}>
           Create token
         </Button>
@@ -87,6 +99,7 @@ function TokenRow({ token, onRevoke }: { token: TokenInfo; onRevoke(): Promise<v
         <p className="title-row truncate">{token.label}</p>
         <p className="text-muted">
           Created {createdOn(token.created_at)}. {lastUsed(token.last_used_at)}.
+          {!token.can_order && " Can't place orders."}
         </p>
       </div>
       {confirming ? (
@@ -120,8 +133,8 @@ function NewToken({ minted, onDone }: { minted: MintedToken; onDone(): void }) {
           Copy your token now
         </h3>
         <p className="mt-1 text-muted">
-          This is the only time Twiggy shows it. Anyone with it can order as you, so keep it out of shared files and
-          chats.
+          This is the only time Twiggy shows it. Anyone with it can {minted.can_order ? "order as you" : "use your cart and see your orders"},
+          so keep it out of shared files and chats.
         </p>
       </div>
       <CopyField label="New token" value={minted.token} copyLabel="Copy token" />

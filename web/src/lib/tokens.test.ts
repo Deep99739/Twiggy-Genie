@@ -57,12 +57,12 @@ describe("token requests", () => {
     expect(call(fetchMock)[0]).toBe("/api/v1/tokens");
   });
 
-  it("creates one with a trimmed label, or none", async () => {
+  it("creates one with a trimmed label, or none, and says whether it can order", async () => {
     const fetchMock = stubFetch({ id: "tok_1", token: "twg_x", label: "Cursor" }, { id: "tok_2" });
-    expect((await createToken("  Cursor  ")).token).toBe("twg_x");
-    expect(call(fetchMock, 0)[1].body).toBe(JSON.stringify({ label: "Cursor" }));
-    await createToken("   ");
-    expect(call(fetchMock, 1)[1].body).toBe(JSON.stringify({ label: null }));
+    expect((await createToken("  Cursor  ", true)).token).toBe("twg_x");
+    expect(call(fetchMock, 0)[1].body).toBe(JSON.stringify({ label: "Cursor", can_order: true }));
+    await createToken("   ", false);
+    expect(call(fetchMock, 1)[1].body).toBe(JSON.stringify({ label: null, can_order: false }));
   });
 
   it("revokes by id, escaped", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { capabilityList, consentFailure, destinationText, safeRedirect } from "./consent";
+import { capabilityList, consentFailure, destinationText, safeRedirect, withoutOrdering } from "./consent";
 
 const CLAUDE = {
   client_name: "Claude",
@@ -37,6 +37,12 @@ describe("capabilityList", () => {
   it("takes a list as it is", () => {
     expect(capabilityList(["a", " b ", ""])).toEqual(["a", "b"]);
     expect(capabilityList(undefined)).toEqual([]);
+  });
+});
+
+describe("withoutOrdering", () => {
+  it("takes out placing orders and nothing else", () => {
+    expect(withoutOrdering(capabilityList(CLAUDE.can))).toEqual(["search restaurants", "manage your cart"]);
   });
 });
 
