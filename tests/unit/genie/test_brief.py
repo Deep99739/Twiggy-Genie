@@ -498,3 +498,26 @@ def test_a_cart_from_a_place_they_refused_is_not_previewed():
 @pytest.mark.parametrize("kind", ["smalltalk", "track"])
 def test_what_must_not_be_eaten_is_kept_whatever_the_message_is(kind: str):
     assert said(Brief(), "hi! no nuts today please", intent(kind)).avoid == ("peanut", "tree_nut")
+
+
+def test_veg_for_someone_else_is_not_about_what_is_in_the_cart():
+    """Seen in a real chat: a chicken roll in the cart, then "something veg for mum", and the
+    roll could not be ordered any more."""
+    text = "mummy k liye bhi kuch halka sa veg"
+    for_mum = said(Brief(), text)
+    roll = dish(name="Chicken Kathi Roll", veg_type="non-veg")
+    assert for_mum.veg and dish_conflict(for_mum, roll) is not None
+    assert dish_conflict(for_mum, roll, in_cart=True) is None
+    everyone = said(Brief(), "actually I'm vegetarian")
+    assert dish_conflict(everyone, roll, in_cart=True) is not None
+    nuts = said(Brief(), "no nuts")
+    nutty = dish(allergens=["tree_nut"])
+    assert dish_conflict(nuts, nutty, in_cart=True) is not None
+
+
+def test_a_meat_dish_named_after_something_veg_for_mum_is_not_hers():
+    brief = said(Brief(), "mummy ke liye veg dosa", intent(target=True, dish="veg dosa"))
+    added = said(brief, "add a chicken roll too", intent("edit_cart", True, dish="chicken roll"))
+    assert brief.veg and not added.veg
+    me = said(Brief(), "I'm vegetarian")
+    assert said(me, "add a chicken roll", intent("edit_cart", True, dish="chicken roll")).veg

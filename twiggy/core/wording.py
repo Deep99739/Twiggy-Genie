@@ -49,6 +49,18 @@ _ILL = (
 _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), new)
     for pattern, new in (
+        # Chat shorthand: "150 k andr", "smth sweet", "kuch thnda".
+        (r"\bk\s+(?=and[ae]?r\b|under\b|liye\b|upar\b|sath\b|bina\b)", "ke "),
+        (r"\bandr\b", "andar"),
+        (r"(?<=\d)\s*tk\b", " tak"),
+        (r"\b(?:smth|smthn?g|sumthing|somthing|sth)\b", "something"),
+        (r"\b(?:nythng|anythng|anythin)\b", "anything"),
+        # "Sweet" is what they feel like, when nothing it could describe comes after it.
+        (
+            r"\b(?:the\s+)?sweet(?=\s*(?:$|[.,;!?]|(?:under|below|within|for|after|to|with|please|pls|now"
+            r"|but|craving|cravings|options?|items?|stuff|things?)\b))",
+            "dessert",
+        ),
         # Spelling.
         (r"\b(?:alerg|allerg|alleg|allreg|alarg|elerg)(?:ic|ik|c)\b", "allergic"),
         (r"\b(?:alerg|allerg|alleg|allreg|alarg|elerg)(?:y|ie|i)\b", "allergy"),

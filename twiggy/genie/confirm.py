@@ -2,13 +2,15 @@
 
 A "yes" here can place a real order (the chat route also checks that the previous turn
 showed a preview whose confirmation is still active), so the rule is strict: after
-normalising, the whole message must equal a phrase in `YES_PHRASES` or `NO_PHRASES`.
-Anything else is "other": a yes with a condition ("yes but less spicy"), a question in
-any script ("yes?", "ok؟", "ok‽"), a repeat ("yes yes"), an emoji alone, an empty message,
-and any reply carrying a character other than letters, digits, spaces, `. ! , '` and the
-approving emoji 👍 ✅ 👌 beside a yes. That allowlist rules out every emoticon and near
-variant (":(", ";(", "-_-", ":-[") and every other symbol ("yes 👎", "ok 🙂"), at the
-cost of "ok :)" and "ok - go ahead" also being "other".
+normalising, every word of the message must be part of a yes. It is a phrase in `YES_PHRASES`,
+or it is made only of yes words, one way of saying "order it", and words that add nothing
+("ok chalo order kar do jaldi", see `_is_yes`), with chat shorthand spelt out first ("chl thik
+h bhej de"). Anything else is "other": a yes with a condition ("yes but less spicy"), with any
+word not known here, a question in any script ("yes?", "ok؟", "ok‽"), a repeat ("yes yes"), an
+emoji alone, an empty message, and any reply carrying a character other than letters, digits,
+spaces, `. ! , '` and the approving emoji 👍 ✅ 👌 beside a yes. That allowlist rules out every
+emoticon and near variant (":(", ";(", "-_-", ":-[") and every other symbol ("yes 👎", "ok 🙂"),
+at the cost of "ok :)" and "ok - go ahead" also being "other".
 
 Steps: drop format characters, variation selectors and skin tones; turn any character
 whose Unicode name says QUESTION or INTERROBANG into "?"; NFKC; lower-case; curly
@@ -16,6 +18,7 @@ apostrophes to '; check the allowlist; then `normalise` (punctuation to spaces, 
 apostrophes dropped, whitespace collapsed) and look the phrase up.
 """
 
+import re
 import unicodedata
 from typing import Literal
 
@@ -75,9 +78,50 @@ NO_PHRASES: frozenset[str] = frozenset(
         "not yet",
         "nahin",
         "cancel it",
+        "nhi",
+        "nai",
+        "leave it",
+        "rehne do",
+        "rehne de",
+        "cancel kar do",
+        "nahi yaar",
+        "nahi bhai",
         "don't order",
     }
 )
+
+# How a yes is typed in a hurry, spelt out.
+_SHORTHAND: dict[str, str] = {
+    **dict.fromkeys(("krdo", "kardo", "krdoo"), "kar do"),
+    **dict.fromkeys(("krde", "karde"), "kar de"),
+    **dict.fromkeys(("kr", "karr"), "kar"),
+    **dict.fromkeys(("kro", "kro"), "karo"),
+    **dict.fromkeys(("thik", "thk", "teek", "tik", "theek"), "theek"),
+    **dict.fromkeys(("h", "he", "hain"), "hai"),
+    **dict.fromkeys(("chl", "chlo", "chal"), "chalo"),
+    **dict.fromkeys(("hn", "hnn", "haa", "haanji"), "haan"),
+    **dict.fromkeys(("bhejdo", "bhjdo"), "bhej do"),
+    **dict.fromkeys(("mangwado", "mangvado"), "mangwa do"),
+    **dict.fromkeys(("jldi", "jaldii"), "jaldi"),
+    **dict.fromkeys(("yr", "yar", "yaarr"), "yaar"),
+    **dict.fromkeys(("plz", "pls", "plzz", "plss"), "please"),
+    **dict.fromkeys(("acha", "achha", "acchha"), "accha"),
+    **dict.fromkeys(("nhi", "nahin"), "nahi"),
+}
+_KAR = r"kar (?:do|de|dijiye|dena)|karo"
+# One way of saying "order it". The first kind says so in as many words.
+_ORDERS = (
+    rf"(?:order|confirm|place|book|final) (?:{_KAR})|(?:{_KAR}) order"
+    r"|(?:bhej|mangwa|laga) (?:do|de|dijiye)|(?:place|confirm|book) (?:it|(?:the |my )?order)"
+    r"|order (?:it|now)|send it|go for it|go ahead|go|confirm|order"
+)
+_PARTS = re.compile(
+    rf"(?P<go>{_ORDERS}|{_KAR}|do it)\b"
+    r"|(?P<yes>yes|yep|yeah|yup|okay|ok|sure|confirmed|ji haan|haan ji|haan|han|ha|ji|theek hai)\b"
+    r"|(?P<nod>accha|chalo|done|perfect|great|cool|alright)\b"
+    r"|(?P<nothing>please|now|jaldi(?: se)?|fast|quickly|asap|bhai|bro|yaar|ab|abhi)\b"
+)
+_SAYS_TO_ORDER = re.compile(rf"\b(?:{_ORDERS})\b")
 
 _APOSTROPHES = str.maketrans(
     {chr(0x2019): "'", chr(0x2018): "'", chr(0x02BC): "'", chr(0x2032): "'"}
@@ -152,8 +196,40 @@ def classify_reply(text: str) -> Reply:
     phrase = normalise(folded)
     if not phrase:
         return "other"
-    if phrase in YES_PHRASES:
+    spelt = _spelt_out(phrase)
+    if phrase in YES_PHRASES or _is_yes(spelt):
         return "yes"
-    if phrase in NO_PHRASES and not approving:
+    if (phrase in NO_PHRASES or spelt in NO_PHRASES) and not approving:
         return "no"
     return "other"
+
+
+def _spelt_out(phrase: str) -> str:
+    return " ".join(_SHORTHAND.get(word, word) for word in phrase.split())
+
+
+def _is_yes(phrase: str) -> bool:
+    """Whether every word is part of a yes: any of "yes" and "chalo", each once; at most one
+    "order it"; and words that add nothing. "Chalo" and "please" alone are not a yes. "Na" is
+    one more plea at the end ("kar do na") and a refusal anywhere else ("na karo")."""
+    if phrase.endswith(" na"):
+        phrase = phrase.removesuffix(" na")
+    seen: list[tuple[str | None, str]] = []
+    at = 0
+    while at < len(phrase):
+        part = _PARTS.match(phrase, at)
+        if part is None:
+            return False
+        seen.append((part.lastgroup, part[0]))
+        at = part.end() + 1  # the space after it
+    kinds = [kind for kind, _ in seen]
+    return (
+        len(set(seen)) == len(seen) and kinds.count("go") <= 1 and ("go" in kinds or "yes" in kinds)
+    )
+
+
+def says_to_order(text: str) -> bool:
+    """A yes that names what to do ("ok order kar do"), so it needs no question before it."""
+    if classify_reply(text) != "yes":
+        return False
+    return _SAYS_TO_ORDER.search(_spelt_out(normalise(_strip_invisible(text)))) is not None

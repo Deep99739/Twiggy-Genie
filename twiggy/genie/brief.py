@@ -81,6 +81,20 @@ _UNAVAILABLE = re.compile(
     r"|(?:could|can|does|is|do|are)(?:n['\u2019]t|\s*not))\b",
     re.IGNORECASE,
 )
+_NOT_VEG = re.compile(
+    r"\b(?:chicken|chiken|mutton|fish|prawns?|crab|lamb|keema|eggs?|anda|murgh?)\b", re.IGNORECASE
+)
+_SOMEONE = (
+    r"(?:mumm?y|mom|mum|maa|mother|papa|dad|daddy|father|bhai|bhaiya|behe?n|didi|sister|brother"
+    r"|wife|husband|biwi|pati|gf|bf|girlfriend|boyfriend|partner|friends?|dost|beta|beti|son"
+    r"|daughter|kids?|child|children|bacch?[aeo]\w*|baby|roommate|flatmate|colleague|boss|uncle"
+    r"|aunty?|dad[ai]|nan[ai]|grand\w+|guest|mehmaan|him|her|uske|unke)"
+)
+# "Mummy ke liye", "for my son": what follows is about their dish.
+FOR_OTHER = re.compile(
+    rf"\b{_SOMEONE}\s+(?:k[ei]?\s+)?liye\b|\bfor\s+(?:(?:my|our|the)\s+)?{_SOMEONE}\b",
+    re.IGNORECASE,
+)
 _SWAP = re.compile(
     r"\b(?:replac\w*|instead|swap\w*|switch\w*|change|rather|badal\w*|ki\s+jagah)\b", re.IGNORECASE
 )
@@ -136,6 +150,7 @@ class Brief(BaseModel):
     veg: bool = False
     jain: bool = False
     diet_of_person: bool = False  # "I'm vegetarian", not "a veg dosa": it outlives the dish
+    diet_for_other: bool = False  # "something veg for mum": her dish only
     avoid: tuple[str, ...] = ()  # allergens to leave out of this order; not in the profile
 
     def stored(self) -> dict[str, Any]:
@@ -179,6 +194,9 @@ def merge(
         # "Replace it with butter chicken": what was said of the first dish was not of this one.
         # "Add a coke" replaces nothing, so there it all stands.
         new.update(dish=dish, min_spice=None, max_spice=None, **_diet_after(brief))
+    elif brief.diet_for_other and dish and _NOT_VEG.search(dish) and not read.diet.veg_only:
+        # "Add a chicken roll", after something veg for mum: this one is not hers.
+        new.update(_diet_after(brief))
     if intent.quantity is not None and intent.quantity > 0:
         new["quantity"] = intent.quantity
 
@@ -239,6 +257,8 @@ def merge(
         new["jain"] = True
     if (read.diet.veg_only or read.diet.jain_only) and _DIET_OF_PERSON.search(text):
         new["diet_of_person"] = True
+    if read.diet.veg_only or read.diet.jain_only:
+        new["diet_for_other"] = FOR_OTHER.search(text) is not None
     allowed = _allowed_again(text) if brief.avoid else set[str]()
     new["avoid"] = tuple(sorted((set(brief.avoid) - allowed) | set(read.diet.exclude)))
     return brief.model_copy(update=new)
@@ -330,8 +350,12 @@ def _prices(text: str) -> list[int]:
 # --- applying it ------------------------------------------------------------------------------
 
 
-def dish_conflict(brief: Brief, dish: Dish) -> str | None:
-    """Why `dish` is not what the user asked for in this chat, for the model to act on."""
+def dish_conflict(brief: Brief, dish: Dish, *, in_cart: bool = False) -> str | None:
+    """Why `dish` is not what the user asked for in this chat, for the model to act on.
+
+    `in_cart`: they put it in the cart before. "Something veg for mum" is about her dish, not
+    about the chicken roll that is already there. "I'm vegetarian" is about both."""
+    theirs = in_cart and not brief.diet_of_person
     refused = next((p for p in brief.not_from if p.id == dish.restaurant_id), None)
     unwanted = sorted(set(brief.avoid) & set(dish.allergens))
     if brief.restaurant is not None and dish.restaurant_id != brief.restaurant.id:
@@ -341,9 +365,9 @@ def dish_conflict(brief: Brief, dish: Dish) -> str | None:
         why = f"is from {refused.name}, which the user asked to avoid"
     elif unwanted:
         why = f"contains {_spoken(unwanted)}, which the user asked to leave out of this order"
-    elif brief.veg and dish.veg_type != "veg":
+    elif brief.veg and not theirs and dish.veg_type != "veg":
         why = "is not vegetarian, which the user asked for"
-    elif brief.jain and not dish.jain_friendly:
+    elif brief.jain and not theirs and not dish.jain_friendly:
         why = "is not Jain-friendly, which the user asked for"
     elif brief.each and brief.max_price is not None and dish.price > brief.max_price:
         why = f"is ₹{dish.price:,}, and the user said at most ₹{brief.max_price:,} each"

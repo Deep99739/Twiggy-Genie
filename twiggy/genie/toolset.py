@@ -16,9 +16,8 @@ the turn with a line written by code (`closing_line`) instead of asking the mode
 """
 
 import dataclasses
-import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -47,6 +46,7 @@ from pydantic_ai.toolsets import (
 from twiggy.db.models import Dish, Restaurant
 from twiggy.genie.brief import Brief, cart_conflict, dish_conflict, filled_search, held_preview
 from twiggy.genie.choice import SUGGEST
+from twiggy.genie.claims import Done, says_ordered
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS
 from twiggy.genie.tracing import Trace, ms_since
 from twiggy.mcp.tools import TOOLS_BY_NAME, AddToCartInput
@@ -62,10 +62,6 @@ ADD = "add_to_cart"
 SEARCH = "search_restaurants"
 MAX_DRAFT_DISHES = 10
 MAX_NOTE = 240
-_SAYS_ORDERED = re.compile(
-    r"\b(?:ordered|placed|on\s+(?:its|the)\s+way)\b|\border\s+(?:kar|ho)\s+(?:diya|di|gaya)\b",
-    re.IGNORECASE,
-)
 # These leave the preview on screen as it was.
 READ_ONLY = frozenset(
     {
@@ -86,6 +82,11 @@ PREVIEW_NEXT_STEP = (
     "confirms by typing yes, and the app places the order."
 )
 
+OVER_LIMIT = (
+    "Everything is still in the cart and nothing was previewed. Tell the user the total, and ask "
+    "one question: whether that total is fine. You may add what could be left out to stay under."
+)
+
 
 def for_model(name: str, result: Envelope) -> Envelope:
     """What the model is shown of a tool result: a preview without its confirmation id.
@@ -93,8 +94,13 @@ def for_model(name: str, result: Envelope) -> Envelope:
     The model cannot place orders, so it has no use for the id, and the next_step that
     tells a client to call place_order is replaced. Everything else is passed as is.
     """
-    if name != PREVIEW or result.get("ok") is not True:
+    if name != PREVIEW:
         return result
+    if result.get("ok") is not True:
+        error = result.get("error") or {}
+        if error.get("code") != "over_request_budget":
+            return result
+        return {**result, "error": {**error, "message": f"{error.get('message')} {OVER_LIMIT}"}}
     shown = {k: v for k, v in result.items() if k != "confirmation_id"}
     shown["next_step"] = PREVIEW_NEXT_STEP
     return shown
@@ -129,6 +135,8 @@ class Held:
     fill_search: bool = True  # not for a plain question, which may be about anything
     dish: Callable[[str], Awaitable[Dish | None]] | None = None
     may_lock: bool = True  # close the group order, which moves its dishes into the cart
+    in_cart: Mapping[str, int] = field(default_factory=dict[str, int])  # dish id: how many
+    adds_more: Callable[[str], bool] = lambda _: True  # "one more of" the dish of this name
     may_add: bool = True  # False: the user has not said which dish (`choice`)
     _searched: bool = False
 
@@ -155,7 +163,9 @@ class Held:
             dish = await self.dish(dish_id)
             if dish is None:
                 return args, _refused(f"There is no dish {dish_id}. Search for it first.")
-            if (conflict := dish_conflict(self.brief, dish)) is not None:
+            if (
+                conflict := dish_conflict(self.brief, dish, in_cart=dish_id in self.in_cart)
+            ) is not None:
                 return args, _refused(conflict)
         elif name == PREVIEW:
             b = self.brief
@@ -192,6 +202,7 @@ class Progress:
     steps: dict[str, list[Step]] = field(default_factory=dict[str, list[Step]])  # not shown yet
     previewed: Envelope | None = None  # the preview on screen, if nothing has changed since
     note: str = ""  # the model's own words to go with it
+    done: Done = field(default_factory=Done)
     first_search: tuple[dict[str, Any], Envelope] | None = None  # as the model asked for it
 
 
@@ -250,6 +261,13 @@ class GenieTools(WrapperToolset[Any]):
         self.progress.steps.setdefault(of or call_id, []).append(step)
         if name == SEARCH and self.progress.first_search is None:
             self.progress.first_search = (asked, result)
+        if result.get("ok") is True:
+            done = self.progress.done
+            self.progress.done = dataclasses.replace(
+                done,
+                tools=done.tools | {name},
+                replaced=done.replaced or args.get("replace_cart") is True,
+            )
         if name not in READ_ONLY:
             shown = name == PREVIEW and result.get("ok") is True
             self.progress.previewed, self.progress.note = (result if shown else None), ""
@@ -259,6 +277,8 @@ class GenieTools(WrapperToolset[Any]):
         self, call_id: str, dishes: list[DraftDish], replace_cart: bool = False, note: str = ""
     ) -> Envelope:
         for i, dish in enumerate(dishes):
+            if not replace_cart and await self._is_there(call_id, i, dish):
+                continue
             args: dict[str, Any] = {"dish_id": dish.dish_id, "quantity": dish.quantity}
             if replace_cart and i == 0:
                 args["replace_cart"] = True
@@ -269,8 +289,28 @@ class GenieTools(WrapperToolset[Any]):
         if preview.get("ok") is True:
             note = " ".join(note.split())[:MAX_NOTE]
             # Nothing is ordered yet, so a note that says it is would be untrue.
-            self.progress.note = "" if _SAYS_ORDERED.search(note) else note
+            self.progress.note = "" if says_ordered(note) else note
         return for_model(PREVIEW, preview)
+
+    async def _is_there(self, call_id: str, i: int, draft: DraftDish) -> bool:
+        """A dish that was in the cart before, and that the user did not ask for more of: the
+        draft lists it because the order has it, so it is not added on top. Its quantity
+        becomes the draft's."""
+        held = self.held
+        if (now := held.in_cart.get(draft.dish_id)) is None or held.dish is None:
+            return False
+        dish = await held.dish(draft.dish_id)
+        if (
+            dish is None
+            or held.adds_more(dish.name)
+            or dish_conflict(held.brief, dish, in_cart=True)
+        ):
+            return False
+        if draft.quantity == now or draft.quantity < 1:
+            return True
+        args = {"dish_id": draft.dish_id, "quantity": draft.quantity}
+        changed = await self._step(f"{call_id}-{i}", "update_cart_item", args, of=call_id)
+        return changed.get("ok") is True
 
 
 async def _draft_order(
@@ -295,8 +335,9 @@ async def _draft_order(
     ] = "",
 ) -> dict[str, Any]:
     """Add dishes to the cart and show the user the preview to confirm, in one step. Use it for
-    every new order once you know the dish ids. If a dish is refused, nothing after it is added
-    and no preview is shown: read why, then go on."""
+    every new order once you know the dish ids. What is in the cart already stays there: do not
+    list it again, and take out what should go with update_cart_item (quantity 0) first. If a
+    dish is refused, nothing after it is added and no preview is shown: read why, then go on."""
     raise NotImplementedError  # `GenieTools` runs it
 
 

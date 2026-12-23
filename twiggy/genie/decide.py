@@ -18,6 +18,7 @@ Genie never asks about quantity (default 1), spice, restaurant choice or address
 on a visible default instead.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -37,6 +38,14 @@ NUMBER_WORDS = {
 }
 
 WHAT_QUESTION = "What are you in the mood for?"
+GREETING = f"Hi! {WHAT_QUESTION}"
+NAMASTE = "Namaste! Aaj kya khane ka mann hai?"
+_HELLO = r"hi+|hey+|hell?o+|hlo+|yo|good\s+(?:morning|afternoon|evening)"
+_NAMASTE = r"namaste|namaskar|salaam|salam|kya\s+haal(?:\s+(?:hai|h|chaal))?|kaise\s+ho|kaisa\s+hai"
+_GREETS = re.compile(
+    rf"\W*(?:(?:{_HELLO}|(?P<hindi>{_NAMASTE}))\W*)+(?:(?:genie|there|bhai|bro|yaar|ji)\W*)*",
+    re.IGNORECASE,
+)
 WHAT_CHIPS = ("Something spicy", "A light meal", "Dessert", "Surprise me under ₹300")
 REPEAT_CHIP = "Repeat my last order"
 
@@ -57,6 +66,13 @@ class Decision:
     slot: Literal["what", "referent"] | None = None
     question: str | None = None
     chips: list[str] = field(default_factory=list[str])
+
+
+def greeting(message: str) -> str | None:
+    """What answers a message that only says hello. No model is needed for it."""
+    if (hello := _GREETS.fullmatch(message)) is None:
+        return None
+    return NAMASTE if hello["hindi"] else GREETING
 
 
 def _how_many(quantity: int | None) -> str:

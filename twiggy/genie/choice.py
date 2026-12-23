@@ -14,6 +14,7 @@ from collections.abc import Collection, Iterable
 
 from twiggy.core.catalog import Request, dishes_called
 from twiggy.core.query_diet import MENU_WORDS
+from twiggy.genie.brief import FOR_OTHER
 from twiggy.genie.confirm import classify_reply
 from twiggy.genie.intent import Intent
 
@@ -92,6 +93,50 @@ def leaves_the_pick(message: str, *, offered: bool, asked: bool) -> bool:
     if _LEFT_TO_GENIE.search(message):
         return True
     return (offered or asked) and _TAKES_IT.search(message) is not None
+
+
+_ONE_MORE = re.compile(
+    r"\b(?:more|another|extra)\b|\b(?:ek|do|teen|\d+)\s+aur\b|\baur\s+(?:ek|do|teen|\d+)\b",
+    re.IGNORECASE,
+)
+_ADDS = re.compile(r"\b(?:add|daa?l|jod)\w*\b", re.IGNORECASE)
+
+
+# "Roll me pyaaz mat dalwana", "no onions please", "extra cheese": the app cannot ask for that.
+_TO_THE_KITCHEN = re.compile(
+    r"\b(?:pyaa?z|onions?|lehsun|lahsun|garlic|namak|salt|mirchi?|chutney|sauce|cheese|butter|ghee|oil)\b"
+    r"[^.?!]*\b(?:mat|mt|nahi|nhi|kam|zyada|jyada|extra|dal\w*|side)\b"
+    r"|\b(?:no|without|less|extra|more|skip|hold\s+the)\s+(?:the\s+)?(?:onions?|garlic|salt|oil|sauce|cheese"
+    r"|butter|ghee|chutney|pyaa?z)\b|\bcutlery\b|\bnote\b|\b(?:tell|ask)\s+the\s+(?:restaurant|chef)\b",
+    re.IGNORECASE,
+)
+NO_NOTES = (
+    "This app cannot pass a request on to the kitchen (no onion, extra spicy). If they ask for "
+    "that, say so in one short clause; never promise it."
+)
+THEIR_DISH = (
+    "What they ask for someone else (veg, mild) is about that person's dish only. The rest of "
+    "the cart stays as it is."
+)
+
+
+def reminders(message: str) -> str | None:
+    """Rules that few messages need, for the turns that do."""
+    said = [
+        NO_NOTES if _TO_THE_KITCHEN.search(message) else None,
+        THEIR_DISH if FOR_OTHER.search(message) else None,
+    ]
+    return " ".join(filter(None, said)) or None
+
+
+def adds_more(message: str, dish: str) -> bool:
+    """Whether the message wants more of a dish that is in the cart already: "one more", or
+    "add" with its name. "Yes, order it all" does not."""
+    if _ONE_MORE.search(message):
+        return True
+    said = set(re.findall(r"\w+", message.lower()))
+    name = re.sub(r"\(.*?\)", " ", dish).lower().split()
+    return _ADDS.search(message) is not None and bool(said & set(name))
 
 
 def names_a_dish(request: Request, names: Collection[str]) -> bool:

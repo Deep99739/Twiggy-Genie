@@ -101,10 +101,19 @@ from twiggy.db.models import Profile as ProfileRow
 from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
-from twiggy.genie.brief import Brief, merge, note, standing
-from twiggy.genie.choice import CHOOSE, SUGGEST, leaves_the_pick, may_add, may_lock
-from twiggy.genie.confirm import classify_reply
-from twiggy.genie.decide import WHAT_QUESTION, TurnState, decide
+from twiggy.genie.brief import Brief, cart_conflict, held_preview, merge, note, standing
+from twiggy.genie.choice import (
+    CHOOSE,
+    SUGGEST,
+    adds_more,
+    leaves_the_pick,
+    may_add,
+    may_lock,
+    reminders,
+)
+from twiggy.genie.claims import CORRECTIONS, Claim, false_claim, plain_truth
+from twiggy.genie.confirm import classify_reply, says_to_order
+from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, greeting
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent, unlabelled
 from twiggy.genie.mcp_client import TwiggyConnection, connect_twiggy
@@ -157,6 +166,16 @@ TOOL_RETRIES = 3
 HISTORY_TURNS = 20
 # "I can add that one if you'd like.": "go ahead" answers it as it would a question.
 _OFFER = re.compile(r"let me know|(?:if|would) you(?:['’]d| would)? like", re.IGNORECASE)
+# "Shall I place the order?", asked in words after the card has scrolled away.
+_ABOUT_PLACING = re.compile(
+    r"\b(?:place|confirm)\b|\border\s+(?:kar|place|confirm|it|now)\b|\bcheck\s*out\b",
+    re.IGNORECASE,
+)
+_HINDI_YES = re.compile(
+    r"\b(?:haa?n?|ji|th?ik|theek|chl|chlo|chalo|kr|kar|krdo|krde|kardo|bhej\w*|mangwa\w*|jaldi|accha)\b",
+    re.IGNORECASE,
+)
+MAX_CORRECTIONS = 1  # a false claim is sent back this often; then code writes the reply
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
 ORDER_PLACED = "Order placed. I'll keep you posted here."
@@ -605,6 +624,17 @@ class _Turn:
             hint = STALE_HINT
             snap = await self._snapshot(tw)  # the model sees the cart as it is now
         else:
+            if reply == "yes" and self._means_the_cart(prev, snap):
+                shown = False
+                async for event in self._show_total(tw, snap, brief):
+                    shown = True
+                    yield event
+                if shown:
+                    return
+            if (hello := greeting(self.message)) is not None:
+                yield ev.clarify(WHAT_QUESTION, list(WHAT_CHIPS))
+                yield ev.text(hello)
+                return
             intent_model = self.intent_model or genie_intent_model()
             self.use_model(intent_model)
             try:
@@ -654,9 +684,40 @@ class _Turn:
             self.message, offered=prev.offered_dishes, asked=prev.asked
         ):
             how = CHOOSE
-        hint = " ".join(filter(None, (note(brief), how, hint))) or None
+        hint = " ".join(filter(None, (note(brief), how, reminders(self.message), hint))) or None
         async for event in self._run_model(tw, snap, hint, brief, intent, adds):
             yield event
+
+    def _means_the_cart(self, prev: _Previous, snap: _Snapshot) -> bool:
+        """Whether a yes that answers no preview is a yes to ordering what is in the cart. It
+        says so itself ("ok, order it"), or Genie last asked about that. A yes to anything else
+        ("add the bhel puri too?") is the model's to act on."""
+        if not snap.cart.get("lines"):
+            return False
+        if prev.asked:
+            question = re.split(r"(?<=[.!?\u0964])\s", prev.assistant_text.rstrip())[-1]
+            return _ABOUT_PLACING.search(question) is not None
+        return says_to_order(self.message)
+
+    async def _show_total(
+        self, tw: TwiggyConnection, snap: _Snapshot, brief: Brief
+    ) -> AsyncIterator[dict[str, Any]]:
+        """The preview again, to say yes to. Nothing is placed on a yes to words alone. Yields
+        nothing if there can be none: the model then says why."""
+        if cart_conflict(brief, snap.cart) is not None:
+            return
+        args = held_preview(brief, {}, budget=snap.profile.get("budget"))
+        started = time.perf_counter()
+        result = await tw.call(PREVIEW, **args)
+        if result.get("ok") is not True:
+            return
+        call_id = new_id("srv")
+        self.tool_names.append(PREVIEW)
+        yield ev.tool_start(call_id, PREVIEW, args)
+        yield ev.tool_end(call_id, PREVIEW, result, _ms_since(started))
+        yield ev.preview("confirm", preview_data(result))
+        language = "hinglish" if _HINDI_YES.search(self.message) else "english"
+        yield ev.text(closing_line(result, [], brief, language))
 
     async def _restaurants(self) -> list[Restaurant]:
         async with self.maker() as session:
@@ -857,6 +918,12 @@ class _Turn:
             budget=snap.profile.get("budget"),
             fill_search=intent is None or intent.kind != "question",
             dish=self._dish,
+            in_cart={
+                line["dish_id"]: line["quantity"]
+                for line in snap.cart.get("lines") or []
+                if not line.get("for_group_member")
+            },
+            adds_more=lambda dish: adds_more(self.message, dish),
             may_add=adds,
             may_lock=may_lock(self.message, asked=self.asked),
         )
@@ -884,7 +951,8 @@ class _Turn:
         )
         usage = RunUsage()  # of every attempt, so the call limit holds for the whole turn
         finished: list[ModelMessage] = []  # this turn's messages before the last break
-        breaks = 0
+        breaks = corrections = 0
+        asides: list[ModelMessage] = []  # what only this turn's model is to read
         try:
             while True:
                 async with _agent.run_stream_events(
@@ -900,7 +968,19 @@ class _Turn:
                         async for event in run:
                             for out in self._translate(event, tools):
                                 yield out
-                        break
+                        claim = self._false_claim(tools, intent, snap)
+                        if claim is None:
+                            break
+                        logger.info("a Genie reply claimed what it had not done (%s)", claim)
+                        if corrections >= MAX_CORRECTIONS:
+                            yield ev.retract()
+                            cart = (await tw.call("view_cart")).get("cart") or snap.cart
+                            yield ev.text(plain_truth(claim, cart, language))
+                            return  # what is stored is what the user saw
+                        corrections += 1
+                        aside = ModelRequest(parts=[UserPromptPart(CORRECTIONS[claim])])
+                        asides.append(aside)
+                        finished += [*_finished_steps(run.new_messages()), aside]
                     except ModelAPIError as error:
                         # Before a reply starts, the fallback chain deals with trouble; this
                         # one broke off partway. Go on from the last finished step.
@@ -910,13 +990,29 @@ class _Turn:
                         finished += _finished_steps(run.new_messages())
                 if self.events and self.events[-1]["type"] == ev.TEXT:
                     yield ev.retract()
-            self.model_messages = _without_instructions([*finished, *run.new_messages()])
+            whole = [m for m in (*finished, *run.new_messages()) if m not in asides]
+            self.model_messages = _without_instructions(whole)
         except UsageLimitExceeded:
             logger.info("a Genie turn reached the limit of %d model calls", MODEL_CALL_LIMIT)
             yield ev.notice("turn_limit", TURN_LIMIT_NOTICE)
         finally:
             usage.requests -= closing.wrote
             self.usage.incr(usage)
+
+    def _false_claim(
+        self, tools: GenieTools, intent: Intent | None, snap: _Snapshot
+    ) -> Claim | None:
+        """What the reply claims that this turn did not do, if it ends without a preview."""
+        if tools.progress.previewed is not None:
+            return None
+        said = "".join(p["text"] for p in ev.fold_parts(self.events) if p["type"] == "text")
+        done = tools.progress.done
+        about_an_order = intent is not None and intent.kind in {"track", "cancel", "question"}
+        running = any(o.get("status") not in {"DELIVERED", "CANCELLED"} for o in snap.orders)
+        done = dataclasses.replace(
+            done, order_running=(running and about_an_order) or "track_order" in done.tools
+        )
+        return false_claim(said, done)
 
     def _translate(self, event: Any, tools: GenieTools) -> Iterator[dict[str, Any]]:
         """Stream events for one agent event (most produce none)."""

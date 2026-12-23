@@ -214,7 +214,7 @@ async def test_a_replacement_is_never_shown_without_a_word(chat: Chat, token: st
     honest = "No paneer biryani is available here, so here is a dosa."
     draft = drafts("D0001", note=honest)
     t = await chat(token, "one paneer biryani", mock={"intent": ORDER, "steps": [find, draft]})
-    assert t.text == f"{honest} That comes to ₹686. Shall I place the order?"  # two by now
+    assert t.text == f"{honest} That comes to ₹343. Shall I place the order?"  # still one of it
 
 
 async def test_a_reply_that_breaks_off_is_taken_back_and_said_again(
@@ -484,16 +484,16 @@ async def test_stated_allergy_is_saved_first(chat: Chat, token: str, rest: Any):
 
 
 async def test_an_empty_allergen_list_never_removes_allergies(chat: Chat, token: str, rest: Any):
-    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
+    await chat(token, "thanks a lot", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
     profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
     assert profile["allergens"] == ["peanut"]
 
 
 async def test_history_is_stored_and_cleared(chat: Chat, token: str, rest: Any):
     await chat(token, "something nice", mock={"intent": {**ORDER, "has_target": False}})
-    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi there!"}]})
+    await chat(token, "thanks a lot", {"intent": SMALLTALK, "steps": [{"text": "Hi there!"}]})
     turns = (await rest(token, "GET", "/api/chat")).json()["turns"]
-    assert [t["user_text"] for t in turns] == ["something nice", "hello"]
+    assert [t["user_text"] for t in turns] == ["something nice", "thanks a lot"]
     assert [p["type"] for p in turns[0]["parts"]][:2] == ["clarify", "text"]
     assert {"type": "text", "text": "Hi there!"} in turns[1]["parts"]
     assert all(p["type"] != "done" for t in turns for p in t["parts"])
@@ -550,7 +550,7 @@ async def test_somebody_elses_chat_is_not_there(
     base_url: str, chat: Chat, token: str, rest: Any, make_eval_user: MakeEvalUser
 ):
     other = await make_eval_user(diet="veg", allergens=[], city="Bengaluru")
-    theirs = (await chat(other.token, "hello", _says("Hi!"))).headers["x-chat-id"]
+    theirs = (await chat(other.token, "thanks a lot", _says("Hi!"))).headers["x-chat-id"]
     assert (await rest(token, "GET", f"/api/chat?chat_id={theirs}")).status_code == 404
     assert (await rest(token, "DELETE", f"/api/chats/{theirs}")).status_code == 404
     r = await rest(token, "POST", "/api/chat", json={"message": "hi", "chat_id": theirs})
@@ -909,7 +909,7 @@ async def test_a_confirmed_order_is_added_to_the_latest_turn(chat: Chat, token: 
     order_id = await _confirm_over_rest(chat, token, rest)
     shown = (await rest(token, "GET", "/api/chat")).json()["chat_id"]
     # A newer chat does not take the order: the page says which chat it belongs to.
-    await chat(token, "hello", _says("Hi!"), chat_id=None)
+    await chat(token, "thanks a lot", _says("Hi!"), chat_id=None)
     body = {"order_id": order_id, "chat_id": shown}
     r = await rest(token, "POST", "/api/chat/parts", json=body)
     assert r.status_code == 200, r.text
@@ -968,7 +968,7 @@ async def test_someone_elses_order_is_not_found(
 ):
     other = await make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru")
     their_order = await _confirm_over_rest(chat, other.token, rest)
-    await chat(token, "hello", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
+    await chat(token, "thanks a lot", {"intent": SMALLTALK, "steps": [{"text": "Hi!"}]})
     for order_id in (their_order, "ord_does_not_exist"):
         r = await rest(token, "POST", "/api/chat/parts", json={"order_id": order_id})
         assert r.status_code == 404, r.text
@@ -1155,7 +1155,7 @@ async def test_a_voice_error_speaks_a_generic_sentence(chat: Chat, token: str):
 
 async def test_voice_model_text_is_spoken_when_there_is_no_card(chat: Chat, token: str):
     mock = {"intent": SMALLTALK, "steps": [{"text": "**Hello!** I can help you order food."}]}
-    t = await chat(token, "hi", mock, voice=True)
+    t = await chat(token, "thanks", mock, voice=True)
     assert speech(t) == "Hello! I can help you order food."
 
 
@@ -1164,7 +1164,7 @@ async def test_voice_must_be_a_boolean(base_url: str, token: str, voice: Any):
     async with httpx.AsyncClient(base_url=base_url, timeout=30) as http:
         r = await http.post(
             "/api/chat",
-            json={"message": "hi", "voice": voice},
+            json={"message": "thanks", "voice": voice},
             headers={"authorization": f"Bearer {token}"},
         )
     assert r.status_code == 422, r.text
@@ -1176,7 +1176,7 @@ async def test_voice_false_is_the_plain_stream(chat: Chat, base_url: str, token:
     async with httpx.AsyncClient(base_url=base_url, timeout=TURN_SECONDS) as http:
         r = await http.post(
             "/api/chat",
-            json={"message": "hi", "voice": False},
+            json={"message": "thanks", "voice": False},
             headers={"authorization": f"Bearer {token}", "x-genie-mock": mock_header(mock)},
         )
     assert r.status_code == 200

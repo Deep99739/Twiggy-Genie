@@ -176,10 +176,10 @@ async def test_a_message_sent_again_gets_its_stored_reply(api: Api):
 
 async def test_a_reply_told_again_is_spoken_again(api: Api):
     message_id = new_message_id()
-    first = await api.say("hello", CHATS, message_id=message_id, voice=True)
-    again = await api.say("hello", CHATS, message_id=message_id, voice=True)
+    first = await api.say("thanks a lot", CHATS, message_id=message_id, voice=True)
+    again = await api.say("thanks a lot", CHATS, message_id=message_id, voice=True)
     assert of(again, "speech") == of(first, "speech") != []
-    assert of(await api.say("hello", CHATS, message_id=message_id), "speech") == []
+    assert of(await api.say("thanks a lot", CHATS, message_id=message_id), "speech") == []
 
 
 async def test_a_yes_sent_again_shows_the_same_order(api: Api):
@@ -222,13 +222,13 @@ async def test_two_first_messages_at_once_are_one_chat(api: Api):
 async def test_another_chat_is_not_held_up(api: Api, eval_user: EvalUser, sessionmaker: Maker):
     slow = asyncio.create_task(api.send("one masala dosa", ADDS_ONE_SLOWLY))
     await is_running(sessionmaker, eval_user.user_id, "one masala dosa")
-    assert (await api.send("hello", CHATS, chat_id=None)).status_code == 200
+    assert (await api.send("thanks a lot", CHATS, chat_id=None)).status_code == 200
     assert (await slow).status_code == 200
 
 
 @pytest.mark.parametrize("message_id", ["", "abc", 7, None, ["x"]])
 async def test_a_message_id_is_a_uuid(api: Api, message_id: Any):
-    r = await api.send("hello", CHATS, message_id=message_id)
+    r = await api.send("thanks a lot", CHATS, message_id=message_id)
     assert r.status_code == 422
     assert r.json()["error"]["details"] == {"field": "message_id"}
 
@@ -320,7 +320,7 @@ async def test_a_server_killed_mid_reply_does_not_lock_the_chat(
     # Sent again under its id, it does not run again; a new message is answered.
     again = await api.say("one dosa", ADDS_ONE, message_id=message_id)
     assert told(again) == turn["parts"]
-    assert "Hello." in str(await api.say("hello?", CHATS))
+    assert "Hello." in str(await api.say("thanks", CHATS))
 
 
 async def test_an_order_placed_as_the_server_died_is_shown(
@@ -397,7 +397,7 @@ async def test_a_deploy_lets_a_reply_finish(sessionmaker: Maker, start_server: S
     server.proc.send_signal(signal.SIGTERM)
     await asyncio.sleep(0.5)
     # Nothing new starts, and the refusal says when to try again.
-    refused = await api.send("hello", CHATS)
+    refused = await api.send("thanks a lot", CHATS)
     assert refused.status_code == 503 and refused.headers["retry-after"]
     assert refused.json()["error"]["code"] == "restarting"
     reply = await request

@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from twiggy.genie.decide import Decision, TurnState, decide
+from twiggy.genie.decide import GREETING, NAMASTE, Decision, TurnState, decide, greeting
 from twiggy.genie.intent import Intent
 
 BASE: dict[str, Any] = dict(
@@ -237,3 +237,12 @@ def test_what_the_user_already_said_is_not_asked_for_again():
     vague = Intent(kind="order", has_target=False, has_constraints=False, refers_to_previous=False)
     assert decide(vague, TurnState(**EMPTY)).slot == "what"
     assert decide(vague, TurnState(**EMPTY, known=True)).action == "act"
+
+
+def test_hello_is_answered_at_once():
+    for text in ("hii", "Hey!", "hello genie", "hi there", "good evening", "heyy bhai"):
+        assert greeting(text) == GREETING, text
+    for text in ("namaste", "kya haal h", "hi, kaise ho?"):
+        assert greeting(text) == NAMASTE, text
+    for text in ("hi, one masala dosa", "hello? where is my order", "", "high", "yo yo burger"):
+        assert greeting(text) is None, text

@@ -8,6 +8,7 @@ from twiggy.genie.confirm import (
     YES_PHRASES,
     classify_reply,
     normalise,
+    says_to_order,
 )
 
 
@@ -318,3 +319,48 @@ def test_every_listed_phrase_uses_only_allowed_characters():
     for phrase in YES_PHRASES | NO_PHRASES:
         for char in phrase:
             assert char.isalnum() or char.isspace() or char in ALLOWED_PUNCTUATION, phrase
+
+
+# ---------------------------------------------------------------- how people really type it
+
+
+@pytest.mark.parametrize(
+    "t",
+    [
+        *("yep go", "yes order it", "ok send it", "ok bro place it", "sure go for it"),
+        *("yes confirm it please", "ok order now", "go", "yes do it fast", "haan bhai"),
+        *("ok chlo order krdo jaldi", "chl thik h bhej de", "haan kr do", "ha krdo", "thik h"),
+        *("haan order kr do yaar", "ok kar do na", "haan mangwa do", "ji kar dijiye", "krdo order"),
+        *("chalo theek hai", "haan theek hai", "accha order kar do", "ok krde bhai"),
+    ],
+)
+def test_a_yes_as_people_type_it(t: str):
+    assert classify_reply(t) == "yes"
+
+
+@pytest.mark.parametrize(
+    "t",
+    [
+        *("order na karo", "na karo", "mat kar do", "haan nahi", "ok wait", "cancel kar do na sab"),
+        *("ok bas", "ok later", "chalo", "accha", "done", "please", "jaldi", "now", "na"),
+        *("haan add kar do", "ok add it", "ok order 2", "ok two", "ok do", "ok y", "ha ha"),
+        *("yes remove it", "ok hata do", "haan par kam teekha", "order kar do aur ek coke"),
+        *("haan kal kar do", "ok order krdo butter chicken", "kar do kar do", "yes thanks but no"),
+    ],
+)
+def test_a_yes_with_any_other_word_in_it_is_not_one(t: str):
+    assert classify_reply(t) != "yes"
+
+
+@pytest.mark.parametrize(
+    "t", ["nhi", "rehne do", "rehne de", "cancel krdo", "nhi yaar", "leave it"]
+)
+def test_a_no_as_people_type_it(t: str):
+    assert classify_reply(t) == "no"
+
+
+def test_which_yeses_say_to_order():
+    for t in ("ok chlo order krdo jaldi", "chl thik h bhej de", "place it", "yep go"):
+        assert says_to_order(t), t
+    for t in ("yes", "ok", "haan", "kar do", "order kab aayega", "don't order"):
+        assert not says_to_order(t), t

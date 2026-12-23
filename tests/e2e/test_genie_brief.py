@@ -315,13 +315,15 @@ async def test_a_reply_can_be_stopped(chat: Chat, token: str, rest: Any):  # noq
     # It is kept as it was told, and the next message goes straight through.
     stored = (await rest(token, "GET", "/api/chat")).json()["turns"][-1]
     assert stored["status"] == "done" and stored["parts"][-2]["code"] == "stopped"
-    t = await chat(token, "hi", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]})
+    t = await chat(
+        token, "thanks", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]}
+    )
     assert t.text == "Hi!"
 
 
 async def test_stopping_when_nothing_is_running_is_fine(chat: Chat, token: str, rest: Any):  # noqa: F811
     assert (await rest(token, "POST", "/api/chat/stop", json={})).json() == {"ok": True}
-    await chat(token, "hi", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]})
+    await chat(token, "thanks", {"intent": {**VAGUE, "kind": "smalltalk"}, "steps": [says("Hi!")]})
     assert (await rest(token, "POST", "/api/chat/stop", json={})).json() == {"ok": True}
     r = await rest(token, "POST", "/api/chat/stop", json={"chat_id": "chat_someone_elses"})
     assert r.status_code == 404

@@ -1,0 +1,153 @@
+"""Chats as people really type them, replayed: each went wrong in the running app once. The
+model here says and does what the real one did."""
+
+from typing import Any
+
+from tests.e2e.test_chat import (  # noqa: F401  (fixtures)
+    ORDER,
+    Chat,
+    Orders,
+    chat,
+    drafts,
+    orders,
+    rest,
+    token,
+)
+from twiggy.genie.decide import GREETING
+
+VAGUE = {**ORDER, "has_target": False}
+QUESTION = {**ORDER, "kind": "question"}
+EDIT = {**ORDER, "kind": "edit_cart", "refers_to_previous": True}
+TOTAL = "That comes to ₹{}. Shall I place the order?"
+KITNA = "Total ₹{} hai. Order kar doon?"
+
+
+def says(text: str) -> dict[str, Any]:
+    return {"text": text}
+
+
+def calls(name: str, **args: Any) -> dict[str, Any]:
+    return {"tool_calls": [{"name": name, "args": args}]}
+
+
+async def dosa(chat: Chat, token: str) -> None:  # noqa: F811
+    await chat(token, "one masala dosa", {"intent": ORDER, "steps": [drafts("D0001")]})
+
+
+async def quantities(rest: Any, token: str) -> dict[str, int]:  # noqa: F811
+    cart = (await rest(token, "GET", "/api/v1/cart")).json()["cart"]
+    return {line["dish_id"]: line["quantity"] for line in cart["lines"]}
+
+
+async def test_a_yes_typed_in_a_hurry_places_the_order(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    await dosa(chat, token)
+    t = await chat(token, "yep go")
+    assert t.of("order") and len(await orders(token)) == 1
+
+
+async def test_order_it_later_in_the_chat_shows_the_total_again_and_orders_nothing(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    await dosa(chat, token)
+    await chat(token, "who wins today", {"intent": QUESTION, "steps": [says("Hard to say!")]})
+    t = await chat(token, "chl thik h bhej de")
+    assert [p["stage"] for p in t.of("preview")] == ["confirm"]
+    assert t.text == KITNA.format(343) and t.model_calls == 0
+    assert await orders(token) == []
+    assert (await chat(token, "haan kr do")).of("order")
+
+
+async def test_a_yes_to_shall_i_place_it_shows_the_total_again(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    await dosa(chat, token)
+    asks = says("About 31 minutes. Shall I place the order?")
+    await chat(token, "how long will it take", {"intent": QUESTION, "steps": [asks]})
+    t = await chat(token, "yes")
+    assert t.of("preview") and t.text == TOTAL.format(343) and await orders(token) == []
+
+
+async def test_a_yes_to_another_question_is_not_a_yes_to_ordering(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    await dosa(chat, token)
+    asks = says("Idli is ₹286 there. Add it to your cart?")
+    await chat(token, "anything light there", {"intent": QUESTION, "steps": [asks]})
+    # The model lists what is in the cart already as well: that is not one more of it.
+    t = await chat(token, "haan", {"intent": VAGUE, "steps": [drafts("D0001", "D0005")]})
+    assert t.tool_calls == ["add_to_cart", "preview_order"]
+    assert await quantities(rest, token) == {"D0001": 1, "D0005": 1}
+
+
+async def test_a_draft_sets_how_many_of_what_is_there(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    await dosa(chat, token)
+    two = {
+        "tool_calls": [
+            {"name": "draft_order", "args": {"dishes": [{"dish_id": "D0001", "quantity": 2}]}}
+        ]
+    }
+    t = await chat(token, "i told u 2", {"intent": EDIT, "steps": [two]})
+    assert t.tool_calls == ["update_cart_item", "preview_order"]
+    assert await quantities(rest, token) == {"D0001": 2}
+    t = await chat(token, "one more", {"intent": EDIT, "steps": [drafts("D0001")]})
+    assert await quantities(rest, token) == {"D0001": 3}
+
+
+async def test_an_order_that_was_not_placed_is_not_said_to_be(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    await dosa(chat, token)
+    lie = says("Your order has been placed and will be delivered soon.")
+    truth = says("Nothing is ordered yet. Want me to go on?")
+    t = await chat(token, "so are we done here", {"intent": QUESTION, "steps": [lie, truth]})
+    assert t.text == truth["text"] and await orders(token) == []
+    t = await chat(token, "so are we done now", {"intent": QUESTION, "steps": [lie, lie]})
+    assert t.text.startswith("Nothing is ordered yet. Your cart has 1 × ")
+
+
+async def test_a_change_that_was_not_made_is_made_or_not_claimed(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    await dosa(chat, token)
+    lie = says("I've updated your order to three dosas.")
+    fix = calls("update_cart_item", dish_id="D0001", quantity=3)
+    steps = [lie, fix, calls("preview_order")]
+    t = await chat(token, "make it 3", {"intent": EDIT, "steps": steps})
+    assert t.text == TOTAL.format("1,029") and await quantities(rest, token) == {"D0001": 3}
+    t = await chat(token, "make it 4", {"intent": EDIT, "steps": [lie, lie]})
+    assert t.text.startswith("Your cart has 3 × ") and "updated" not in t.text
+
+
+async def test_what_was_taken_back_is_not_remembered(chat: Chat, token: str):  # noqa: F811
+    await dosa(chat, token)
+    note = says("I'll add a note for no onions.")
+    plain = says("I can't pass that on to the restaurant.")
+    t = await chat(token, "no onions pls", {"intent": QUESTION, "steps": [note, plain]})
+    assert t.text == plain["text"]
+    t = await chat(
+        token, "ok and how spicy is it", {"intent": QUESTION, "steps": [says("Medium.")]}
+    )
+    assert t.text == "Medium."
+
+
+async def test_hello_needs_no_model(chat: Chat, token: str):  # noqa: F811
+    t = await chat(token, "hii")
+    assert t.text == GREETING and t.model_calls == 0 and t.of("clarify")[0]["chips"]

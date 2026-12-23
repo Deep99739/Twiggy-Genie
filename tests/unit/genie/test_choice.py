@@ -8,7 +8,15 @@ import pytest
 
 from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
-from twiggy.genie.choice import leaves_the_pick, may_add, may_lock
+from twiggy.genie.choice import (
+    NO_NOTES,
+    THEIR_DISH,
+    adds_more,
+    leaves_the_pick,
+    may_add,
+    may_lock,
+    reminders,
+)
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 
 DATASET = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
@@ -169,3 +177,30 @@ def test_a_go_ahead_after_suggestions_is_not_asked_about_again():
     assert leaves_the_pick("you choose", offered=False, asked=False)
     for text in ("no, something else", "don't add it", "kuch chatpata khaane ka man hai"):
         assert not leaves_the_pick(text, offered=True, asked=True), text
+
+
+def test_more_of_a_dish_that_is_in_the_cart():
+    roll = "Chicken Kathi Roll (Regular)"
+    for text in (
+        "one more",
+        "ek aur roll",
+        "add 2 rolls more",
+        "aur ek dal do",
+        "add a chicken roll",
+    ):
+        assert adds_more(text, roll), text
+    for text in (
+        "haan kr do",
+        "yes order it all",
+        "haan bhel puri bhi add krdo aur order krdo sab",
+    ):
+        assert not adds_more(text, roll), text
+
+
+def test_reminders_go_only_where_they_are_needed():
+    for text in ("roll me pyaaz mt dalwana", "no onions please", "extra cheese on it"):
+        assert reminders(text) == NO_NOTES, text
+    for text in ("mummy k liye kuch veg", "something mild for my son"):
+        assert reminders(text) == THEIR_DISH, text
+    for text in ("butter chicken", "kuch khane ke liye", "a dosa for my lunch", "mere liye roll"):
+        assert reminders(text) is None, text

@@ -211,7 +211,7 @@ async def test_a_turn_that_is_no_longer_ours_stops(
     monkeypatch.setattr(turns, "RENEW_SECONDS", 0.3)
     user_id = eval_user.user_id
     playing = asyncio.create_task(
-        say(sessionmaker, user_id, "hello", MockStep(text="Hi", pause_seconds=60))
+        say(sessionmaker, user_id, "thanks a lot", MockStep(text="Hi", pause_seconds=60))
     )
     await asyncio.sleep(0.6)
     async with sessionmaker() as s:
@@ -231,7 +231,7 @@ async def test_a_running_turn_keeps_its_lease(
     monkeypatch.setattr(turns, "LEASE_SECONDS", 1.0)
     user_id = eval_user.user_id
     playing = asyncio.create_task(
-        say(sessionmaker, user_id, "hello", MockStep(text="Hi", pause_seconds=2.5))
+        say(sessionmaker, user_id, "thanks a lot", MockStep(text="Hi", pause_seconds=2.5))
     )
     for _ in range(4):
         await asyncio.sleep(0.6)
@@ -244,7 +244,7 @@ async def test_a_running_turn_keeps_its_lease(
 async def test_a_stopping_server_marks_what_it_cuts_off(eval_user: EvalUser, sessionmaker: Maker):
     user_id = eval_user.user_id
     playing = asyncio.create_task(
-        say(sessionmaker, user_id, "hello", MockStep(text="Hi there", pause_seconds=60))
+        say(sessionmaker, user_id, "thanks a lot", MockStep(text="Hi there", pause_seconds=60))
     )
     await asyncio.sleep(1)
     await agent_module.finish_running(0.1)
@@ -310,7 +310,7 @@ def tagged_lines() -> Iterator[list[str]]:
 async def test_a_turns_log_lines_carry_its_reference(
     eval_user: EvalUser, sessionmaker: Maker, tagged_lines: list[str]
 ):
-    await say(sessionmaker, eval_user.user_id, "hello", MockStep(text="Hi"))
+    await say(sessionmaker, eval_user.user_id, "thanks a lot", MockStep(text="Hi"))
     trace_id = (await last_turn(sessionmaker, eval_user.user_id)).trace_id
     assert tagged_lines
     assert all(line.startswith(f"twiggy.genie.agent [{trace_id}]: ") for line in tagged_lines)

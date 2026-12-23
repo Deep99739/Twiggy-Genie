@@ -81,6 +81,9 @@ FILLER: frozenset[str] = frozenset(
         *("dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"),
         *("khaane", "khaana", "khaani", "khaya", "mann", "man", "karta", "karti", "karne"),
         *("liye", "liy", "khani", "khane", "khilao", "khila", "lagi", "ekdum", "cheez", "cheezein"),
+        *("achi", "acchi", "achhi", "ache", "acche", "achhe", "badhiya", "mast", "sab", "sabse"),
+        *("btao", "bta", "btado", "krdo", "kr", "krna", "krde", "chlo", "chalo", "arey", "are"),
+        *("h", "k", "bht", "bhut", "zor", "lgi", "lga", "pls", "mood", "mera", "meri", "mere"),
         *("batao", "bata", "batana", "dikhao", "dikha", "na"),
     }
 )
