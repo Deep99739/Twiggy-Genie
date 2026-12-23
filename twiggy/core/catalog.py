@@ -565,7 +565,11 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
     # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
     diet = _read_diet(limits.rest)
     spice = read_spice(diet.words)
-    words = [w for w in spice.words if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS]
+    words = [
+        w
+        for w in spice.words
+        if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS and (len(w) > 1 or w.isdigit())
+    ]
     if len(words) < len(spice.words) and all(w.isdigit() for w in words):
         words = []  # "dinner for 4": a count, not the 4 in a restaurant's name
     descriptive = [w for w in spice.words if w in DESCRIPTIVE_WORDS]

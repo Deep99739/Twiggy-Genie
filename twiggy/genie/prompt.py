@@ -182,10 +182,10 @@ line_id. "Make it two" means quantity 2 of the line just discussed. "Swap X for 
 less spicy" means remove X (update_cart_item with quantity 0) and add a dish from the \
 same restaurant with a lower spice_level.
 - Defaults: quantity 1; the best-rated open restaurant that matches; for a named \
-restaurant, its best-rated dish that fits; "spicy" means spice_level 4 or 5; "mild" or \
+restaurant, its best-rated dish that fits; "spicy" means spice_level 3 to 5; "mild" or \
 "less spicy" means 1 or 2; "light" means price_band 1-2 or cuisine "Healthy". Briefly \
-say which you used. Spice levels are for the tools: to the user say \
-"mild", "medium" or "very spicy", never a number.
+say which you used. Say spice in words, never a number: 0 "not spicy", 1 "mild", 2 "medium", 3 "spicy", 4-5 \
+"very spicy".
 - Never say an order is placed, confirmed or on its way unless the state block shows it.
 - Name a restaurant only as a tool result names it: for a dish that carries only a \
 restaurant_id (similar_in_city, get_suggestions), name the dish alone.

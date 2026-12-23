@@ -79,6 +79,7 @@ FILLER: frozenset[str] = frozenset(
         *("bhejo", "thoda", "zara", "bahut", "zyada", "jyada", "yaar", "bhai", "andar"),
         *("tak", "sirf", "abhi", "jo", "acha", "accha", "achha", "wo", "woh", "ye", "yeh"),
         *("dalna", "daalna", "dalo", "daalo", "dale", "daale", "lekin", "par", "magar"),
+        *("liye", "liy", "khani", "khane", "khilao", "khila", "lagi", "ekdum", "cheez", "cheezein"),
         *("batao", "bata", "batana", "dikhao", "dikha", "na"),
     }
 )
@@ -99,13 +100,21 @@ _CONNECTIVES: dict[str, str] = {
     "aur": "and",
     "ya": "or",
     **dict.fromkeys(("teekha", "teekhi", "teekhe", "tikha", "tikhi", "theekha"), "spicy"),
+    **dict.fromkeys(("chatpata", "chatpati", "chatpate", "chatpatta", "chatpatti"), "spicy"),
+    **dict.fromkeys(("masaledar", "masaledaar", "mirchidar", "spicey"), "spicy"),
+    **dict.fromkeys(("halka", "halki", "halke"), "light"),
+    "nashta": "breakfast",
     **dict.fromkeys(("shakahari", "shaakahari"), "vegetarian"),
     **dict.fromkeys(("mansahari", "maansahari"), "nonveg"),
 }
 
+_HOT = ("teekha", "teekhi", "tikha", "chatpata", "chatpati", "masaledar")
+_VERY = ("bahut", "bohot", "bohat", "zyada", "jyada", "ekdum", "khoob")
 # "kam teekha" = less spicy. Two-word phrases, read before single words.
 _PHRASES: dict[tuple[str, str], tuple[str, ...]] = (
-    {("kam", w): ("less", "spicy") for w in ("teekha", "teekhi", "tikha", "spicy", "mirch")}
+    {("kam", w): ("less", "spicy") for w in (*_HOT, "spicy", "mirch", "mirchi")}
+    | {(v, w): ("very", "spicy") for v in _VERY for w in (*_HOT, "spicy")}
+    | {("bina", w): ("mild",) for w in ("mirch", "mirchi", "teekha", "masala")}
     | {(w, "sweet"): ("dessert",) for w in ("something", "anything", "some", "kuch", "little")}
     | {("sweet", w): ("dessert",) for w in ("dish", "dishes", "tooth", "treat", "treats")}
 )

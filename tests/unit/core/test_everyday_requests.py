@@ -364,3 +364,28 @@ def test_anything_unknown_that_is_refused_is_reported(text: str):
     assert len(read(text).diet.not_applied) == 1
     for harmless in ("no cutlery, a dosa", "can't wait for my dosa", "a dosa, no substitutions"):
         assert not read(harmless).diet.not_applied
+
+
+@pytest.mark.parametrize(
+    ("text", "low", "high"),
+    [
+        ("kuch chatpata batao dinner ke liy e", 3, None),
+        ("chatpati cheez khani hai", 3, None),
+        ("masaledar khana", 3, None),
+        ("bahut teekha kuch", 4, None),
+        ("ekdum chatpata", 4, None),
+        ("kam chatpata", None, 2),
+        ("bina mirchi ka khana", None, 2),
+    ],
+)
+def test_hinglish_words_for_spicy(text: str, low: int | None, high: int | None):
+    out = read(text)
+    assert (out.spice.minimum, out.spice.maximum) == (low, high)
+    assert not {"chatpata", "liy", "e", "teekha"} & set(out.words)
+
+
+@pytest.mark.parametrize(
+    "text", ["jhatpat kuch bhejo", "bhookh lagi hai kuch mast khilao", "kuch swadisht aur garam"]
+)
+def test_hinglish_words_that_name_no_food(text: str):
+    assert read(text).words == []

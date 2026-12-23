@@ -429,6 +429,8 @@ REQUEST_WORDS = frozenset(
         *("son", "daughter", "brother", "sister", "mother", "father", "friend", "friends"),
         *(
             "severe",
+            *("jhatpat", "bhookh", "bhook", "mast", "badhiya", "zabardast", "swadisht", "lajawab"),
+            *("mazedar", "mazedaar", "garam", "garma", "taaza", "taza"),
             *(
                 "other",
                 "every",
@@ -474,7 +476,18 @@ CHEAPEST_WORDS = frozenset(
     {"cheap", "cheaper", "cheapest", "affordable", "lowest", "sasta", "saste", "sasti"}
 )
 FASTEST_WORDS = frozenset(
-    {"fastest", "quickest", "earliest", "soonest", "quick", "quickly", "fast", "asap", "jaldi"}
+    {
+        "fastest",
+        "quickest",
+        "earliest",
+        "soonest",
+        "quick",
+        "quickly",
+        "fast",
+        "asap",
+        "jaldi",
+        "jhatpat",
+    }
 )
 # What someone hopes the food is like. The menu data cannot say, so the caller is told.
 DESCRIPTIVE_WORDS = frozenset(
@@ -492,6 +505,10 @@ DESCRIPTIVE_WORDS = frozenset(
         "nutritious",
         "protein",
         "homemade",
+        "tangy",
+        "khatta",
+        "crispy",
+        "crunchy",
         "authentic",
     }
 )
