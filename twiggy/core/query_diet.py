@@ -137,6 +137,16 @@ def _allergen(tokens: list[str], i: int) -> tuple[list[Allergen], int] | None:
     return None
 
 
+def names_allergen(item: str, *, whole: bool) -> bool:
+    """Whether a list item is an allergen once its filler is skipped: "any peanuts in it".
+
+    With `whole`, a dish that starts with one ("egg curry") is food, not an allergen.
+    """
+    tokens = [t for t in _TOKEN.findall(item.lower()) if t not in _NEGATED_FILLER]
+    found = _allergen(tokens, 0)
+    return found is not None and (not whole or len(tokens) == found[1])
+
+
 def _diet(tokens: list[str], i: int) -> tuple[str, int] | None:
     """The diet word at tokens[i] ("veg", "jain", "vegan" or "nonveg"), with the words used."""
     t = tokens[i]

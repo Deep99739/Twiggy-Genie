@@ -236,6 +236,8 @@ class Request:
     """What a search sentence asks for."""
 
     named: Restaurant | None  # a restaurant named in full
+    left_out: tuple[Restaurant, ...]  # "not from Biryani Hub 96"
+    not_searched: tuple[Restaurant, ...]  # named as well as `named`
     limits: QueryLimits
     diet: QueryDiet
     spice: Spice
@@ -247,13 +249,39 @@ class Request:
 
     def describe(self) -> str:
         parts = [self.diet.describe(), *self.limits.describe(), *self.spice.describe()]
+        parts.extend(f"nothing from {r.name}" for r in self.left_out)
         return "; ".join(p for p in parts if p)
+
+
+# What comes right before the name of a restaurant the user does not want.
+_NOT_FROM = re.compile(
+    r"(?:\b(?:but|and)\s+)?\b(?:do\s+not|don['\u2019]?t|not|no|never|except|excluding|exclude|avoid"
+    r"|skip|without|(?:other|rather)\s+than|(?:anywhere|anyone|anything|everywhere)\s+but)"
+    r"(?:\s+(?:order|get|want|use|like|it|anything|food|for|from|at|the))*\s*$",
+    re.IGNORECASE,
+)
+
+
+# ... unless it turns the sentence round: "if it is not from X, don't order", "do not order
+# from anywhere but X". Both want X and nothing else.
+_ONLY_FROM = re.compile(
+    r"\b(?:if|unless)\b[^.,;:!?]*$"
+    r"|\b(?:not|don['\u2019]?t|never|no|nothing)\b[^.,;:!?]*"
+    r"\b(?:any|else|elsewhere|anywhere|anyone|anything|nothing|other)\b[^.,;:!?]*$",
+    re.IGNORECASE,
+)
+
+
+def _start_of_refusal(before: str) -> int | None:
+    """Where "not from" starts, if the restaurant named after `before` is not wanted."""
+    refused = _NOT_FROM.search(before)
+    return None if refused is None or _ONLY_FROM.search(before) else refused.start()
 
 
 def _named_restaurant(
     query: str, restaurants: Iterable[Restaurant]
-) -> tuple[Restaurant, str] | None:
-    """The restaurant whose whole name is in the query, and the query without the name."""
+) -> tuple[Restaurant, str, str] | None:
+    """The restaurant whose whole name is in the query, and the text before and after it."""
     lowered = query.lower()
     best: tuple[Restaurant, re.Match[str]] | None = None
     for r in restaurants:
@@ -267,25 +295,41 @@ def _named_restaurant(
     if best is None:
         return None
     restaurant, found = best
-    return restaurant, f"{query[: found.start()]} {query[found.end() :]}"
+    return restaurant, query[: found.start()], query[found.end() :]
 
 
 def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> Request:
     """Read a search sentence (see the module docstring for the order)."""
     text = query or ""
-    named = _named_restaurant(text, restaurants)
-    if named is not None:
-        text = named[1]
+    named: Restaurant | None = None
+    left_out: list[Restaurant] = []
+    not_searched: list[Restaurant] = []
+    restaurants = list(restaurants)
+    while found := _named_restaurant(text, restaurants):
+        restaurant, before, after = found
+        restaurants.remove(restaurant)
+        refused_at = _start_of_refusal(before)
+        if refused_at is not None:
+            left_out.append(restaurant)
+            before = before[:refused_at]
+        elif named is None:
+            named = restaurant
+        else:
+            not_searched.append(restaurant)
+        text = f"{before} {after}"
     limits = read_limits(text)
     # Spelling first, then diet words: "bina anda" must reach the parser as "without egg".
     diet = parse_query_diet(normalize_query(limits.rest))
     spice = read_spice(diet.words)
     words = [w for w in spice.words if w not in REQUEST_WORDS | DESCRIPTIVE_WORDS]
+    if len(words) < len(spice.words) and all(w.isdigit() for w in words):
+        words = []  # "dinner for 4": a count, not the 4 in a restaurant's name
     descriptive = [w for w in spice.words if w in DESCRIPTIVE_WORDS]
     said = set(_split(text))
     open_ended = (
         bool(said)
         and named is None
+        and not left_out
         and not (words or descriptive)
         and limits == QueryLimits(rest=limits.rest)
         and spice == Spice(words=spice.words)
@@ -293,7 +337,9 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         and not said & (CHOOSE_FOR_ME | CHEAPEST_WORDS)
     )
     return Request(
-        named=named[0] if named is not None else None,
+        named=named,
+        left_out=tuple(left_out),
+        not_searched=tuple(not_searched),
         limits=limits,
         diet=diet,
         spice=spice,
@@ -450,6 +496,16 @@ def _request_messages(request: Request) -> list[Message]:
                 content=f"Applied from your search: {applied}.",
             )
         )
+    if request.named is not None and request.not_searched:
+        others = ", ".join(r.name for r in request.not_searched)
+        messages.append(
+            Message(
+                code="one_restaurant_at_a_time",
+                severity="requires_buyer_review",
+                content=f"Only {request.named.name} was searched, not {others}. "
+                "Search again for each of the others before comparing them.",
+            )
+        )
     if request.descriptive:
         messages.append(
             Message(
@@ -574,9 +630,7 @@ def _candidates(
     return [_Candidate(r, dishes.get(r.id, [])) for r in pool if _strong_name_match(r, name_words)]
 
 
-ASK_BEFORE_SWITCHING = (
-    " Tell the user. Order from another restaurant only if they say that is fine."
-)
+ASK_BEFORE_SWITCHING = " Say so, and order from another restaurant only if they say that is fine."
 
 
 def _nothing_here(restaurant: Restaurant, words: Sequence[str]) -> Message:
@@ -709,6 +763,7 @@ async def search_restaurants(
     # Restaurants fresh from the database; dishes from the process-wide copy.
     restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
     request = read_request(query, restaurants)
+    restaurants = [r for r in restaurants if r not in request.left_out]
     query_diet = request.diet
     # Every remaining word: used for name matches and suggestions.
     words = request.words

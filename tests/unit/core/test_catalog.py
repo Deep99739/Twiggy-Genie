@@ -4,13 +4,19 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from tests.conftest import MakeUser
 from tests.support import catalog_patch
 from tests.unit.core.test_query_diet_corpus import CORPUS
-from twiggy.core.catalog import clear_catalog_cache, get_menu, search_restaurants, word_matches
+from twiggy.core.catalog import (
+    clear_catalog_cache,
+    get_menu,
+    read_request,
+    search_restaurants,
+    word_matches,
+)
 from twiggy.core.errors import DomainError
 from twiggy.core.query_diet import parse_query_diet
 from twiggy.core.types import Ctx
@@ -940,3 +946,40 @@ async def test_query_words_never_widen_the_profile(veg: Ctx, query: str):
         assert not set(parsed.exclude) & set(d.allergens)
         assert d.jain_friendly or not parsed.jain_only
     assert out.applied.allergens == ["peanut"] and out.applied.diet == "veg"
+
+
+# --- restaurants the user does not want ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "named", "left_out"),
+    [
+        ("chicken biryani, but not from Biryani Hub 96", None, ["R096"]),
+        ("dosa from anywhere but Dosa Junction 7", None, ["R007"]),
+        ("dosa, don't order from Dosa Junction 7", None, ["R007"]),
+        ("a dosa from Dosa Junction 7, not from Biryani Hub 96", "R007", ["R096"]),
+        # Turned round: these want that restaurant and nothing else.
+        ("dosa, and don't order from anywhere but Dosa Junction 7", "R007", []),
+        ("dosa. If it is not from Dosa Junction 7, order nothing", "R007", []),
+        ("no peanuts, a dosa from Dosa Junction 7", "R007", []),
+        ("something without dairy from Dosa Junction 7", "R007", []),
+    ],
+)
+async def test_not_from_this_restaurant(
+    veg: Ctx, query: str, named: str | None, left_out: list[str]
+):
+    restaurants = list(await veg.session.scalars(select(Restaurant)))
+    request = read_request(query, restaurants)
+    assert (request.named.id if request.named else None) == named
+    assert [r.id for r in request.left_out] == left_out
+
+
+async def test_a_second_restaurant_is_said_to_be_unsearched(veg: Ctx):
+    found = await search_restaurants(veg, query="dosa from Dosa Junction 7 or Biryani Hub 96")
+    note = next(m for m in found.messages if m.code == "one_restaurant_at_a_time")
+    assert note.severity == "requires_buyer_review"
+
+
+async def test_a_head_count_is_not_a_restaurants_number(veg: Ctx):
+    found = await search_restaurants(veg, query="dinner for 7")
+    assert "request_open_ended" in {m.code for m in found.messages}

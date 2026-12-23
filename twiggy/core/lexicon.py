@@ -47,7 +47,7 @@ FOOD_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("anda", "ande", "anday", "andey", "andaa"), "egg"),
     **dict.fromkeys(("machli", "machhli", "machi", "macchi", "machhi"), "fish"),
     **dict.fromkeys(("chawal", "chaawal", "chaval"), "rice"),
-    **dict.fromkeys(("meetha", "mitha", "mithai"), "dessert"),
+    **dict.fromkeys(("meetha", "mitha", "mithai", "sweets"), "dessert"),
     **dict.fromkeys(("roti", "chapati", "chapatti", "phulka"), "roti"),
     **dict.fromkeys(("kari", "curri"), "curry"),
     **dict.fromkeys(("gosht", "gosh"), "mutton"),
@@ -58,6 +58,7 @@ FOOD_SYNONYMS: dict[str, str] = {
     **dict.fromkeys(("bhatura", "bhatoore"), "bhature"),
     **dict.fromkeys(("khichri", "khichadi", "khichdee"), "khichdi"),
     **dict.fromkeys(("szechuan", "schezuan", "sichuan"), "schezwan"),
+    # "something sweet" is in _PHRASES: ten restaurants are called "Sweet ...".
     # Allergen words, so "bina dahi" excludes dairy.
     "dahi": "curd",
     "doodh": "milk",
@@ -102,9 +103,11 @@ _CONNECTIVES: dict[str, str] = {
 }
 
 # "kam teekha" = less spicy. Two-word phrases, read before single words.
-_PHRASES: dict[tuple[str, str], tuple[str, ...]] = {
-    ("kam", w): ("less", "spicy") for w in ("teekha", "teekhi", "tikha", "spicy", "mirch")
-}
+_PHRASES: dict[tuple[str, str], tuple[str, ...]] = (
+    {("kam", w): ("less", "spicy") for w in ("teekha", "teekhi", "tikha", "spicy", "mirch")}
+    | {(w, "sweet"): ("dessert",) for w in ("something", "anything", "some", "kuch", "little")}
+    | {("sweet", w): ("dessert",) for w in ("dish", "dishes", "tooth", "treat", "treats")}
+)
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/+]")
 _PUNCTUATION = frozenset({",", "&", "/", "+"})

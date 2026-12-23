@@ -17,7 +17,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from twiggy.core.policy import allergen_tags
+from twiggy.core.query_diet import names_allergen
 
 SPICY, VERY_SPICY, MEDIUM, MILD = 3, 4, 3, 2
 
@@ -27,7 +27,7 @@ _MONEY = r"(?:₹|/-|rs\b\.?|inr\b|rupees?\b|rupay\w*\b|bucks\b)"
 _NOT_MONEY = (
     r"(?!\d)(?!\s*-?\s*(?:min|hour|hr|km|star|people|person|pax|friends|dish|item|plate|order))"
 )
-MIN_PRICE_LIMIT = 20  # "about 2 dosas" is a count: nothing on a menu costs this little
+MIN_PRICE_LIMIT = 20  # "about 2 dosas" is a count
 _JOINER = re.compile(r"[,&/+.]|\b(?:and|or|nor|please|thanks)\b")
 _CEILING = (
     r"(?:(?:no|not|nothing|anything)\s+(?:more\s+than|over|above|beyond|costlier\s+than)"
@@ -145,9 +145,15 @@ def _after_not_spicy(m: re.Match[str], text: str) -> str:
     joiner = (m[1] or "").strip()
     if not joiner:
         return " "
-    listed = (" ".join(part.split()) for part in _JOINER.split(text[m.end() :].lower()))
-    names_allergen = any(allergen_tags(item) or allergen_tags(f"{item}s") for item in listed)
-    return " no " if joiner in ("or", "nor", "/") or names_allergen else f" {joiner} "
+    # "no spice, egg curry" may be a list of things to leave out, so it is read as one; in
+    # "not too spicy, egg curry" the comma starts the dish.
+    dish_may_follow = not re.search(r"spices?$", m[0][: m.start(1) - m.start()].rstrip(), re.I)
+    listed = _JOINER.split(text[m.end() :])
+    if joiner in ("or", "nor", "/") or any(
+        names_allergen(item, whole=dish_may_follow) for item in listed
+    ):
+        return " no "
+    return f" {joiner} "
 
 
 def read_limits(query: str | None) -> QueryLimits:
@@ -160,7 +166,7 @@ def read_limits(query: str | None) -> QueryLimits:
 
     def price(m: re.Match[str]) -> str:
         amount = _rupees(next(g for g in reversed(m.groups()) if g))
-        if amount < MIN_PRICE_LIMIT:
+        if amount < MIN_PRICE_LIMIT and re.match(r"\s*(?:about|around|roughly)", m[0], re.I):
             return m[0]
         prices.append(amount)
         return " "
@@ -257,6 +263,9 @@ REQUEST_WORDS = frozenset(
         *("afternoon", "night", "arrive", "arrives", "arriving", "deliver", "delivers"),
         *("delivered", "delivery", "reach", "reaches", "come", "comes", "ready", "soon", "asap"),
         *("quick", "quickly", "fast", "faster", "jaldi", "nice", "good", "great", "tasty", "yummy"),
+        *("same", "again", "pure", "kid", "kids", "child", "children", "guests", "wife"),
+        *("husband", "mom", "dad", "careful", "trying", "keep", "got", "most", "day", "us"),
+        *("starter", "starters", "main", "mains", "course", "side", "sides", "snack", "snacks"),
         *("delicious", "nearby", "around", "open", "one", "two", "three", "four", "five", "six"),
         *("seven", "eight", "nine", "ten", "dozen", "couple", "few", "more", "people", "person"),
         *("friends", "family", "team", "party", "office", "work", "home"),
@@ -285,6 +294,11 @@ DESCRIPTIVE_WORDS = frozenset(
         "small",
         "big",
         "warm",
+        "healthy",
+        "nutritious",
+        "protein",
+        "homemade",
+        "authentic",
     }
 )
 MEAL_WORDS = frozenset({"lunch", "dinner", "breakfast", "brunch", "supper", "meal", "meals"})
