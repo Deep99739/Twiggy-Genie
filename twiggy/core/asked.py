@@ -28,16 +28,23 @@ _SEARCHES = ("search_restaurants", "get_menu")
 @dataclass(frozen=True)
 class Asked:
     max_price: int | None = None  # from the latest search that had a limit
+    max_eta: int | None = None  # likewise
     avoid: frozenset[str] = frozenset()  # allergens left out of any of the searches
     all_read: bool = True  # False when there were too many searches to read them all
 
 
-def _read(query: str | None, stated: int | None, restaurants: Sequence[Restaurant]) -> Asked:
+def _lower(*limits: int | None) -> int | None:
+    return min((n for n in limits if n is not None), default=None)
+
+
+def _read(
+    query: str | None, price: int | None, eta: int | None, restaurants: Sequence[Restaurant]
+) -> Asked:
     """One search's arguments, read as the search itself read them."""
     request = read_request(query, restaurants)
-    limits = [stated, request.limits.max_price]
     return Asked(
-        max_price=min((n for n in limits if n is not None), default=None),
+        max_price=_lower(price, request.limits.max_price),
+        max_eta=_lower(eta, request.limits.max_eta),
         avoid=frozenset(request.diet.exclude),
     )
 
@@ -60,15 +67,16 @@ async def what_was_asked(ctx: Ctx) -> Asked:
     # The same search repeated, or one with nothing in it, takes up none of the limit.
     args = AuditEvent.detail["args"]
     query, price = args["query"].astext, args["max_price"].astext
+    eta = args["max_eta_minutes"].astext
     rows = await ctx.session.execute(
-        select(query, price)
+        select(query, price, eta)
         .where(
             mine,
             AuditEvent.tool.in_(_SEARCHES),
             AuditEvent.at > (ordered_at or since),
-            or_(query.is_not(None), price.is_not(None)),
+            or_(query.is_not(None), price.is_not(None), eta.is_not(None)),
         )
-        .group_by(query, price)
+        .group_by(query, price, eta)
         .order_by(func.max(AuditEvent.at).desc())
         .limit(MAX_SEARCHES + 1)
     )
@@ -77,12 +85,15 @@ async def what_was_asked(ctx: Ctx) -> Asked:
         return Asked()
     restaurants = list(await ctx.session.scalars(select(Restaurant).order_by(Restaurant.id)))
     max_price: int | None = None
+    max_eta: int | None = None
     avoid: frozenset[str] = frozenset()
-    for said, stated in searches[:MAX_SEARCHES]:
-        found = _read(said, int(stated) if stated is not None else None, restaurants)
+    for said, *stated in searches[:MAX_SEARCHES]:
+        limits = [int(n) if n is not None else None for n in stated]
+        found = _read(said, limits[0], limits[1], restaurants)
         max_price = found.max_price if max_price is None else max_price
+        max_eta = found.max_eta if max_eta is None else max_eta
         avoid |= found.avoid
-    return Asked(max_price, avoid, all_read=len(searches) <= MAX_SEARCHES)
+    return Asked(max_price, max_eta, avoid, all_read=len(searches) <= MAX_SEARCHES)
 
 
 def above_search_limit(asked: Asked, total: int) -> list[Message]:
@@ -93,10 +104,25 @@ def above_search_limit(asked: Asked, total: int) -> list[Message]:
         Message(
             code="above_search_limit",
             severity="requires_buyer_review",
-            content=f"The last search was limited to ₹{limit:,}, and this order comes to "
-            f"₹{total:,}. If ₹{limit:,} was the user's limit for the whole order, change the cart "
-            "and preview again before asking them to confirm. Otherwise tell them the total is "
-            "above it.",
+            content=f"An earlier search was limited to ₹{limit:,}, and this order comes to "
+            f"₹{total:,}. If ₹{limit:,} is the user's limit for this whole order, change the cart "
+            "and preview again before asking them to confirm. If it was for each dish, tell them "
+            "the total. If it was for something else, ignore this.",
+        )
+    ]
+
+
+def later_than_asked(asked: Asked, eta: int) -> list[Message]:
+    limit = asked.max_eta
+    if limit is None or eta <= limit:
+        return []
+    return [
+        Message(
+            code="later_than_asked",
+            severity="requires_buyer_review",
+            content=f"An earlier search asked for delivery within {limit} minutes, and this order "
+            f"takes about {eta}. If that is for this order, tell the user before they confirm, "
+            "or offer something quicker.",
         )
     ]
 
@@ -116,8 +142,8 @@ def asked_to_avoid(asked: Asked, dishes: Iterable[Dish]) -> list[Message]:
             code="asked_to_avoid",
             severity="requires_buyer_review",
             content=f"{dish.name} contains {', '.join(a.replace('_', ' ') for a in found)}, "
-            "which the user's search asked to leave out. Replace it with a dish that does not, "
-            "unless they have since said it is fine.",
+            "which an earlier search asked to leave out. Replace it with a dish that does not, "
+            "unless that was about a different order or they have since said it is fine.",
         )
         for dish in dishes
         if (found := sorted(asked.avoid & set(dish.allergens)))

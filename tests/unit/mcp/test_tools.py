@@ -775,6 +775,20 @@ async def test_a_total_above_the_searched_limit_is_pointed_out(
     assert out["ok"] and not any(m["code"] == "above_search_limit" for m in out["messages"])
 
 
+@pytest.mark.parametrize("search", [{"max_eta_minutes": 1}, {"query": "a dosa in 1 minute"}])
+async def test_an_order_slower_than_asked_is_pointed_out(
+    run: Run, veg_dish: str, search: dict[str, Any]
+):
+    await run("search_restaurants", search)
+    await run("add_to_cart", {"dish_id": veg_dish})
+    out = await run("preview_order", {})
+    message = next(m for m in out["messages"] if m["code"] == "later_than_asked")
+    assert (
+        message["severity"] == "requires_buyer_review" and "within 1 minutes" in message["content"]
+    )
+    assert out["next_step"].startswith(message["content"])
+
+
 async def test_an_old_or_used_limit_is_not_brought_up(run: Run, veg_dish: str, clock: Clock):
     await run("search_restaurants", {"max_price": 1})
     await run("add_to_cart", {"dish_id": veg_dish})

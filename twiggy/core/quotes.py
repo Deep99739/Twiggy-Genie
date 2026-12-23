@@ -19,7 +19,12 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select, update
 
 from twiggy.config import get_settings
-from twiggy.core.asked import above_search_limit, asked_to_avoid, what_was_asked
+from twiggy.core.asked import (
+    above_search_limit,
+    asked_to_avoid,
+    later_than_asked,
+    what_was_asked,
+)
 from twiggy.core.cart import (
     LoadedCart,
     bill_for,
@@ -404,11 +409,13 @@ async def preview_order(
     not_as_asked = asked_to_avoid(asked, (d for line, d in loaded.lines if line.added_for is None))
     if max_total is None:  # one that was sent was checked above
         not_as_asked += above_search_limit(asked, total)
+    order_preview = order_preview_view(loaded, restaurant, address, bill)
+    not_as_asked += later_than_asked(asked, order_preview.eta_minutes)
     return PreviewResult(
         confirmation_id=quote.id,
         expires_at=expires_at.isoformat(),
         expires_in_seconds=CONFIRMATION_TTL_SECONDS,
-        order_preview=order_preview_view(loaded, restaurant, address, bill),
+        order_preview=order_preview,
         requires_acknowledgment=bool(reasons),
         acknowledgment_reasons=reasons,
         next_step=" ".join([*(m.content for m in not_as_asked), next_step]),
