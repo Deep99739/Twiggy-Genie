@@ -79,7 +79,9 @@ def rest_tool(name: str) -> ToolRoute:
         raise KeyError(f"no tool named {name!r}")
 
     async def call(request: Request, user_id: str, clock: Clock, raw: Any) -> JSONResponse:
-        envelope = await run_tool(request_sessionmaker(request), user_id, name, raw, clock)
+        # Our own site signs in with a cookie; a bearer token is somebody's assistant.
+        via = "agent" if auth_method(request) == "bearer" else "web"
+        envelope = await run_tool(request_sessionmaker(request), user_id, name, raw, clock, via=via)
         return JSONResponse(envelope, status_code=status_for(envelope))
 
     return call

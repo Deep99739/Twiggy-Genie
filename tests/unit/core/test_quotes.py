@@ -27,12 +27,15 @@ from twiggy.core.users import add_address, create_eval_user, resolve_address, up
 from twiggy.db.models import Dish, Quote
 
 PLAIN_NEXT_STEP = (
-    "Show this preview to the user. Call place_order with this confirmation_id only after "
-    "they say yes."
+    "Nothing is ordered yet. Show the user this preview (restaurant, dishes, total, address, "
+    "delivery time), ask them to confirm it, and end your turn. Call place_order with this "
+    "confirmation_id only after they reply yes to this preview: a go-ahead they gave before "
+    "seeing it does not count."
 )
 ACK_TAIL = (
-    "Show the user this exact total and ask them to confirm it. "
-    "place_order will ask you to confirm once more."
+    "Nothing is ordered yet. Show the user this preview with this exact total, ask them to "
+    "confirm it, and end your turn. After their yes, place_order will ask you to confirm the "
+    "total with them once more."
 )
 
 

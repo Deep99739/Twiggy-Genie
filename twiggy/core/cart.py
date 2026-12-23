@@ -24,7 +24,12 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from twiggy.core.catalog import restaurant_messages, to_dish_view, untracked_message
+from twiggy.core.catalog import (
+    ASK_BEFORE_SWITCHING,
+    restaurant_messages,
+    to_dish_view,
+    untracked_message,
+)
 from twiggy.core.constants import (
     DELIVERY_FEE_INR,
     MAX_CART_LINES,
@@ -527,7 +532,7 @@ async def add_to_cart(
     if not restaurant.is_open:
         raise DomainError(
             "restaurant_closed",
-            f"{restaurant.name} is closed now and cannot take orders.",
+            f"{restaurant.name} is closed now and cannot take orders.{ASK_BEFORE_SWITCHING}",
             details={"restaurant_id": restaurant.id},
         )
     profile = await get_profile(ctx)
@@ -698,7 +703,7 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
     if not restaurant.is_open:
         raise DomainError(
             "restaurant_closed",
-            f"{restaurant.name} is closed now and cannot take orders.",
+            f"{restaurant.name} is closed now and cannot take orders.{ASK_BEFORE_SWITCHING}",
             details={"restaurant_id": restaurant.id},
         )
 

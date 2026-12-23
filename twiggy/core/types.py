@@ -54,6 +54,10 @@ OrderStatus = Literal[
 ]
 
 
+# Who makes a call: the user on our website, Genie on their behalf, or an outside assistant.
+Via = Literal["web", "genie", "agent"]
+
+
 class LatLng(BaseModel):
     lat: float
     lng: float
@@ -200,8 +204,10 @@ class Profile(BaseModel):
 
 @dataclass(frozen=True)
 class Ctx:
-    """What every core function needs for one call: the DB session, the caller and the clock."""
+    """What every core function needs for one call: the DB session, the caller, the clock, and
+    who is acting for the caller."""
 
     session: AsyncSession
     user_id: str
     now: Callable[[], datetime]
+    via: Via = "agent"

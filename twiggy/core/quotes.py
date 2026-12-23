@@ -18,6 +18,7 @@ from typing import Literal, cast
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select, update
 
+from twiggy.core.asked_limit import asked_limit
 from twiggy.core.cart import (
     LoadedCart,
     bill_for,
@@ -56,8 +57,10 @@ from twiggy.db.models import Address, Cart, Order, Quote
 AckReason = Literal["above_2000", "above_profile_budget"]
 
 PLAIN_NEXT_STEP = (
-    "Show this preview to the user. Call place_order with this confirmation_id only after "
-    "they say yes."
+    "Nothing is ordered yet. Show the user this preview (restaurant, dishes, total, address, "
+    "delivery time), ask them to confirm it, and end your turn. Call place_order with this "
+    "confirmation_id only after they reply yes to this preview: a go-ahead they gave before "
+    "seeing it does not count."
 )
 
 
@@ -259,8 +262,20 @@ def _next_step(total: int, reasons: list[AckReason], budget: int | None) -> str:
     if "above_profile_budget" in reasons:
         limits.append(f"the user's ₹{budget:,} budget")
     return (
-        f"Total ₹{total:,} is above {' and '.join(limits)}. Show the user this exact total "
-        "and ask them to confirm it. place_order will ask you to confirm once more."
+        f"Total ₹{total:,} is above {' and '.join(limits)}. Nothing is ordered yet. Show the "
+        "user this preview with this exact total, ask them to confirm it, and end your turn. "
+        "After their yes, place_order will ask you to confirm the total with them once more."
+    )
+
+
+def _above_search_limit(total: int, limit: int) -> Message:
+    return Message(
+        code="above_search_limit",
+        severity="requires_buyer_review",
+        content=f"The last search was limited to ₹{limit:,}, and this order comes to "
+        f"₹{total:,}. If ₹{limit:,} was the user's limit for the whole order, change the cart "
+        "and preview again before asking them to confirm. Otherwise tell them the total is "
+        "above it.",
     )
 
 
@@ -350,7 +365,12 @@ async def preview_order(
     km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
     eta = eta_for(loaded.lines, travel)
     assert eta is not None  # the cart has lines and the travel time is known
+    next_step = _next_step(total, reasons, profile.budget)
+    # A limit sent as max_total was checked above; Genie keeps its own record of limits.
+    limit = await asked_limit(ctx) if max_total is None and ctx.via == "agent" else None
+    over_limit = [_above_search_limit(total, limit)] if limit is not None and total > limit else []
     messages = [
+        *over_limit,
         *restaurant_messages(restaurant, km, travel),
         *untracked_message(profile),
         *guest_untracked_messages(loaded.lines),
@@ -371,7 +391,7 @@ async def preview_order(
         ),
         requires_acknowledgment=bool(reasons),
         acknowledgment_reasons=reasons,
-        next_step=_next_step(total, reasons, profile.budget),
+        next_step=" ".join([*(m.content for m in over_limit), next_step]),
         messages=messages,
     )
 
