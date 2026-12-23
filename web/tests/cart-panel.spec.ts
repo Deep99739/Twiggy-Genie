@@ -221,15 +221,20 @@ test("editing one line keeps another line's edit pending until it settles", asyn
   const box = panel(page);
   const increaseA = box.getByRole("button", { name: `Increase ${a.name}` });
   await expect(box.getByLabel(`Quantity of ${b.name}`)).toHaveText("1");
+  // Two quick taps are two more: the second waits for the first one's answer.
   await increaseA.click();
-  await expect(increaseA).toBeDisabled();
+  await increaseA.click();
+  await expect(box.getByLabel(`Quantity of ${a.name}`)).toHaveText("3");
   await box.getByRole("button", { name: `Increase ${b.name}` }).click();
   await expect(box.getByLabel(`Quantity of ${b.name}`)).toHaveText("2");
-  await expect(increaseA).toBeDisabled(); // B finishing does not free A
+  // B finishing says nothing about A: ordering waits for both.
+  await expect(box.getByRole("button", { name: "Review order" })).toBeDisabled();
 
   releaseA();
-  await expect(box.getByLabel(`Quantity of ${a.name}`)).toHaveText("2");
-  await expect(increaseA).toBeEnabled();
+  await expect(box.getByRole("button", { name: "Review order" })).toBeEnabled();
+  await expect(box.getByLabel(`Quantity of ${a.name}`)).toHaveText("3");
+  const saved = (await (await page.request.get("/api/v1/cart")).json()).cart.lines as { name: string; quantity: number }[];
+  expect(saved.find((l) => l.name === a.name)?.quantity).toBe(3);
 });
 
 test("with the keyboard, reaching one dish never lands on Remove", async ({ page }) => {

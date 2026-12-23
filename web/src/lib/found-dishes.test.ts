@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foundDishes, lastFind } from "./found-dishes";
+import { foundDishes, lastFind, recalledDishes } from "./found-dishes";
 import type { Dish, Envelope, Part } from "./genie-types";
 
 const dish = (id: string, name: string, more: Partial<Dish> = {}): Dish => ({
@@ -113,5 +113,43 @@ describe("the dishes Genie names come first", () => {
   it("not a dish whose name is only part of another's", () => {
     expect(shown("Try the Mysore Masala Dosa.")[0]).toBe("D9");
     expect(shown("Nothing I found is named here.")).toEqual(shown(""));
+  });
+});
+
+describe("cards that say what the reply says", () => {
+  const found = (id: string, dishes: Dish[]): Extract<Part, { type: "tool_end" }> => ({
+    type: "tool_end",
+    id,
+    name: "search_restaurants",
+    ok: true,
+    ms: 1,
+    result: { ok: true, restaurants: [{ id: "R001", name: "Urban Junction 109", is_open: true, matching_dishes: dishes }] },
+  });
+  const regular = dish("D1", "Chicken Kathi Roll", { price: 115 });
+  const small = dish("D2", "Chicken Kathi Roll (Regular)", { price: 92 });
+
+  it("shows the size that goes with the price said", () => {
+    const said = "Chicken Kathi Roll (Urban Junction 109) - ₹92 (very spicy). Kaunsa?";
+    expect(ids(foundDishes("search_restaurants", found("a", [regular, small]).result, said))).toEqual(["D2"]);
+    expect(ids(foundDishes("search_restaurants", found("a", [regular, small]).result, said.replace("92", "115")))).toEqual(["D1"]);
+  });
+
+  it("shows the search that found what is named, not a later one that found nothing", () => {
+    const parts = [found("first", [small]), found("second", [])];
+    expect(lastFind(parts, "No pizza. Try the Chicken Kathi Roll (₹92)?")).toBe("first");
+    expect(lastFind(parts, "No pizza today.")).toBe("second");
+  });
+
+  it("does not answer a no with the rest of the menu", () => {
+    const menu: Envelope = { ok: true, dishes: [dish("D7", "Dabeli")] };
+    expect(foundDishes("get_menu", menu, "Is restaurant pe koi drink nahi hai.")).toEqual([]);
+    expect(ids(foundDishes("get_menu", menu, "No drinks, but there is Dabeli."))).toEqual(["D7"]);
+    expect(ids(foundDishes("get_menu", menu, "Here is their menu."))).toEqual(["D7"]);
+  });
+
+  it("recalls only the dishes named, from earlier in the chat", () => {
+    const earlier = [found("a", [regular, small, dish("D3", "Dabeli")])];
+    expect(ids(recalledDishes(earlier, "Yes, the Chicken Kathi Roll is ₹92 there."))).toEqual(["D2"]);
+    expect(recalledDishes(earlier, "Your total is ₹184.")).toEqual([]);
   });
 });

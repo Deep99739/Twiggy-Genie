@@ -27,7 +27,7 @@ describe("toolLabel", () => {
       "Added 2 × Mysore Masala Dosa",
     );
     expect(toolLabel("update_cart_item", {}, "done", { ok: true })).toBe("Cart updated");
-    expect(toolLabel("view_cart", {}, "done", { ok: true })).toBe("Done");
+    expect(toolLabel("view_cart", {}, "done", { ok: true })).toBe("Checked your cart");
   });
 
   it("names a blocked dish's reason", () => {
@@ -102,7 +102,7 @@ describe("toolLabel on a trimmed result", () => {
       "Added to your cart",
     );
     expect(toolLabel("preview_order", {}, "done", { ok: true, code: null })).toBe("Order ready to confirm");
-    expect(toolLabel("view_cart", {}, "done", { ok: true, code: null })).toBe("Done");
+    expect(toolLabel("view_cart", {}, "done", { ok: true, code: null })).toBe("Checked your cart");
   });
 
   it("still says a policy refusal was a block", () => {

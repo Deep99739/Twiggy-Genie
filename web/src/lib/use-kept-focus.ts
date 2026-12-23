@@ -15,9 +15,12 @@ export function useKeptFocus(area: RefObject<HTMLElement | null>): void {
       held.current = el.contains(to) ? to : null;
     };
     const onOut = (e: FocusEvent) => {
-      // A button that was removed or disabled did not hand focus on; anything else did.
+      // A button that was removed or disabled did not hand focus on; anything else did. The
+      // browser says so while it is still being removed, so look once that is over.
       const from = e.target as HTMLButtonElement;
-      if (from.isConnected && !from.disabled) held.current = null;
+      queueMicrotask(() => {
+        if (held.current === from && from.isConnected && !from.disabled) held.current = null;
+      });
     };
     document.addEventListener("focusin", onIn);
     el.addEventListener("focusout", onOut);

@@ -11,21 +11,24 @@ import { OpeningChips } from "../components/opening-chips";
 import { Mark } from "../components/ui/brand";
 import { Button, IconButton } from "../components/ui/button";
 import { LoadError } from "../components/ui/notice";
+import { api } from "../lib/api";
 import { takeAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
 import { useCartReview } from "../lib/cart-review";
 import { chatPath, NEW_CHAT, useChats } from "../lib/chats";
-import type { Order } from "../lib/genie-types";
+import type { Order, Part, Turn } from "../lib/genie-types";
 import { useLive } from "../lib/live";
 import { openingChips, suggestionChips } from "../lib/opening-chips";
 import { sessionStore } from "../lib/status-lines";
 import { useTitle } from "../lib/title";
+import type { Profile, ProfileEnvelope } from "../lib/types";
 import { previewStatuses, useGenieChat } from "../lib/use-genie-chat";
 import { useStatusLines } from "../lib/use-order-tracking";
 import { useSuggestions } from "../lib/use-suggestions";
 import { useUsual } from "../lib/use-usual";
 import { useVoiceComposer } from "../lib/use-voice-composer";
 
+const NOTHING: readonly Part[] = [];
 const START_GROUP = "Start a group order";
 
 /** Ordering by asking: the conversation, with earlier ones on one side and the live cart on
@@ -34,7 +37,7 @@ export function ChatPage() {
   useTitle("Order");
   const { chatId: wanted } = useParams();
   const navigate = useNavigate();
-  const { profile } = useFrame();
+  const { profile, profileSaved } = useFrame();
   // A new chat gets an address of its own once the server has named it.
   const onStarted = useCallback(
     (id: string) => {
@@ -57,7 +60,9 @@ export function ChatPage() {
   const opening = useMemo(() => openingChips(usual, suggestionChips(suggestions)), [usual, suggestions]);
   const composer = useVoiceComposer(send, blocked);
   const previews = useMemo(() => previewStatuses(chat.turns), [chat.turns]);
+  const earlier = useEarlierFinds(chat.turns, streaming);
   const review = useCartReview(live.cart);
+  useProfileGenieChanged(chat.turns, streaming, profileSaved);
   useReviewOnArrival(live.cart !== null, review.start);
   useAskFromHome(!chat.loading, startNew, composer.submit);
 
@@ -172,6 +177,7 @@ export function ChatPage() {
                   latest={i === lastIndex}
                   live={streaming && i === lastIndex}
                   streaming={streaming}
+                  earlier={earlier[i] ?? NOTHING}
                   previews={previews}
                   onSend={composer.submit}
                   onPlaced={onPlaced}
@@ -203,6 +209,7 @@ export function ChatPage() {
         orders={live.orders}
         connected={live.connected}
         review={review}
+        allergies={profile?.allergens ?? []}
         asking={[...previews.values()].includes("active")}
         onCart={live.offerCart}
         onPlaced={onCartPlaced}
@@ -233,4 +240,38 @@ function useAskFromHome(ready: boolean, startNew: () => void, submit: (text: str
     startNew();
     submit(ask);
   }, [ready, startNew, submit]);
+}
+
+/** For each turn, what the turns before it found, newest first. Read again when a turn starts
+ * or ends, not at every word of one. */
+function useEarlierFinds(turns: Turn[], streaming: boolean): (readonly Part[])[] {
+  const now = useRef(turns);
+  now.current = turns;
+  return useMemo(() => {
+    let before: readonly Part[] = NOTHING;
+    return now.current.map((turn) => {
+      const mine = before;
+      before = [...turn.parts.filter((p) => p.type === "tool_end").reverse(), ...before];
+      return mine;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turns.length, streaming]);
+}
+
+/** "I'm allergic to eggs" said in the chat changes the profile: show the rules as they are now. */
+function useProfileGenieChanged(turns: Turn[], streaming: boolean, saved: (profile: Profile) => void) {
+  const changes = turns.flatMap((t) => t.parts).filter((p) => p.type === "notice" && p.code === "allergens_added").length;
+  const seen = useRef<number | null>(null);
+  useEffect(() => {
+    const before = seen.current;
+    seen.current = changes;
+    if (before === null || changes <= before || !streaming) return;
+    let current = true;
+    api<ProfileEnvelope>("/api/v1/profile")
+      .then((r) => current && saved(r.profile))
+      .catch(() => undefined); // the server holds every order to it either way
+    return () => {
+      current = false;
+    };
+  }, [changes, streaming, saved]);
 }

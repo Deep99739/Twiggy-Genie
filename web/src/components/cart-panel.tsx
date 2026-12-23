@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { MAX_QTY_PER_LINE, useCartEdits } from "../lib/cart-edit";
 import type { CartReview } from "../lib/cart-review";
 import type { Order } from "../lib/genie-types";
+import { containsText } from "../lib/dishes";
 import { lineFor } from "../lib/group";
 import { statusText } from "../lib/order-words";
 import { formatRupees } from "../lib/profile";
@@ -22,6 +23,8 @@ interface CartPanelProps {
   orders: Order[];
   connected: boolean;
   review: CartReview;
+  /** The user's allergies, as their profile has them. */
+  allergies: readonly string[];
   /** The conversation is already asking for a yes: that is the main action, not this one. */
   asking: boolean;
   /** A cart the server returned for an edit made here. */
@@ -31,7 +34,7 @@ interface CartPanelProps {
 }
 
 /** The live cart: only what the server last said, with buttons that ask it to change. */
-export function CartPanel({ cart, orders, connected, review, asking, onCart, onPlaced, className = "" }: CartPanelProps) {
+export function CartPanel({ cart, orders, connected, review, allergies, asking, onCart, onPlaced, className = "" }: CartPanelProps) {
   const panel = useRef<HTMLElement>(null);
   const filled = cart !== null && cart.lines.length > 0;
   const { preview } = review;
@@ -71,7 +74,7 @@ export function CartPanel({ cart, orders, connected, review, asking, onCart, onP
             </Button>
           </div>
         ) : (
-          <CartContents cart={cart} review={review} asking={asking} onCart={onCart} />
+          <CartContents cart={cart} review={review} allergies={allergies} asking={asking} onCart={onCart} />
         )}
       </div>
       {orders.length > 0 && <RecentOrders orders={orders} />}
@@ -97,9 +100,10 @@ export function EmptyCart({ text }: { text: string }) {
 function CartContents({
   cart,
   review,
+  allergies,
   asking,
   onCart,
-}: { cart: CartView } & Pick<CartPanelProps, "review" | "asking" | "onCart">) {
+}: { cart: CartView } & Pick<CartPanelProps, "review" | "allergies" | "asking" | "onCart">) {
   // Lines with a change in flight; each stays disabled until its own answer arrives.
   const { pending, error, setQuantity } = useCartEdits(onCart);
   return (
@@ -116,7 +120,13 @@ function CartContents({
       </div>
       <ul className="px-5">
         {cart.lines.map((line) => (
-          <CartRow key={line.line_id} line={line} busy={pending.has(line.line_id)} onChange={(q) => setQuantity(line, q)} />
+          <CartRow
+            key={line.line_id}
+            line={line}
+            asked={pending.get(line.line_id)}
+            allergies={allergies}
+            onChange={(q) => setQuantity(line, q)}
+          />
         ))}
       </ul>
       <div className="mt-auto flex flex-col gap-4 border-t border-line bg-canvas p-5 nav:sticky nav:bottom-0">
@@ -141,7 +151,18 @@ function CartContents({
   );
 }
 
-function CartRow({ line, busy, onChange }: { line: CartLine; busy: boolean; onChange: (quantity: number) => void }) {
+interface CartRowProps {
+  line: CartLine;
+  /** How many were asked for, while the server is being told. */
+  asked: number | undefined;
+  allergies: readonly string[];
+  onChange: (quantity: number) => void;
+}
+
+function CartRow({ line, asked, allergies, onChange }: CartRowProps) {
+  const busy = asked !== undefined;
+  // Added before the user said so; the server will not order it. A guest's dish is theirs.
+  const unsafe = line.for_group_member ? null : containsText(line.allergens.filter((a) => allergies.includes(a)));
   const who = lineFor(line);
   const actions = useRef<HTMLDivElement>(null);
   useKeptFocus(actions);
@@ -161,8 +182,9 @@ function CartRow({ line, busy, onChange }: { line: CartLine; busy: boolean; onCh
           </span>
           <span className="tabular">{formatRupees(line.line_total)}</span>
         </div>
+        {unsafe && <p className="text-[0.9375rem] text-danger">{unsafe}, which you're allergic to. Remove it to order.</p>}
         <div ref={actions} className="flex items-center justify-between">
-          <Stepper name={label} quantity={line.quantity} min={1} max={MAX_QTY_PER_LINE} busy={busy} onChange={onChange} />
+          <Stepper name={label} quantity={asked || line.quantity} min={1} max={MAX_QTY_PER_LINE} busy={busy} onChange={onChange} />
           <Button variant="quiet" className="-mr-3 font-medium text-muted" aria-label={`Remove ${label}`} disabled={busy} onClick={() => onChange(0)}>
             Remove
           </Button>

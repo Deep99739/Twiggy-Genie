@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Dish, Envelope, Order, Part, RestaurantHit, Turn } from "../../lib/genie-types";
-import { foundDishes, lastFind } from "../../lib/found-dishes";
+import { foundDishes, lastFind, recalledDishes } from "../../lib/found-dishes";
 import { groupFromResult, outsideProfileWarnings } from "../../lib/group";
 import { isTrimmed } from "../../lib/results";
 import { NOT_PLACED_WARNING, type PreviewStatus, claimsUnplacedOrder } from "../../lib/use-genie-chat";
@@ -24,6 +24,8 @@ export interface TurnViewProps {
   live: boolean;
   /** Any turn is streaming: what sends a message or an order waits for it. */
   streaming: boolean;
+  /** What the turns before it found, newest first. */
+  earlier: readonly Part[];
   /** Each preview's status: only the latest turn's last one can be confirmed. */
   previews: ReadonlyMap<Part, PreviewStatus>;
   onSend: (text: string) => void;
@@ -96,13 +98,15 @@ function resultCard(
 const WARNINGS = new Set(["connection_lost", "interrupted", "outcome_unknown"]);
 
 /** One exchange: what the user said, then Genie's reply as the stream showed it. */
-export function TurnView({ turn, latest, live, streaming, previews, onSend, onPlaced }: TurnViewProps) {
+export function TurnView({ turn, latest, live, streaming, earlier, previews, onSend, onPlaced }: TurnViewProps) {
   const ends = new Map<string, Extract<Part, { type: "tool_end" }>>();
   for (const part of turn.parts) if (part.type === "tool_end") ends.set(part.id, part);
 
-  const found = lastFind(turn.parts);
   // Once the reply is whole, so that the cards move once and not at every word.
   const said = live ? "" : turn.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ");
+  const found = lastFind(turn.parts, said);
+  const decided = turn.parts.some((p) => p.type === "preview" || p.type === "order" || p.type === "clarify");
+  const recalled = found === null && !decided ? recalledDishes(earlier, said) : [];
 
   // Calls made one after another are drawn as one run of steps, until something else shows.
   const reply: ReactNode[] = [];
@@ -183,6 +187,7 @@ export function TurnView({ turn, latest, live, streaming, previews, onSend, onPl
         <div className="flex min-w-0 flex-col gap-4 nav:pt-0.5">
           <span className="sr-only">Genie:</span>
           {reply}
+          <DishShelf dishes={recalled} label="Dishes Genie mentions" />
           {thinking && <Thinking key={turn.parts.length} />}
           {!live && claimsUnplacedOrder(turn.parts) && <ChatNotice tone="warning">{NOT_PLACED_WARNING}</ChatNotice>}
         </div>

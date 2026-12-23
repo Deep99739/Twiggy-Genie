@@ -236,12 +236,13 @@ test("an assistive-technology click on the second step places the order", async 
   expect(await orderCount(page)).toBe(1);
 });
 
-test("a text claim of an order with no order shows a warning", async ({ page }) => {
+test("a claim of an order with no order is taken back, however often it is made", async ({ page }) => {
   await chatUser(page, "claim");
-  await script(page, { intent: SMALLTALK, steps: [{ text: "Your order is placed!" }] });
+  const lie = { text: "Your order is placed!" };
+  await script(page, { intent: SMALLTALK, steps: [lie, lie] });
   await send(page, "did it go through?");
-  await expect(page.getByText("Your order is placed!")).toBeVisible();
-  await expect(page.getByText("Genie hasn't placed anything yet.")).toBeVisible();
+  await expect(page.getByText("Nothing is ordered, and your cart is empty.")).toBeVisible();
+  await expect(page.getByText("Your order is placed!")).toHaveCount(0);
   expect(await orderCount(page)).toBe(0);
 });
 
@@ -297,9 +298,9 @@ async function smalltalk(page: Page, says: string, reply: string) {
 
 test("New chat starts a separate one, and each can be opened again", async ({ page }) => {
   await chatUser(page, "chats");
-  await smalltalk(page, "hello", "Hi there!");
+  await smalltalk(page, "thanks a lot", "Hi there!");
   await page.reload();
-  await expect(page.getByTestId("user-message")).toHaveText(["hello"]);
+  await expect(page.getByTestId("user-message")).toHaveText(["thanks a lot"]);
   await expect(page.getByText("Hi there!")).toBeVisible();
 
   await page.getByRole("button", { name: "New chat" }).click();
@@ -309,16 +310,16 @@ test("New chat starts a separate one, and each can be opened again", async ({ pa
   await smalltalk(page, "any desserts?", "Plenty of them.");
   // It has an address of its own from its first message, and a reload stays on it.
   await expect(page).toHaveURL(/\/chat\/chat_[\w-]+$/);
-  await expect(chatList(page).getByRole("link")).toHaveText(["any desserts?", "hello"]);
+  await expect(chatList(page).getByRole("link")).toHaveText(["any desserts?", "thanks a lot"]);
   await page.reload();
   await expect(page.getByTestId("user-message")).toHaveText(["any desserts?"]);
 
-  await chatList(page).getByRole("link", { name: "hello" }).click();
-  await expect(page.getByTestId("user-message")).toHaveText(["hello"]);
-  await expect(chatList(page).getByRole("link", { name: "hello" })).toHaveAttribute("aria-current", "page");
+  await chatList(page).getByRole("link", { name: "thanks a lot" }).click();
+  await expect(page.getByTestId("user-message")).toHaveText(["thanks a lot"]);
+  await expect(chatList(page).getByRole("link", { name: "thanks a lot" })).toHaveAttribute("aria-current", "page");
   // What is said next goes to the chat on screen.
   await smalltalk(page, "back again", "Welcome back.");
-  await expect(page.getByTestId("user-message")).toHaveText(["hello", "back again"]);
+  await expect(page.getByTestId("user-message")).toHaveText(["thanks a lot", "back again"]);
   await page.goBack();
   await expect(page.getByTestId("user-message")).toHaveText(["any desserts?"]);
 });
@@ -342,10 +343,10 @@ test("a chat can be deleted, after a second click, and the others stay", async (
 test("on a phone the chats are in a drawer", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await chatUser(page, "chat-drawer");
-  await smalltalk(page, "hello", "Hi there!");
+  await smalltalk(page, "thanks a lot", "Hi there!");
   await page.getByRole("button", { name: "Your chats" }).click();
   const drawer = page.getByRole("dialog", { name: "Your chats" });
-  await expect(drawer.getByRole("link", { name: "hello" })).toBeVisible();
+  await expect(drawer.getByRole("link", { name: "thanks a lot" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Your chats" })).toBeFocused();
@@ -360,7 +361,7 @@ test("a chat that isn't yours says so, with a way on", async ({ page }) => {
   await page.goto("/chat/chat_someone_elses");
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "New chat" }).click();
-  await smalltalk(page, "hello", "Hi there!");
+  await smalltalk(page, "thanks a lot", "Hi there!");
 });
 
 test("dishes Genie finds can be added to the cart from the chat", async ({ page }) => {
@@ -457,11 +458,11 @@ test("a dropped connection is said, and the reply is shown when it is ready", as
 test("reloading in the middle of a reply shows the message at once and the reply when ready", async ({ page }) => {
   await chatUser(page, "reload");
   await script(page, { intent: SMALLTALK, steps: [{ text: "Here at last.", pause_seconds: 5 }] });
-  await composer(page).fill("hello there");
+  await composer(page).fill("thanks for that");
   await composer(page).press("Enter");
   await expect(async () => expect((await storedTurns(page))[0]?.status).toBe("running")).toPass();
   await page.reload();
-  await expect(page.getByTestId("user-message")).toHaveText("hello there");
+  await expect(page.getByTestId("user-message")).toHaveText("thanks for that");
   await expect(stopButton(page)).toBeVisible();
   await expect(page.getByText("Here at last.")).toBeVisible({ timeout: 15_000 });
   await expect(stopButton(page)).toHaveCount(0);
@@ -477,7 +478,7 @@ test("reloading in the middle of a reply shows the message at once and the reply
 test("a message sent while another page's is answered stays in the box", async ({ page }) => {
   await chatUser(page, "busy");
   await script(page, { intent: SMALLTALK, steps: [{ text: "Hello there." }] });
-  await composer(page).fill("hi");
+  await composer(page).fill("thanks");
   await composer(page).press("Enter");
   await expect(page.getByText("Hello there.")).toBeVisible();
   // The same chat, from somewhere else.
@@ -492,13 +493,13 @@ test("a message sent while another page's is answered stays in the box", async (
   await expect(page.getByText(/still answering your last message/)).toBeVisible();
   await expect(composer(page)).toHaveValue("and a coffee");
   // The page catches up with the other one, then the message can go.
-  await expect(page.getByTestId("user-message")).toHaveText(["hi", "from my phone"]);
+  await expect(page.getByTestId("user-message")).toHaveText(["thanks", "from my phone"]);
   await expect(page.getByText("First answer.")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/still answering your last message/)).toHaveCount(0);
   await expect(composer(page)).toHaveValue("and a coffee");
   await composer(page).press("Enter");
   await expect(page.getByText("Second answer.")).toBeVisible();
-  await expect(page.getByTestId("user-message")).toHaveText(["hi", "from my phone", "and a coffee"]);
+  await expect(page.getByTestId("user-message")).toHaveText(["thanks", "from my phone", "and a coffee"]);
   await first;
 });
 
@@ -587,7 +588,7 @@ test("a reply can be stopped, and the next message goes straight through", async
   await expect(page.getByText(/You stopped this reply/)).toBeVisible({ timeout: 5_000 });
   await expect(stopButton(page)).toHaveCount(0);
   await script(page, { intent: SMALLTALK, steps: [{ text: "Hello again." }] });
-  await composer(page).fill("hi");
+  await composer(page).fill("thanks");
   await composer(page).press("Enter");
   await expect(page.getByText("Hello again.")).toBeVisible();
   // It is still there after a reload.
@@ -620,10 +621,26 @@ test("a new chat can be started while Genie answers, and the reply is kept in it
   await expect(page.getByRole("heading", { name: "What do you feel like eating?" })).toBeVisible();
   await expect(stopButton(page)).toHaveCount(0);
   await script(page, { intent: SMALLTALK, steps: [{ text: "Hello from the new one." }] });
-  await composer(page).fill("hi");
+  await composer(page).fill("thanks");
   await composer(page).press("Enter");
   await expect(page.getByText("Hello from the new one.")).toBeVisible();
   await expect(page.getByText("Finished on my own.")).toHaveCount(0);
   await page.getByRole("link", { name: "take your time" }).click();
   await expect(page.getByText("Finished on my own.")).toBeVisible({ timeout: 15_000 });
+});
+
+test("an allergy said in the chat shows at once in the rules and on what is in the cart", async ({ page }) => {
+  await chatUser(page, "nuts");
+  expect((await page.request.post("/api/v1/cart/items", { data: { dish_id: "D0004" } })).status()).toBe(200);
+  await page.goto("/chat");
+  await expect(page.getByTestId("cart-total")).toBeVisible();
+  await script(page, {
+    intent: { ...ORDER, kind: "question", declared_allergens: ["cashew"] },
+    steps: [{ text: "That one has nuts in it. Shall I take it out?" }],
+  });
+  await composer(page).fill("wait im allergic to cashews is this ok??");
+  await composer(page).press("Enter");
+  await expect(page.getByText("Shall I take it out?")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Your rules: .*tree nuts/ })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Your cart" })).toContainText("which you're allergic to");
 });

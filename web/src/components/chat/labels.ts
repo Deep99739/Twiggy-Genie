@@ -28,9 +28,24 @@ const DONE: Record<string, string> = {
   place_order: "Order placed",
   reorder: "Cart rebuilt",
   track_order: "Checked your order",
+  get_suggestions: "Picked some ideas",
+  clear_cart: "Cart emptied",
+  view_cart: "Checked your cart",
+  get_profile: "Checked your food rules",
+  list_orders: "Looked at your past orders",
+  start_group_order: "Group order started",
+  get_group_order: "Checked the group order",
+  lock_group_order: "Group order closed",
 };
 
 const STATUS_WORDS = new Map<string, string>([...STEPS.map((s) => [s.status, s.label] as const), ["CANCELLED", "Cancelled"]]);
+
+/** What stopped a step, in a few words; the reply says what comes of it. */
+const REFUSED: Record<string, string> = {
+  not_as_asked: "Left out a dish that isn't what you asked for",
+  over_request_budget: "Over the limit you gave",
+  restaurant_closed: "That restaurant is closed",
+};
 
 const POLICY_REFUSALS = new Set(["allergen_conflict", "diet_conflict"]);
 
@@ -100,14 +115,17 @@ function doneLabel(name: string, input: Record<string, unknown>, result: Envelop
       return words ? `Checked your order: ${words}` : "Checked your order";
     }
     default:
-      return "Done";
+      return DONE[name] ?? "Done";
   }
 }
 
 export function toolLabel(name: string, input: object, state: TraceState, result?: Envelope): string {
   if (state === "running") return RUNNING[name] ?? "Working…";
   if (state === "error" && result?.error?.code === "stopped") return "Stopped";
-  if (state === "error") return blockedLabel(result) ?? "Couldn't finish that step";
+  if (state === "error") {
+    const code = String(result?.error?.code ?? result?.code);
+    return blockedLabel(result) ?? REFUSED[code] ?? "Couldn't finish that step";
+  }
   if (isTrimmed(result)) return DONE[name] ?? "Done";
   return doneLabel(name, record(input), result);
 }

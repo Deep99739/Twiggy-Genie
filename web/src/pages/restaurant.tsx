@@ -89,7 +89,7 @@ function Menu({ restaurant, dishes, warnings }: MenuPage) {
               return line ? (
                 <Stepper
                   name={dish.name}
-                  quantity={line.quantity}
+                  quantity={edits.pending.get(line.line_id) || line.quantity}
                   max={MAX_QTY_PER_LINE}
                   busy={edits.pending.has(line.line_id)}
                   onChange={(q) => edits.setQuantity(line, q)}
