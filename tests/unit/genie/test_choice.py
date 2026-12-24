@@ -9,13 +9,17 @@ import pytest
 from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
 from twiggy.genie.choice import (
+    AN_AI,
     NO_DRINKS,
     NO_NOTES,
+    NO_SUPPORT,
+    SOME_VEG,
     THEIR_DISH,
     adds_more,
     leaves_the_pick,
     may_add,
     may_lock,
+    may_replace,
     reminders,
 )
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
@@ -107,8 +111,8 @@ def test_asking_for_more_is_not_a_pick(text: str):
 
 
 def test_what_is_in_the_cart_may_always_be_changed():
-    assert adds("make it two", "edit_cart", refers=True)
-    assert adds("swap the paneer for something less spicy", "edit_cart")
+    assert adds("make it two", "edit_cart", refers=True, in_cart=True)
+    assert adds("swap the paneer for something less spicy", "edit_cart", in_cart=True)
     assert adds("my usual", "reorder")
 
 
@@ -214,3 +218,36 @@ def test_nothing_on_any_menu_is_a_drink():
     dataset = Path(__file__).resolve().parents[3] / "twiggy_genie_v1_Dataset"
     dishes = json.loads((dataset / "dishes.json").read_text("utf-8"))
     assert dishes and not [d["name"] for d in dishes if reminders(d["name"]) == NO_DRINKS]
+
+
+def test_an_open_request_adds_nothing_whatever_it_starts_with():
+    """Each put something in a real cart unasked."""
+    for text in (
+        "ok sorry. paneer wala kuch 200 me",
+        "ok something sweet then",
+        "yes some paneer thing",
+    ):
+        assert not adds(text, offered=True, asked=True, in_cart=True), text
+    assert not adds("and add raita", "edit_cart", in_cart=True)
+    assert not adds("hmm not indian", "edit_cart", offered=True, asked=True)
+    assert not adds("actually make it 3 and add smth sweet", "edit_cart", in_cart=True)
+    for text in ("ok kuch bhi de do", "any of them", "acha chal wo paneer wala hi de de"):
+        assert adds(text, offered=True, asked=True), text
+
+
+def test_the_cart_goes_only_when_the_user_lets_it():
+    asks = "Your cart has 2 dosas from Chaat Hub 1. Replace it with the Butter Chicken?"
+    assert may_replace("yes", asked=asks) and may_replace("haan kr do", asked=asks)
+    assert not may_replace("no, keep it", asked=asks)
+    assert not may_replace("yes", asked="Butter Chicken is ₹184. Shall I add it?")
+    for text in ("butter chicken instead", "remove the rolls", "sab hta de", "something cheaper"):
+        assert may_replace(text, asked=""), text
+    assert not may_replace("one butter chicken", asked="")
+
+
+def test_reminders_about_who_genie_is_and_what_it_cannot_do():
+    assert reminders("abe tu bot hai kya") == AN_AI
+    for text in ("kal ka order ka refund chahiye", "manager se baat kra"):
+        assert reminders(text) == NO_SUPPORT, text
+    assert reminders("dinner for 4, two of us are veg") == SOME_VEG
+    assert reminders("two veg biryanis") is None

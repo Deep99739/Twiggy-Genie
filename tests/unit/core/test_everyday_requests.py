@@ -444,3 +444,48 @@ def test_a_short_word_in_a_sentence_is_not_the_start_of_a_dish():
     assert read("aaj man hai kuch khane ka").words == [] or "man" not in read("man hai").words
     assert read("what is up with the dal").words == ["dal"]
     assert read("pan").words == ["pan"]  # typed into the search box
+
+
+# --- what a real Hinglish chat said, and was misread ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "acha chal wo paneer wala hi de de",
+        "wo paneer wala dikha",
+        "wo peanut chikki wali bhej do",
+        "wo egg roll nahi milega?",
+        "prawn curry nahi mil raha",
+        "paneer nahi hai kya",
+        "butter chicken nahi milega?",
+        "gulab jamun nhi h kya??",
+        "yes some paneer thing",
+        "get me an egg thing",
+    ],
+)
+def test_that_one_and_is_there_leave_nothing_out(text: str):
+    assert set(read(text).diet.exclude) == set()
+
+
+def test_is_there_keeps_the_dish():
+    assert read("butter chicken nahi milega?").words == ["butter", "chicken"]
+    assert read("gulab jamun nhi h kya??").words == ["gulab", "jamun"]
+
+
+@pytest.mark.parametrize(
+    ("text", "avoid"),
+    [
+        ("he has an egg thing, get us a biryani", {"egg"}),
+        ("I have a peanut thing", {"peanut"}),
+        ("biryani wo nuts", NUTS),
+        ("dosa wo dairy", {"dairy"}),
+        ("isme peanut nahi hai kya?", {"peanut"}),
+        ("wo jisme peanut nahi ho", {"peanut"}),
+        ("paneer nahi chahiye", {"dairy"}),
+        ("wo bina paneer wala de do", {"dairy"}),
+        ("mujhe peanut se allergy hai, wo mat dena", {"peanut"}),
+    ],
+)
+def test_what_is_to_be_left_out_still_is(text: str, avoid: set[str]):
+    assert set(read(text).diet.exclude) == avoid

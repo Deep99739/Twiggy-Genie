@@ -8,6 +8,7 @@ from twiggy.genie.confirm import (
     YES_PHRASES,
     classify_reply,
     normalise,
+    says_stop,
     says_to_order,
 )
 
@@ -331,6 +332,7 @@ def test_every_listed_phrase_uses_only_allowed_characters():
         *("yes confirm it please", "ok order now", "go", "yes do it fast", "haan bhai"),
         *("ok chlo order krdo jaldi", "chl thik h bhej de", "haan kr do", "ha krdo", "thik h"),
         *("haan order kr do yaar", "ok kar do na", "haan mangwa do", "ji kar dijiye", "krdo order"),
+        *("ok final kr", "final karo", "haan final", "ok order kar", "place kar de"),
         *("chalo theek hai", "haan theek hai", "accha order kar do", "ok krde bhai"),
     ],
 )
@@ -345,6 +347,7 @@ def test_a_yes_as_people_type_it(t: str):
         *("ok bas", "ok later", "chalo", "accha", "done", "please", "jaldi", "now", "na"),
         *("haan add kar do", "ok add it", "ok order 2", "ok two", "ok do", "ok y", "ha ha"),
         *("yes remove it", "ok hata do", "haan par kam teekha", "order kar do aur ek coke"),
+        *("final price", "ok final 2", "ok kar lunga", "order kar raha hu"),
         *("haan kal kar do", "ok order krdo butter chicken", "kar do kar do", "yes thanks but no"),
     ],
 )
@@ -353,7 +356,9 @@ def test_a_yes_with_any_other_word_in_it_is_not_one(t: str):
 
 
 @pytest.mark.parametrize(
-    "t", ["nhi", "rehne do", "rehne de", "cancel krdo", "nhi yaar", "leave it"]
+    "t",
+    ["nhi", "rehne do", "rehne de", "cancel krdo", "nhi yaar", "leave it", "no stop", "no wait"]
+    + ["abhi cancel kar", "nahi yaar mat karo", "no don't place it", "ruko nhi chahiye"],
 )
 def test_a_no_as_people_type_it(t: str):
     assert classify_reply(t) == "no"
@@ -364,3 +369,17 @@ def test_which_yeses_say_to_order():
         assert says_to_order(t), t
     for t in ("yes", "ok", "haan", "kar do", "order kab aayega", "don't order"):
         assert not says_to_order(t), t
+
+
+@pytest.mark.parametrize(
+    "t", ["no make it two", "stop adding rolls", "cancel the dosa", "wait", "no no"]
+)
+def test_a_no_with_something_else_in_it_is_not_just_a_no(t: str):
+    assert classify_reply(t) == "other"
+
+
+def test_a_halt():
+    for t in ("no stop", "ruko mat karo", "stop", "wait", "abhi cancel kar", "stop it bhai"):
+        assert says_stop(t), t
+    for t in ("no", "nahi", "stop?", "wait how much", "cancel the dosa", "mat dalna pyaaz", "ok"):
+        assert not says_stop(t), t

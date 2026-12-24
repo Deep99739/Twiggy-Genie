@@ -108,12 +108,12 @@ _SHORTHAND: dict[str, str] = {
     **dict.fromkeys(("acha", "achha", "acchha"), "accha"),
     **dict.fromkeys(("nhi", "nahin"), "nahi"),
 }
-_KAR = r"kar (?:do|de|dijiye|dena)|karo"
+_KAR = r"kar (?:do|de|dijiye|dena)|karo|kar"
 # One way of saying "order it". The first kind says so in as many words.
 _ORDERS = (
     rf"(?:order|confirm|place|book|final) (?:{_KAR})|(?:{_KAR}) order"
     r"|(?:bhej|mangwa|laga) (?:do|de|dijiye)|(?:place|confirm|book) (?:it|(?:the |my )?order)"
-    r"|order (?:it|now)|send it|go for it|go ahead|go|confirm|order"
+    r"|order (?:it|now)|final(?:i[sz]e)?(?: it)?|send it|go for it|go ahead|go|confirm|order"
 )
 _PARTS = re.compile(
     rf"(?P<go>{_ORDERS}|{_KAR}|do it)\b"
@@ -199,13 +199,31 @@ def classify_reply(text: str) -> Reply:
     spelt = _spelt_out(phrase)
     if phrase in YES_PHRASES or _is_yes(spelt):
         return "yes"
-    if (phrase in NO_PHRASES or spelt in NO_PHRASES) and not approving:
+    if (phrase in NO_PHRASES or spelt in NO_PHRASES or _is_no(spelt)) and not approving:
         return "no"
     return "other"
 
 
 def _spelt_out(phrase: str) -> str:
     return " ".join(_SHORTHAND.get(word, word) for word in phrase.split())
+
+
+_NO = frozenset({"no", "nope", "nah", "nahi", "stop", "cancel"})
+_WITH_NO = frozenset(
+    {"wait", "ruk", "ruko", "it", "that", "this", "abhi", "now", "please", "bhai", "yaar", "bro"}
+    | {"arre", "arey", "mat", "karo", "kar", "do", "de", "don't", "dont", "order", "place"}
+    | {"thanks", "chahiye"}
+)
+
+
+def _is_no(phrase: str) -> bool:
+    """A refusal and nothing else: "no stop", "abhi cancel kar", "nahi yaar mat karo"."""
+    words = phrase.split()
+    return (
+        len(set(words)) == len(words)
+        and bool(_NO.intersection(words))
+        and _NO.union(_WITH_NO).issuperset(words)
+    )
 
 
 def _is_yes(phrase: str) -> bool:
@@ -226,6 +244,16 @@ def _is_yes(phrase: str) -> bool:
     return (
         len(set(seen)) == len(seen) and kinds.count("go") <= 1 and ("go" in kinds or "yes" in kinds)
     )
+
+
+_HOLDS = frozenset({"stop", "wait", "ruk", "ruko", "mat", "cancel", "don't", "dont"})
+
+
+def says_stop(text: str) -> bool:
+    """A no that calls a halt ("no stop", "ruko mat karo"), rather than turning down an offer."""
+    said = _spelt_out(normalise(_strip_invisible(text))).split()
+    halts = set(said) <= _HOLDS | _WITH_NO | _NO and bool(_HOLDS.intersection(said))
+    return halts and "?" not in _fold(text)
 
 
 def says_to_order(text: str) -> bool:

@@ -61,6 +61,12 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             r"|but|craving|cravings|options?|items?|stuff|things?)\b))",
             "dessert",
         ),
+        # "Some paneer thing" asks for it. "He has an egg thing" is an allergy.
+        (
+            r"(?<!\bhave )(?<!\bhas )(?<!\bgot )(?<!\bhad )(?<!\bwith )\b(?:some|an?|any)\s+"
+            r"(paneer|egg|prawns?|crab|fish|butter)\s+things?\b",
+            r"\1",
+        ),
         # Spelling.
         (r"\b(?:alerg|allerg|alleg|allreg|alarg|elerg)(?:ic|ik|c)\b", "allergic"),
         (r"\b(?:alerg|allerg|alleg|allreg|alarg|elerg)(?:y|ie|i)\b", "allergy"),
@@ -137,7 +143,7 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             rf"({_LIST})\s*[:=]\s*(?:no|none|false|0|avoid|excluded?|not\s+allowed)\b",
             r"; without \1 ;",
         ),
-        (r"\bw(?:ith)?\s?/?\s?out\b|\bwitho?u\b|\bwo\b", "without"),
+        (r"\bw(?:ith)?\s?/?\s?out\b|\bwitho?u\b", "without"),
         (r"\ballergic\s+2\s+", "allergic to "),
         (rf"\b0\s+(?={_A})", "no "),
         (rf"\b(?:any|every)thing\s+other\s+than\s+(?={_A})", "without "),
@@ -465,6 +471,30 @@ def _spell_allergens(text: str) -> str:
     return re.sub(r"[A-Za-z]{2,14}", spelt, text)
 
 
+# "Wo" is "without" in "biryani wo nuts", and "that" in "wo paneer wala de do".
+_WO = re.compile(r"\bwo\b", re.IGNORECASE)
+_HINDI = re.compile(
+    r"\b(?:wal[aei]|de|do|dedo|dena|hi|hai|hain|h|chal\w*|kar\w*|kr\w*|bhi|nah[iy]n?|nhi|mat|mujhe|yaar|bhai"
+    r"|aur|kya|ka|ki|ke|ko|se|jo|toh?|na|ac+h+a|thee?k|thik|mangwa\w*|bhej\w*|chahi\w*|dikha\w*|bata\w*"
+    r"|hata\w*|pehl[aei]|dusr[aei]|ye|yeh|wahi|isme|usme|khan[aei]|tha|thi|tune|maine)\b",
+    re.IGNORECASE,
+)
+# "Prawn curry nahi milega?", "gulab jamun nahi hai kya?" ask for it. "Isme peanut nahi hai
+# kya?" asks whether it is free of it, so there the "nahi" stays.
+_IS_THERE = re.compile(
+    r"\b(?:nah[iy]n?|nhi|nai)\s+(?:(?:mil(?:eg[aei]|t[aei]|\s+rah[aei]|\s+sakt[aei])|bacha)\b(?:\s+(?:kya|hai|h))*"
+    r"|(?:hai|h|he|hain)\s+kya\b)",
+    re.IGNORECASE,
+)
+_IN_IT = re.compile(r"\b(?:is|us|in|un)(?:me|mein|mai)\b|\bin\s+it\b|\ballerg", re.IGNORECASE)
+
+
+def _this_or_that(text: str) -> str:
+    if _WO.search(text) and _HINDI.search(text) is None:
+        text = _WO.sub("without", text)
+    return text if _IN_IT.search(text) else _IS_THERE.sub("hai", text)
+
+
 def mentions_allergy(text: str) -> bool:
     return _ALLERGY.search(_without_denials(_from_hindi(text))) is not None
 
@@ -473,7 +503,7 @@ def plain_wording(text: str) -> str:
     """The sentence with everything to leave out said as "allergic to" or "without"."""
     text = _from_hindi(text).replace("\u0964", ". ").replace("\n", " . ")
     text = _QUOTES.sub(" ", _OPENING.sub(" ", _CLOSING.sub(" ; ", text))).replace("_", " ")
-    text = _without_denials(_spell_allergens(_read_cheez(text)))
+    text = _without_denials(_spell_allergens(_read_cheez(_this_or_that(text))))
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
     text = _ELISION.sub(r"\1 free", text)

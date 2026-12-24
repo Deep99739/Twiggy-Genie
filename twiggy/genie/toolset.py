@@ -16,6 +16,7 @@ the turn with a line written by code (`closing_line`) instead of asking the mode
 """
 
 import dataclasses
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -60,6 +61,7 @@ ADDING = frozenset({DRAFT_ORDER, "add_to_cart", "reorder"})  # they put dishes i
 PREVIEW = "preview_order"
 ADD = "add_to_cart"
 SEARCH = "search_restaurants"
+LOOKUPS = frozenset({SEARCH, "get_menu"})
 MAX_DRAFT_DISHES = 10
 MAX_NOTE = 240
 # These leave the preview on screen as it was.
@@ -132,6 +134,27 @@ def _refused(message: str) -> Envelope:
     return {"ok": False, "error": error, "messages": []}
 
 
+def _keeps_cart() -> Envelope:
+    error = {
+        "code": "cart_kept",
+        "message": "The user's cart has dishes they chose, and they have not agreed to lose them. "
+        "Nothing was changed. Ask one question that names both: replace what is in the cart with "
+        "this, or keep it?",
+        "details": {},
+    }
+    return {"ok": False, "error": error, "messages": []}
+
+
+def _found_already() -> Envelope:
+    error = {
+        "code": "same_search",
+        "message": "You made this very search in this reply already, and it gives the same. "
+        "Answer the user now, from what it found.",
+        "details": {},
+    }
+    return {"ok": False, "error": error, "messages": []}
+
+
 def _as_the_server_reads(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """`args` under the tool's own names. What the tool does not take is still sent, since the
     server's answer says that it was ignored; so is what the server will refuse."""
@@ -154,9 +177,19 @@ class Held:
     dish: Callable[[str], Awaitable[Dish | None]] | None = None
     may_lock: bool = True  # close the group order, which moves its dishes into the cart
     in_cart: Mapping[str, int] = field(default_factory=dict[str, int])  # dish id: how many
+    cart_from: str | None = None  # the restaurant whose dishes are in the cart
+    edits: bool = True  # the message changes what is in the cart
+    may_replace: bool = True  # the user agreed to lose them for another restaurant's
+    # A dish that the message names without the "veg" it gives another one.
+    spares: Callable[[str], bool] = lambda _: False
     adds_more: Callable[[str], bool] = lambda _: True  # "one more of" the dish of this name
     may_add: bool = True  # False: the user has not said which dish (`choice`)
     _searched: bool = False
+
+    def _empties(self, name: str, args: dict[str, Any]) -> bool:
+        """Whether the call takes something out of a cart that has something in it."""
+        takes_out = name == "update_cart_item" and args.get("quantity") == 0
+        return bool(self.in_cart) and (takes_out or name == "clear_cart")
 
     async def check(
         self, call: Call, name: str, args: dict[str, Any]
@@ -182,9 +215,17 @@ class Held:
             if dish is None:
                 return args, _refused(f"There is no dish {dish_id}. Search for it first.")
             if (
-                conflict := dish_conflict(self.brief, dish, in_cart=dish_id in self.in_cart)
+                conflict := dish_conflict(
+                    self.brief, dish, in_cart=dish_id in self.in_cart or self.spares(dish.name)
+                )
             ) is not None:
                 return args, _refused(conflict)
+            if args.get("replace_cart") and self.in_cart and not self.may_replace:
+                if dish.restaurant_id != self.cart_from:
+                    return args, _keeps_cart()
+                args = {**args, "replace_cart": False}
+        elif self._empties(name, args) and not (self.may_replace or self.edits):
+            return args, _keeps_cart()
         elif name == PREVIEW:
             b = self.brief
             if b.restaurant is not None or b.not_from or b.avoid or b.min_total is not None:
@@ -221,6 +262,10 @@ class Progress:
     previewed: Envelope | None = None  # the preview on screen, if nothing has changed since
     note: str = ""  # the model's own words to go with it
     done: Done = field(default_factory=Done)
+    found: Envelope | None = None  # what the last search or menu gave
+    found_by: str = ""
+    asked_twice: bool = False  # the same search came again: the model is going in circles
+    looked_up: set[str] = field(default_factory=set[str])
     tracked: Envelope | None = None  # the order as track_order last read it
     first_search: tuple[dict[str, Any], Envelope] | None = None  # as the model asked for it
 
@@ -273,6 +318,12 @@ class GenieTools(WrapperToolset[Any]):
         started = time.perf_counter()
         asked = args
         args, refusal = await self.held.check(self.call, name, args)
+        if name in LOOKUPS and refusal is None:
+            this = f"{name} {json.dumps(args, sort_keys=True, default=str)}"
+            if this in self.progress.looked_up:
+                self.progress.asked_twice = True
+                refusal = _found_already()
+            self.progress.looked_up.add(this)
         if refusal is not None and self.trace is not None:
             self.trace.tool(name, ms_since(started), str(refusal["error"]["code"]))
         result = refusal if refusal is not None else await self.call(name, **args)
@@ -281,6 +332,8 @@ class GenieTools(WrapperToolset[Any]):
         if name == SEARCH and self.progress.first_search is None:
             self.progress.first_search = (asked, result)
         if result.get("ok") is True:
+            if name in LOOKUPS:
+                self.progress.found, self.progress.found_by = result, name
             if name == "track_order":
                 self.progress.tracked = result.get("order")
             done = self.progress.done

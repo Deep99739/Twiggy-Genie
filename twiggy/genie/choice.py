@@ -25,6 +25,8 @@ _LEFT_TO_GENIE = re.compile(
     r"\bsurprise\s+(?:me|us)\b|\byou\s+(?:choose|pick|decide|select)\b|\b(?:your|ur)\s+(?:choice|pick|call)\b"
     r"|\bup\s+to\s+you\b|\b(?:choose|pick|decide)\s+(?:one\s+)?(?:for\s+(?:me|us)|yourself)\b"
     r"|\bwhatever\s+(?:you|they|the\s+chef|is\s+good|looks\s+good)\b"
+    r"|\b(?:kuch|kuchh|koi)\s*(?:sa\s+|si\s+)?bhi\b|\bany\s+(?:one|of\s+(?:them|these|those))\b"
+    r"|\banything\s+(?:is\s+fine|works|will\s+do|goes)\b"
     r"|\b(?:tum|aap|tu|tumhi)\s+(?:hi\s+)?(?:choose|decide|pick|dekh)\b|\bapni\s+pasand\s+(?:se|ka|ki)\b",
     re.IGNORECASE,
 )
@@ -40,11 +42,36 @@ _TAKES_IT = re.compile(
     r"|\bgo\s+ahead\b|\border\s+(?:it|that|this|one|them)\b|\b(?:add|get|take|send)\s+(?:me\s+)?(?:it|that|this|them)\b"
     r"|\b(?:the\s+)?(?:first|second|third|last|1st|2nd|3rd|cheapest|cheaper|other)\s+(?:one|wala|wali)\b"
     r"|\b(?:pehla|pehli|doosra|dusra|dusri|teesra|wahi|yehi|yahi)\b|\bthat\s+(?:one|works|sounds)\b"
-    r"|\b(?:kar|mangwa|bhej|order\s+kar)\s*do\b",
+    r"|\b(?:kar|mangwa|bhej|de|laga)\s*d[eo]\b|\bkrd[eo]\b|\bdedo\b",
     re.IGNORECASE,
 )
 _NOT_THAT = re.compile(
     r"\b(?:but|no|not|nahi|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao)|dont|mat|wait|later)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
+
+# "Ok, some paneer thing for 200" starts like a yes and asks for something new.
+_OPEN = re.compile(r"\b(?:kuchh?|koi|some(?:thing)?|any(?:thing)?)\b", re.IGNORECASE)
+_THAT_ONE = re.compile(
+    r"\bgo\s+ahead\b|\b(?:first|second|third|last|1st|2nd|3rd|cheapest)\s+(?:one|wala|wali)\b"
+    r"|\b(?:pehla|pehli|doosra|dusra|dusri|teesra|wahi|yehi|yahi|wo|that)\b",
+    re.IGNORECASE,
+)
+_SWAPS = re.compile(
+    r"\b(?:swap|replace|switch|change|exchange)\b.*\b(?:for|with|to|by)\b|\binstead\b"
+    r"|\bki\s+jagah\b|\bbadal\w*\b",
+    re.IGNORECASE,
+)
+# What says that the cart may go: another restaurant's dish takes its place.
+_REPLACES = re.compile(
+    r"\b(?:replac\w*|instead|swap\w*|switch\w*|chang\w*|badal\w*|hata\w*|hta\w*|nikaa?l\w*|remov\w*"
+    r"|clear\w*|empty|khaa?li|delet\w*|scrap|forget|ch+h?o[dr]\w*|rehne|cancel\w*|new\s+order"
+    r"|start\s+(?:over|again|fresh)|(?:something|anything)\s+else|kuch\s+aur|du?oo?sr[aei]|other|another"
+    r"|cheaper|sast[aei]|quicker|faster|ki\s+jagah)\b",
+    re.IGNORECASE,
+)
+_ASKS_TO_REPLACE = re.compile(
+    r"\b(?:cart|replac\w*|instead|swap\w*|remov\w*|clear\w*|hata\w*|badal\w*|khaa?li|ki\s+jagah)\b",
     re.IGNORECASE,
 )
 
@@ -68,6 +95,16 @@ _REFUSES = re.compile(
     re.IGNORECASE,
 )
 _CAN_YOU = re.compile(r"\b(?:can|could|will|would)\s+(?:you|we)\b|\bplease\b", re.IGNORECASE)
+
+
+def may_replace(message: str, *, asked: str) -> bool:
+    """Whether the dishes in the cart may go for another restaurant's: the user said so, or said
+    yes when Genie asked. `asked`: Genie's last words, if they were a question."""
+    if _REPLACES.search(message):
+        return True
+    if not _ASKS_TO_REPLACE.search(asked) or _REFUSES.search(message):
+        return False
+    return classify_reply(message) == "yes" or _TAKES_IT.search(message) is not None
 
 
 def may_lock(message: str, *, asked: bool) -> bool:
@@ -126,10 +163,40 @@ NO_DRINKS = (
     "No restaurant on Twiggy sells drinks. If they ask for one, say so, and never say or guess "
     "that some other place has them."
 )
+_BOT = re.compile(
+    r"\b(?:bot|robot|a\.?i\.?|human|insaan|machine|chatgpt|gemini|real\s+person)\b", re.IGNORECASE
+)
+AN_AI = "If they ask what you are: you are an AI assistant. Say so plainly; never deny it."
+_SUPPORT = re.compile(
+    r"\b(?:refund\w*|complain\w*|shikaya\w*|manager|customer\s+care|support|helpline|compensat\w*"
+    r"|pais[ae]\s+(?:wapas|vapas))\b",
+    re.IGNORECASE,
+)
+NO_SUPPORT = (
+    "Twiggy has no refunds, support desk or manager, so never send them to one. An order can be "
+    "cancelled on its page until it leaves the restaurant. If the state block has no such order, "
+    "say that you see none."
+)
+_SOME_VEG = re.compile(
+    r"\b(?:one|two|three|four|some|half|ek|do|teen|\d+)\s+(?:of\s+(?:us|them)|people|log|friends?|guests?)?"
+    r"\s*(?:(?:are|is|hai|hain|eats?|only)\s+){0,2}(?:pure\s+)?(?:veg|vegetarians?)\b",
+    re.IGNORECASE,
+)
+SOME_VEG = (
+    "Only some of them are vegetarian. Search without veg_only, and offer a mix that has veg "
+    "dishes for them."
+)
 THEIR_DISH = (
     "What they ask for someone else (veg, mild) is about that person's dish only. The rest of "
     "the cart stays as it is."
 )
+
+
+def some_are_veg(message: str) -> bool:
+    """ "Dinner for four, two of us are veg": not everyone's dish has to be."""
+    return re.search(r"\bof\s+(?:us|them)\b", message, re.I) is not None and (
+        _SOME_VEG.search(message) is not None
+    )
 
 
 def reminders(message: str) -> str | None:
@@ -137,6 +204,9 @@ def reminders(message: str) -> str | None:
     said = [
         NO_NOTES if _TO_THE_KITCHEN.search(message) else None,
         NO_DRINKS if _DRINK.search(message) else None,
+        AN_AI if _BOT.search(message) else None,
+        NO_SUPPORT if _SUPPORT.search(message) else None,
+        SOME_VEG if some_are_veg(message) else None,
         THEIR_DISH if FOR_OTHER.search(message) else None,
     ]
     return " ".join(filter(None, said)) or None
@@ -169,25 +239,37 @@ def may_add(
     wanted: Iterable[str] = (),
     offered: bool = False,
     asked: bool = False,
+    in_cart: bool = False,
 ) -> bool:
     """Whether this message lets Genie put a dish in the cart.
 
     `names`: every dish on the menu. `wanted`: the food words asked for earlier in this chat,
-    if they still stand. `offered`: dishes were shown lately. `asked`: Genie's last words were a
-    question."""
-    if intent.kind in {"edit_cart", "reorder", "checkout"}:
+    if they still stand. `in_cart`: the cart has dishes. `offered`: dishes were shown lately.
+    `asked`: Genie's last words were a question."""
+    if intent.kind == "reorder":
         return True
+    opens = _OPEN.search(message) is not None and _THAT_ONE.search(message) is None
+    food = any({w, w + "s", w.removesuffix("s")} & MENU_WORDS for w in request.words)
+    if in_cart and intent.kind == "edit_cart":
+        # "Make it two", "one more", "swap it for something milder". Not "and add something
+        # sweet", nor "add raita", which no menu has.
+        plain = not (opens or food)
+        if _SWAPS.search(message) or (plain and _ONE_MORE.search(message)):
+            return True
+        if plain and _ADDS.search(message) is None:
+            return True
     left = _LEFT_TO_GENIE.search(message) or _AGAIN.search(message)
     if left and _REFUSES.search(message[: left.start()]) is None:
         return True
     if (offered or asked) and _NOT_THAT.search(message) is None:
         picked = _TAKES_IT.search(message) is not None or classify_reply(message) == "yes"
-        if picked or (offered and intent.refers_to_previous):
+        limits = request.limits.max_price is not None or request.limits.max_eta is not None
+        new = opens and (bool(request.words) or limits)
+        if not new and (picked or (offered and intent.refers_to_previous)):
             return True
     if intent.kind == "question" and "?" in message:
         return False  # "is the pav bhaji spicy?"
     if names_a_dish(request, names):
         return True
     # "Try again", "anywhere is fine": the dish was named before, and nothing new is asked for.
-    new_food = any({w, w + "s", w.removesuffix("s")} & MENU_WORDS for w in request.words)
-    return not new_food and 1 <= len(dishes_called(wanted, names)) <= A_FEW
+    return not food and 1 <= len(dishes_called(wanted, names)) <= A_FEW

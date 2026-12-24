@@ -101,7 +101,16 @@ from twiggy.db.models import Profile as ProfileRow
 from twiggy.db.session import get_sessionmaker
 from twiggy.genie import stream as ev
 from twiggy.genie import turns
-from twiggy.genie.brief import Brief, cart_conflict, held_preview, merge, note, standing
+from twiggy.genie.brief import (
+    Brief,
+    after_clearing,
+    cart_conflict,
+    held_preview,
+    merge,
+    note,
+    spared_by,
+    standing,
+)
 from twiggy.genie.choice import (
     CHOOSE,
     SUGGEST,
@@ -109,7 +118,9 @@ from twiggy.genie.choice import (
     leaves_the_pick,
     may_add,
     may_lock,
+    may_replace,
     reminders,
+    some_are_veg,
 )
 from twiggy.genie.claims import (
     ADDERS,
@@ -121,7 +132,7 @@ from twiggy.genie.claims import (
     offer_found,
     plain_truth,
 )
-from twiggy.genie.confirm import classify_reply, says_to_order
+from twiggy.genie.confirm import classify_reply, says_stop, says_to_order
 from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, greeting
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent, unlabelled
@@ -185,6 +196,7 @@ _HINDI_YES = re.compile(
     r"\b(?:haa?n?|ji|th?ik|theek|chl|chlo|chalo|kr|kar|krdo|krde|kardo|bhej\w*|mangwa\w*|jaldi|accha)\b",
     re.IGNORECASE,
 )
+_HINDI_STOP = re.compile(r"\b(?:ruk\w*|mat|kar\w*|abhi|bhai|yaar|nah[iy]n?|nhi)\b", re.I)
 MAX_CORRECTIONS = 1  # a false claim is sent back this often; then code writes the reply
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
@@ -207,6 +219,8 @@ PLACED_ON_NO_BY_STATUS = {
 PLACED_ON_NO_UNKNOWN = "That order is already placed. You'll find it in your orders."
 STOPPED_NOTICE = "You stopped this reply. Anything already in your cart is still there."
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
+HELD = "Okay, I've stopped. Nothing is ordered. What would you like to do?"
+HELD_HINGLISH = "Theek hai, ruk gaya. Kuch order nahi hua. Ab kya karna hai?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
 ENGLISH_HINT = "The user wrote this message in English. Reply in English, with no Hindi words."
 # A preview can be superseded for several reasons (a newer preview, a changed address, a
@@ -349,8 +363,18 @@ def _standing_brief(turns_: Iterable[tuple[list[dict[str, Any]], Any]]) -> Brief
         if any(p.get("type") == "order" for p in parts):
             return Brief()
         if brief is not None:
-            return Brief.from_stored(brief)
+            kept = Brief.from_stored(brief)
+            cleared = any(
+                p.get("type") == "tool_end" and p.get("name") == "clear_cart" and p.get("ok")
+                for p in parts
+            )
+            return after_clearing(kept) if cleared and not _goes_on(parts) else kept
     return Brief()
+
+
+def _goes_on(parts: list[dict[str, Any]]) -> bool:
+    """Whether the turn filled the cart again after emptying it."""
+    return any(p.get("type") == "preview" for p in parts)
 
 
 @dataclass
@@ -434,6 +458,7 @@ class _Turn:
         self.trace = Trace(trace_id)
         self.deadline = asyncio.Timeout(None)  # `_play_out` sets the real one
         self.lost = False  # the turn is no longer this server's (see `keep_lease`)
+        self.asked_text = ""  # those words, if so
         self.asked = False  # Genie's last words before this message were a question
         self.stopped = False  # the user asked for no more of it (`stop_turn`)
         self.placing = False  # an order is being placed: that is never cut off
@@ -634,6 +659,10 @@ class _Turn:
             hint = STALE_HINT
             snap = await self._snapshot(tw)  # the model sees the cart as it is now
         else:
+            if says_stop(self.message):
+                yield ev.clarify(HELD, [])
+                yield ev.text(HELD_HINGLISH if _HINDI_STOP.search(self.message) else HELD)
+                return
             if reply == "yes" and self._means_the_cart(prev, snap):
                 shown = False
                 async for event in self._show_total(tw, snap, brief):
@@ -687,8 +716,11 @@ class _Turn:
                 return
             hint = language_hint(intent)
 
-        adds = intent is None or await self._may_add(prev, intent)
+        adds = intent is None or await self._may_add(
+            prev, intent, in_cart=bool(snap.cart.get("lines"))
+        )
         self.asked = prev.asked
+        self.asked_text = prev.assistant_text if prev.asked else ""
         how = None if adds else SUGGEST
         if intent is not None and leaves_the_pick(
             self.message, offered=prev.offered_dishes, asked=prev.asked
@@ -733,7 +765,7 @@ class _Turn:
         async with self.maker() as session:
             return list(await session.scalars(select(Restaurant).order_by(Restaurant.id)))
 
-    async def _may_add(self, prev: _Previous, intent: Intent) -> bool:
+    async def _may_add(self, prev: _Previous, intent: Intent, *, in_cart: bool) -> bool:
         async with self.maker() as session:
             names = await dish_names(session)
         return may_add(
@@ -744,6 +776,7 @@ class _Turn:
             wanted=(prev.brief.dish or "").lower().split(),
             offered=prev.offered_dishes,
             asked=prev.asked,
+            in_cart=in_cart,
         )
 
     async def _dish(self, dish_id: str) -> Dish | None:
@@ -755,6 +788,8 @@ class _Turn:
         asked = prev.assistant_text if prev.asked else ""
         asked = "" if asked == NOT_ORDERED else asked  # an open question: a new order may follow
         brief = merge(prev.brief, self.message, intent, await self._restaurants(), asked=asked)
+        if some_are_veg(self.message) and not prev.brief.veg:
+            brief = brief.model_copy(update={"veg": False, "diet_of_person": False})
         async with self.maker() as session:
             await turns.note_brief(session, self.turn_id, brief.stored())
         return brief
@@ -922,9 +957,11 @@ class _Turn:
     ) -> AsyncIterator[dict[str, Any]]:
         model = self.model or genie_model()
         self.use_model(model)
+        restaurants = await self._restaurants()
+        said = read_request(self.message, restaurants)
         held = Held(
             brief=brief,
-            restaurants=await self._restaurants(),
+            restaurants=restaurants,
             budget=snap.profile.get("budget"),
             # Not for a plain question, which may be about anything. One that no model could
             # label is not known to be one.
@@ -935,6 +972,10 @@ class _Turn:
                 for line in snap.cart.get("lines") or []
                 if not line.get("for_group_member")
             },
+            cart_from=(snap.cart.get("restaurant") or {}).get("id"),
+            edits=intent is None or intent.kind in {"edit_cart", "cancel"},
+            may_replace=may_replace(self.message, asked=self.asked_text),
+            spares=lambda dish: spared_by(self.message, said.groups, dish),
             adds_more=lambda dish: adds_more(self.message, dish),
             may_add=adds,
             may_lock=may_lock(self.message, asked=self.asked),
@@ -947,6 +988,11 @@ class _Turn:
         def last_line(said: str) -> str | None:
             done = tools.progress
             if done.previewed is None:
+                if done.asked_twice and not adds and done.found is not None:
+                    # It has nothing to add with, and looks for the same again instead of asking.
+                    return offer_found(
+                        done.found_by, done.found, at_most=brief.max_price, language=language
+                    )
                 if done.tracked is None or intent is None or intent.kind != "track":
                     return None
                 return status_line(done.tracked, self.now(), language)
@@ -988,6 +1034,13 @@ class _Turn:
                         logger.info("a Genie reply claimed what it had not done (%s)", claim)
                         if corrections >= MAX_CORRECTIONS:
                             yield ev.retract()
+                            if intent is not None and intent.kind == "checkout":
+                                shown = False
+                                async for out in self._show_total(tw, snap, brief):
+                                    shown = True
+                                    yield out
+                                if shown:
+                                    return
                             cart = (await tw.call("view_cart")).get("cart") or snap.cart
                             yield ev.text(plain_truth(claim, cart, language))
                             return  # what is stored is what the user saw

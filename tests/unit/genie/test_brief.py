@@ -12,12 +12,14 @@ from twiggy.db.models import Restaurant
 from twiggy.genie.brief import (
     Brief,
     Place,
+    after_clearing,
     cart_conflict,
     dish_conflict,
     filled_search,
     held_preview,
     merge,
     note,
+    spared_by,
     standing,
 )
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
@@ -521,3 +523,27 @@ def test_a_meat_dish_named_after_something_veg_for_mum_is_not_hers():
     assert brief.veg and not added.veg
     me = said(Brief(), "I'm vegetarian")
     assert said(me, "add a chicken roll", intent("edit_cart", True, dish="chicken roll")).veg
+
+
+def test_giving_in_to_the_dearer_one_raises_the_limit():
+    brief = Brief(dish="paneer", max_price=150)
+    asked = "Kadai Paneer (Combo) Rs 184 mein order final karein kya?"
+    text = "acha chal wo paneer wala hi de de"
+    assert said(brief, text, intent(target=True, dish="paneer"), asked=asked).max_price == 184
+    assert said(brief, "acha kuch aur dikha", asked=asked).max_price == 150
+
+
+def test_emptying_the_cart_starts_over_except_for_what_must_not_be_eaten():
+    brief = Brief(dish="paneer", max_price=150, veg=True, avoid=("dairy",))
+    assert after_clearing(brief) == Brief(avoid=("dairy",))
+    person = Brief(max_price=150, veg=True, diet_of_person=True)
+    assert after_clearing(person) == Brief(veg=True, diet_of_person=True)
+
+
+def test_veg_said_of_one_dish_does_not_keep_the_other_out():
+    groups = [["kung", "pao"], ["noodles"]]
+    text = "2 kung pao and 2 veg noodles"
+    assert spared_by(text, groups, "Kung Pao Chicken (Special)")
+    assert not spared_by(text, groups, "Chicken Kathi Roll")
+    assert not spared_by("2 veg kung pao and 2 veg noodles", groups, "Kung Pao Chicken")
+    assert not spared_by("something veg, kung pao maybe", [["kung", "pao"]], "Kung Pao Chicken")

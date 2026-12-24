@@ -219,3 +219,87 @@ async def test_where_an_order_has_got_to_is_what_the_server_says(
     t = await chat(token, "kaha pahucha mera order", {"intent": asks, "steps": steps})
     assert t.tool_calls == ["track_order"] and "out for delivery" not in t.text
     assert t.text.startswith("Aapka order place ho gaya hai, ") and "minute aur" in t.text
+
+
+def drafts_new(dish_id: str) -> dict[str, Any]:
+    """A draft that throws the cart away for another restaurant's dish."""
+    args = {"dishes": [{"dish_id": dish_id, "quantity": 1}], "replace_cart": True}
+    return {"tool_calls": [{"name": "draft_order", "args": args}]}
+
+
+async def test_a_cart_is_not_thrown_away_without_a_word(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    """D0451, noodles, is from another restaurant than the dosa in the cart."""
+    await dosa(chat, token)
+    asks = says("Your cart has a dosa from Chaat Hub 1. Replace it with the noodles?")
+    steps = [drafts_new("D0451"), asks]
+    t = await chat(token, "one veg hakka noodles", {"intent": ORDER, "steps": steps})
+    assert t.of("tool_end")[0]["result"]["error"]["code"] == "cart_kept"
+    assert await quantities(rest, token) == {"D0001": 1}
+    t = await chat(token, "haan", {"intent": VAGUE, "steps": [drafts_new("D0451")]})
+    assert t.of("preview") and await quantities(rest, token) == {"D0451": 1}
+
+
+async def test_no_stop_orders_nothing_and_asks_nothing_again(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    await dosa(chat, token)
+    t = await chat(token, "no stop")
+    assert t.of("preview") == [] and t.text.startswith("Okay, I haven't ordered anything")
+    assert await orders(token) == []
+
+
+async def test_emptying_the_cart_ends_the_old_limit(chat: Chat, token: str):  # noqa: F811
+    await chat(token, "a dosa under 150", {"intent": ORDER, "steps": [says("None. ₹272?")]})
+    steps = [calls("clear_cart"), says("Done. What next?")]
+    await chat(token, "chhod sab hta de", {"intent": EDIT, "steps": steps})
+    t = await chat(token, "one masala dosa", {"intent": ORDER, "steps": [drafts("D0001")]})
+    assert t.text == TOTAL.format(343)
+
+
+async def test_a_model_going_in_circles_is_stopped_and_what_it_found_is_offered(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    """It had no tool to add with, took the dosa out, and searched ten times over."""
+    await dosa(chat, token)
+    find = calls("search_restaurants", query="paneer")
+    take_out = calls("update_cart_item", dish_id="D0001", quantity=0)
+    steps = [find, take_out, *[find] * 9]
+    t = await chat(token, "ok sorry. koi paneer wala 400 me", {"intent": ORDER, "steps": steps})
+    codes = [(e["result"].get("error") or {}).get("code") for e in t.of("tool_end")]
+    # The first is given the limit too, so the second is another search. The third is not.
+    assert codes == [None, "cart_kept", None, "same_search"]
+    assert t.text.startswith("Here is what fits:") and "Paneer" in t.text
+    assert await quantities(rest, token) == {"D0001": 1}
+
+
+async def test_the_limit_holds_when_there_is_something_in_the_cart(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+):
+    """A check for one tool once stood in the way of the one for the preview."""
+    steps = [calls("add_to_cart", dish_id="D0001"), calls("preview_order"), says("₹343. Fine?")]
+    t = await chat(token, "a mysore masala dosa under 300", {"intent": ORDER, "steps": steps})
+    assert t.of("preview") == []
+    again = [calls("preview_order"), says("It is ₹343.")]
+    t = await chat(token, "Order the dosa then.", {"intent": ORDER, "steps": again})
+    assert t.of("preview") == []
+
+
+async def test_a_halt_needs_no_model_and_touches_nothing(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    await dosa(chat, token)
+    await chat(token, "how spicy is it", {"intent": QUESTION, "steps": [says("Medium.")]})
+    t = await chat(token, "ruko mat karo")
+    assert t.model_calls == 0 and t.text.startswith("Theek hai, ruk gaya.")
+    assert await quantities(rest, token) == {"D0001": 1}

@@ -107,6 +107,12 @@ _DIET_OF_PERSON = re.compile(
 )
 _IN_ALL = re.compile(r"\b(?:in\s+all|total|altogether|comes?\s+to|for\s+(?:all|both))\b", re.I)
 _YES = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|haan)\b", re.IGNORECASE)
+# "Acha chal, wo wala de de" gives in to what was offered.
+_GIVES_IN = re.compile(
+    r"\s*(?:ac+h+a|ok|okay|chalo?|chl|theek|thik|fine)\b.*\b(?:de\s?d[eo]|dedo|wahi|wohi|le\s?lo|mangwa\w*"
+    r"|kar\s?d[eo]|krd[eo]|that\s+(?:one|works)|go\s+ahead)\b",
+    re.IGNORECASE,
+)
 _BUT = re.compile(r"\b(?:but|no|not|other|another|else|different)\b", re.IGNORECASE)
 # "from Moonlight Tiffin Room": a name, for when the intent model did not read the message.
 _FROM_NAME = re.compile(
@@ -122,7 +128,7 @@ _FINE = re.compile(
 )
 MAX_ALLOWING = 100  # characters: a longer sentence says something else as well
 _AND = re.compile(r"\s*(?:,|&|\band\b)\s*", re.IGNORECASE)
-_RUPEES = re.compile(r"₹\s*(\d[\d,]*)")
+_RUPEES = re.compile(r"(?:₹|\bRs\.?)\s*(\d[\d,]*)", re.IGNORECASE)
 _WORDS = re.compile(r"\w+")
 
 
@@ -180,7 +186,13 @@ def merge(
     words = set(_WORDS.findall(text.lower()))
     dish = _named_in(text, intent.dish) if intent.has_target else None
     agreed = bool(asked) and _YES.match(text) is not None and _BUT.search(text) is None
-    agreed = agreed or (bool(asked) and classify_reply(text) == "yes")
+    agreed = agreed or (
+        bool(asked)
+        and (
+            classify_reply(text) == "yes"
+            or (_GIVES_IN.match(text) is not None and _BUT.search(text) is None)
+        )
+    )
     dropped = () if _GO_AHEAD.fullmatch(text) else intent.drops
     new: dict[str, Any] = {}
 
@@ -262,6 +274,13 @@ def merge(
     allowed = _allowed_again(text) if brief.avoid else set[str]()
     new["avoid"] = tuple(sorted((set(brief.avoid) - allowed) | set(read.diet.exclude)))
     return brief.model_copy(update=new)
+
+
+def after_clearing(brief: Brief) -> Brief:
+    """What is left of the brief once the user had the cart emptied: a new start, except for what
+    must not be eaten."""
+    kept = {"avoid": brief.avoid, "diet_of_person": brief.diet_of_person, **_diet_after(brief)}
+    return Brief().model_copy(update=kept)
 
 
 def _diet_after(brief: Brief) -> dict[str, bool]:
@@ -377,6 +396,21 @@ def dish_conflict(brief: Brief, dish: Dish, *, in_cart: bool = False) -> str | N
         f"{dish.name} {why}. Nothing was added. Find a dish that fits. If there is none, say so "
         "and ask whether another one is fine, naming one."
     )
+
+
+def spared_by(text: str, groups: Sequence[Sequence[str]], dish: str) -> bool:
+    """ "2 kung pao and 2 veg noodles": the veg is said of the noodles, so it does not keep the
+    kung pao out. Only for a dish that the message names, beside one that it calls veg."""
+    if len(groups) < 2:
+        return False
+    said = text.lower()
+    called_veg = [g for g in groups if g and _veg_before(g[0]).search(said)]
+    mine = [g for g in groups if set(g) & set(_WORDS.findall(dish.lower()))]
+    return bool(mine and called_veg) and not any(g in called_veg for g in mine)
+
+
+def _veg_before(word: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:veg|vegetarian|jain)\s+(?:\w+\s+)?{re.escape(word)}")
 
 
 def cart_conflict(brief: Brief, cart: Mapping[str, Any]) -> str | None:
