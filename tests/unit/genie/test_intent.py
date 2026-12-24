@@ -24,7 +24,9 @@ from twiggy.genie.intent import (
     FALLBACK_INTENT,
     INTENT_INSTRUCTIONS,
     Intent,
+    own_allergies,
     parse_intent,
+    speaks_of_others,
     stated_allergens,
 )
 from twiggy.genie.models import MockStep, mock_model, with_fallback
@@ -287,3 +289,53 @@ async def test_a_good_parse_is_not_second_guessed_by_the_backstop(allow_mocks: N
 )
 def test_allergies_read_without_a_model(text: str, tags: list[str]):
     assert stated_allergens(text) == tags
+
+
+# --- whose allergy it is -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "declared", "own", "others"),
+    [
+        ("I'm allergic to soy, get me something light", ["soy"], ["soy"], []),
+        ("im allergic to nuts", ["nuts"], ["nuts"], []),
+        ("mujhe anda se allergy hai", ["egg"], ["egg"], []),
+        ("मुझे मूंगफली से एलर्जी है", ["peanut"], ["peanut"], []),
+        ("we are allergic to prawns", ["prawns"], ["prawns"], []),
+        ("my wife and I are both allergic to peanuts", ["peanut"], ["peanut"], []),
+        ("I have a peanut and dairy allergy", ["peanut", "dairy"], ["peanut", "dairy"], []),
+        ("I'm allergic to sesame, a dosa please", ["sesame"], ["sesame"], []),
+        # Someone else's.
+        (
+            "rasmalai for a guest with severe dairy and tree nut allergies",
+            ["dairy", "tree nut"],
+            [],
+            ["dairy", "tree nut"],
+        ),
+        ("I need dinner for my friend, he's allergic to peanuts", ["peanut"], [], ["peanut"]),
+        ("my son is allergic to egg", ["egg"], [], ["egg"]),
+        ("meri behen ko doodh se allergy hai", ["milk"], [], ["milk"]),
+        ("one of us is allergic to gluten", ["gluten"], [], ["gluten"]),
+        ("4 people, no nuts, someone has an allergy to nuts", ["nuts"], [], ["nuts"]),
+        # Both, in one message.
+        (
+            "I'm allergic to peanuts and my friend is allergic to dairy",
+            ["peanut", "dairy"],
+            ["peanut"],
+            ["dairy"],
+        ),
+        # Nobody is named, so nobody's profile is changed.
+        ("dosa please. peanut allergy", ["peanut"], [], ["peanut"]),
+    ],
+)
+def test_whose_allergy_it_is(text: str, declared: list[str], own: list[str], others: list[str]):
+    assert own_allergies(text, declared) == own
+    assert [d for d in declared if d not in own] == others
+
+
+@pytest.mark.parametrize(
+    ("text", "someone"),
+    [("for my guest, no dairy, allergy", True), ("dosa please. peanut allergy", False)],
+)
+def test_whether_somebody_else_is_named(text: str, someone: bool):
+    assert speaks_of_others(text) is someone

@@ -143,3 +143,53 @@ async def test_never_mind_does_not_lead_to_clearing_the_cart():
     held = Held(in_cart={"D0001": 1}, may_replace=False, edits=False, turned_down=True)
     _, refusal = await held.check(no_call, "clear_cart", {})
     assert refusal is not None and "do not ask about clearing" in refusal["error"]["message"]
+
+
+# --- what must not be eaten, in every look at the food -------------------------------------------
+
+
+async def test_an_allergy_for_this_order_is_in_every_search():
+    """Seen with a real model: the second search of a turn found the guest a dairy dessert."""
+    held = Held(brief=Brief(avoid=("dairy", "tree_nut"), max_price=300))
+    first, _ = await held.check(no_call, "search_restaurants", {"query": "sweet"})
+    second, _ = await held.check(no_call, "search_restaurants", {"query": "dessert"})
+    assert first["query"] == "sweet without dairy and tree nut" and first["max_price"] == 300
+    assert second == {"query": "dessert without dairy and tree nut"}  # it may look wider in price
+    question = Held(brief=NO_PEANUT, fill_search=False)
+    asked, _ = await question.check(no_call, "search_restaurants", {})
+    assert asked == {"query": "without peanut"}
+
+
+def test_a_dish_with_it_is_never_shown():
+    held = Held(brief=NO_PEANUT)
+    rice = {"id": "D0010", "name": "Lemon Rice", "allergens": ["peanut"]}
+    dosa = {"id": "D0001", "name": "Masala Dosa", "allergens": []}
+    menu = held.without_avoided("get_menu", {"ok": True, "dishes": [rice, dosa], "messages": []})
+    assert menu["dishes"] == [dosa]
+    assert "peanut" in menu["messages"][0]["content"]
+    found = held.without_avoided(
+        "search_restaurants",
+        {
+            "ok": True,
+            "restaurants": [
+                {"id": "R001", "matching_dishes": [rice, dosa]},
+                {"id": "R002", "matching_dishes": [rice]},
+                {"id": "R003", "matching_dishes": []},
+            ],
+            "similar_in_city": [rice],
+        },
+    )
+    assert [(r["id"], r["matching_dishes"]) for r in found["restaurants"]] == [
+        ("R001", [dosa]),
+        ("R003", []),
+    ]
+    assert found["similar_in_city"] == []
+    ideas = {"ok": True, "suggestions": [{"dishes": [rice, dosa]}, {"dishes": [rice]}]}
+    assert held.without_avoided("get_suggestions", ideas)["suggestions"] == [{"dishes": [dosa]}]
+
+
+def test_nothing_is_taken_out_when_nothing_is_avoided():
+    menu = {"ok": True, "dishes": [{"id": "D0010", "allergens": ["peanut"]}]}
+    assert Held().without_avoided("get_menu", menu) is menu
+    cart = {"ok": True, "cart": {"lines": [{"allergens": ["peanut"]}]}}
+    assert Held(brief=NO_PEANUT).without_avoided("view_cart", cart) is cart

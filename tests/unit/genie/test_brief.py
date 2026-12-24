@@ -547,3 +547,28 @@ def test_veg_said_of_one_dish_does_not_keep_the_other_out():
     assert not spared_by(text, groups, "Chicken Kathi Roll")
     assert not spared_by("2 veg kung pao and 2 veg noodles", groups, "Kung Pao Chicken")
     assert not spared_by("something veg, kung pao maybe", [["kung", "pao"]], "Kung Pao Chicken")
+
+
+# --- a group order's deadline --------------------------------------------------------------------
+
+
+def test_the_time_to_join_a_group_is_no_delivery_limit():
+    text = "group order from Dosa Junction 7, let people add dishes for ten minutes"
+    # The intent model takes it for one; the words say otherwise.
+    assert said(Brief(), text, intent(max_eta_minutes=10)).max_eta is None
+    assert said(Brief(max_eta=40), text, intent(max_eta_minutes=10)).max_eta == 40
+    both = f"{text}, delivered within 45 minutes"
+    assert said(Brief(), both, intent(max_eta_minutes=45)).max_eta == 45
+
+
+@pytest.mark.parametrize(
+    ("asked", "eta"),
+    [
+        ("How long should your friends have to add their dishes?", None),
+        ("How many minutes should I keep the group order open?", None),
+        ("How soon do you need it?", 15),
+    ],
+)
+def test_an_answer_about_the_deadline_is_no_delivery_limit(asked: str, eta: int | None):
+    answer = said(Brief(), "15 minutes", intent(max_eta_minutes=15), asked=asked)
+    assert answer.max_eta == eta

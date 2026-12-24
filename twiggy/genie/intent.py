@@ -5,11 +5,11 @@ does not validate (or the provider filtered or cut it off), `parse_intent` retur
 `FALLBACK_INTENT`, which makes the turn act rather than ask, and logs that it did (never the
 message). So a stated allergy is not lost with the model's output, a fallback reads the
 message itself (`stated_allergens`): when it says "allergic" or "allergy", the allergen
-tags the keyword reader finds become its `declared_allergens`, which the turn adds to the
-profile (add-only, failing closed). Its empty `declared_allergens` otherwise says nothing
-about allergies and must not be read as "none". Provider and transport errors (a 429 when
-every pooled key is cooling down, a timeout) are not swallowed: the chat route reports
-them.
+tags the keyword reader finds become its `declared_allergens`. The turn adds the user's own
+(`own_allergies`) to the profile, add-only, and keeps everyone else's out of this order. Its
+empty `declared_allergens` otherwise says nothing about allergies and must not be read as
+"none". Provider and transport errors (a 429 when every pooled key is cooling down, a timeout)
+are not swallowed: the chat route reports them.
 """
 
 import logging
@@ -25,7 +25,7 @@ from pydantic_ai.usage import RunUsage
 
 from twiggy.core.lexicon import normalize_query
 from twiggy.core.policy import normalize_allergens
-from twiggy.core.query_diet import parse_query_diet
+from twiggy.core.query_diet import SOMEONE, parse_query_diet
 from twiggy.core.wording import plain_wording
 
 logger = logging.getLogger(__name__)
@@ -78,10 +78,11 @@ do" (make it two) the first "do" is 2. "ek aur" (one more) refers to the previou
 - max_total: a budget in rupees, if the message gives one ("300 ke andar" is 300); \
 otherwise null.
 - max_eta_minutes: a delivery-time limit in minutes, if the message gives one; otherwise \
-null.
-- declared_allergens: only allergies the user states in this message ("I'm allergic to \
-peanuts" -> ["peanut"]). Never guess, infer or invent an allergen from a dish, a cuisine, \
-the earlier assistant message or anything else. If none is stated, return [].
+null. How long friends have to add to a group order is not one.
+- declared_allergens: only allergies the user states in this message, their own or someone \
+else's ("I'm allergic to peanuts" -> ["peanut"]). Never guess, infer or invent an allergen \
+from a dish, a cuisine, the earlier assistant message or anything else. If none is \
+stated, return [].
 - dish: the dish, cuisine or meal the message names, copied word for word ("masala dosa", \
 "dessert"), without the restaurant, price or number; otherwise null.
 - restaurant: the restaurant the message names, copied word for word; otherwise null.
@@ -128,6 +129,74 @@ def stated_allergens(text: str) -> list[str]:
         found.update(named)
         unnamed = not named  # "She has an allergy. Peanuts."
     return sorted(found)
+
+
+# Whose allergy a clause speaks of. Two \b do not work around Devanagari vowel signs.
+_OTHERS = re.compile(
+    rf"\b(?:{SOMEONE}|he|she|they|his|their|someone|somebody|anyone|everyone|people|person|family"
+    r"|parents?|in-?laws|cousins?|nephew|niece|neighbou?r|co-?workers?|team|one\s+of\s+(?:us|them|my)"
+    r"|usko|unko|uska|uski|unka|unki|isko|inko|kisi|jisko|jise)\b"
+    r"|दोस्त|मेहमान|बहन|भाई|पत्नी|पति|माँ|मां|मम्मी|पापा|पिता|बेटे|बेटा|बेटी|बच्च|उसे|उसको|उन्हें|किसी",
+    re.IGNORECASE,
+)
+_MINE = re.compile(
+    r"\b(?:i|we)(?:\s*['\u2019]?(?:m|ve|re)|\s+(?:am|are|have|had|can\s*not|can['\u2019]?t|do\s+not"
+    r"|do\s*n['\u2019]?t|get|react|suffer|also|both|really|too))\b"
+    r"|\bmy\s+(?:\w+\s+){0,2}(?:allerg\w*|intoleran\w*)|\bgives?\s+(?:me|us)\b|\bmine\b"
+    r"|\b(?:mujh(?:e|ko)?|muje|mere?\s*ko|mer[aei]|main|hum(?:e|ein|ko|sab)?)\b"
+    r"|मुझे|मुझको|मैं|मेरी|मेरा|हमें|हमको",
+    re.IGNORECASE,
+)
+# "Bhai, ...": who is spoken to, not who the food is for.
+_SPOKEN_TO = r"(?:bhai+|bhaiya|boss|dost|uncle|aunty|didi|yaar|beta|friend)"
+_CALLING = re.compile(
+    rf"^\W*(?:(?:hey|hi|hello|arr?e|sun|suno|ok|haan)\W+)?{_SPOKEN_TO}\b"
+    r"(?!\s+(?:ko|ka|ki|ke|is|has|who|with|cannot|can)\b)"
+    rf"|\b{_SPOKEN_TO}\W*$",
+    re.IGNORECASE,
+)
+_CLAUSES = re.compile(r"[.!?;\n\u0964,]|\b(?:and|but|while|whereas|aur|lekin)\b", re.IGNORECASE)
+_ALLERGY = re.compile(r"allerg|intoleran|एलर्जी|ऐलर्जी", re.IGNORECASE)
+
+
+def speaks_of_others(text: str) -> bool:
+    """Whether a message names somebody besides the user: "my guest", "one of us", "she"."""
+    return _OTHERS.search(_CALLING.sub(" ", text)) is not None
+
+
+def own_allergies(text: str, declared: list[str]) -> list[str]:
+    """Those of the `declared` allergies that the message says are the user's own.
+
+    Only these may go into the saved profile, where they hold for every later order. "My guest
+    is allergic to dairy" is about one order, and so is an allergy with nobody named ("a dosa,
+    peanut allergy"): the caller keeps them out of this one. Each clause is about whoever it
+    names, or else whoever the one before it named.
+    """
+    clauses: list[tuple[str, bool]] = []  # its words, and whether it is about the user
+    mine = False
+    for said in _CLAUSES.split(text):
+        clause = _CALLING.sub(" ", said)
+        if _OTHERS.search(clause):
+            mine = False
+        elif _MINE.search(clause):
+            mine = True
+        clauses.append((clause, mine))
+
+    def is_own(name: str) -> bool:
+        tags = set(normalize_allergens([name])[0])
+        about = [
+            (clause, own)
+            for clause, own in clauses
+            if name.lower() in clause.lower()
+            or tags & set(normalize_allergens([plain_wording(clause)])[0])
+        ]
+        # "I'll have the peanut chikki, my friend is allergic to peanuts"
+        about = [c for c in about if _ALLERGY.search(c[0])] or about
+        if not about:
+            return any(own for _, own in clauses) and not speaks_of_others(text)
+        return any(own for _, own in about)
+
+    return [name for name in declared if is_own(name)]
 
 
 def unlabelled(text: str) -> Intent:

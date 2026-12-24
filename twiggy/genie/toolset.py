@@ -63,6 +63,7 @@ PREVIEW = "preview_order"
 ADD = "add_to_cart"
 SEARCH = "search_restaurants"
 LOOKUPS = frozenset({SEARCH, "get_menu"})
+IDEAS = "get_suggestions"
 MAX_DRAFT_DISHES = 10
 MAX_NOTE = 240
 # These leave the preview on screen as it was.
@@ -209,6 +210,43 @@ class Held:
                 return False  # the server refuses it, by the same rules
         return name == "clear_cart" or (name == "reorder" and not self.reorders)
 
+    def without_avoided(self, name: str, result: Envelope) -> Envelope:
+        """A search, menu or list of ideas without the dishes this order must not have, which
+        neither the model nor the user's cards then offer."""
+        if not self.brief.avoid or name not in LOOKUPS | {IDEAS}:
+            return result
+        avoid = set(self.brief.avoid)
+
+        def safe(dishes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [dish for dish in dishes if not avoid & set(dish.get("allergens") or [])]
+
+        out = dict(result)
+        dropped = 0
+        for key in ("dishes", "similar_in_city"):
+            if isinstance(listed := out.get(key), list):
+                out[key] = safe(listed)
+                dropped += len(listed) - len(out[key])
+        for key, inner in (("restaurants", "matching_dishes"), ("suggestions", "dishes")):
+            if not isinstance(groups := out.get(key), list):
+                continue
+            out[key] = []
+            for group in groups:
+                listed = group.get(inner) or []
+                left = safe(listed)
+                dropped += len(listed) - len(left)
+                if left or not listed:
+                    out[key].append({**group, inner: left})
+        if not dropped:
+            return result
+        note = {
+            "code": "left_out_for_this_order",
+            "severity": "info",
+            "content": f"{dropped} dishes with {' or '.join(sorted(avoid)).replace('_', ' ')} were "
+            "left out: the user asked for none of that in this order.",
+        }
+        out["messages"] = [note, *(out.get("messages") or [])]
+        return out
+
     async def check(
         self, call: Call, name: str, args: dict[str, Any]
     ) -> tuple[dict[str, Any], Envelope | None]:
@@ -223,8 +261,12 @@ class Held:
             # Only the first: with nothing found, the model may look wider for what to offer.
             if first and self.fill_search:
                 return filled_search(self.brief, args, self.restaurants), None
+            # Never wider than this, though.
+            return filled_search(Brief(avoid=self.brief.avoid), args, self.restaurants), None
         elif name == LOCK_GROUP and not self.may_lock:
             return args, _refused("Ask the user whether to close the group order first.")
+        elif name == LOCK_GROUP and args.get("replace_cart") and not self.may_replace:
+            args = {**args, "replace_cart": False}  # the server then says what would be lost
         elif name in ADDING and not self.may_add:
             return args, _refused(SUGGEST)
         elif name == ADD and self.dish is not None:
@@ -348,7 +390,11 @@ class GenieTools(WrapperToolset[Any]):
             self.progress.looked_up.add(this)
         if refusal is not None and self.trace is not None:
             self.trace.tool(name, ms_since(started), str(refusal["error"]["code"]))
-        result = refusal if refusal is not None else await self.call(name, **args)
+        result = (
+            refusal
+            if refusal is not None
+            else self.held.without_avoided(name, await self.call(name, **args))
+        )
         step = Step(call_id, name, args, result, ms_since(started))
         self.progress.steps.setdefault(of or call_id, []).append(step)
         if name == SEARCH and self.progress.first_search is None:

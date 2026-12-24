@@ -1199,3 +1199,65 @@ async def test_a_503_on_the_primary_model_still_completes_the_turn(
     assert t.text == "That comes to ₹343. Shall I place the order?"
     assert t.usage["model"] == "mock-fallback"  # the model that served the last call
     assert await orders(token) == []
+
+
+async def test_a_guests_allergy_is_for_this_order_only(chat: Chat, token: str, rest: Any):
+    """Seen in a real chat: a guest's dairy and nut allergies ended up in the user's profile."""
+    t = await chat(
+        token,
+        "a dessert for my guest who has a severe dairy and tree nut allergy",
+        {
+            "intent": {**ORDER, "declared_allergens": ["dairy", "tree nut"]},
+            "steps": [{"text": "Which one?"}],
+        },
+    )
+    (notice,) = t.of("notice")
+    assert notice["code"] == "kept_for_this_order"
+    assert notice["content"] == (
+        "I'll keep dairy and tree nut out of this order. Your own allergies stay as they are."
+    )
+    profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
+    assert profile["allergens"] == ["peanut"]
+    # It holds in the turns that do not mention it.
+    found = await rest(token, "GET", "/api/v1/restaurants?query=gulab%20jamun")
+    dishes = [d for r in found.json()["restaurants"] for d in r["matching_dishes"]]
+    milky = next(d for d in dishes if "dairy" in d["allergens"])
+    drafted = {"dishes": [{"dish_id": milky["id"]}]}
+    later = await chat(
+        token,
+        f"add the {milky['name']}",
+        {
+            "intent": {**ORDER, "dish": milky["name"]},
+            "steps": [
+                {"tool_calls": [{"name": "draft_order", "args": drafted}]},
+                {"text": "It has dairy."},
+            ],
+        },
+    )
+    assert "allergens_added" not in [n["code"] for n in later.of("notice")]
+    assert (await rest(token, "GET", "/api/v1/cart")).json()["cart"]["lines"] == []
+
+
+async def test_an_allergy_nobody_is_named_for_is_not_saved(chat: Chat, token: str, rest: Any):
+    t = await chat(
+        token,
+        "one dosa please. soy allergy",
+        {"intent": {**ORDER, "declared_allergens": ["soy"]}, "steps": [{"text": "Ok."}]},
+    )
+    (notice,) = t.of("notice")
+    assert notice["code"] == "kept_for_this_order"
+    assert "I'm allergic to soy" in notice["content"]
+    profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
+    assert profile["allergens"] == ["peanut"]
+
+
+async def test_a_guests_allergy_the_menus_do_not_track_is_said(chat: Chat, token: str, rest: Any):
+    t = await chat(
+        token,
+        "dinner for a friend who is allergic to mustard",
+        {"intent": {**ORDER, "declared_allergens": ["mustard"]}, "steps": [{"text": "Ok."}]},
+    )
+    (notice,) = t.of("notice")
+    assert "mustard" in notice["content"] and "check with the restaurant" in notice["content"]
+    profile = (await rest(token, "GET", "/api/v1/profile")).json()["profile"]
+    assert profile["allergens_untracked"] == []

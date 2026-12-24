@@ -92,6 +92,7 @@ from twiggy.core.catalog import dish_names, read_request
 from twiggy.core.constants import REASK_THRESHOLD_INR
 from twiggy.core.live import notify
 from twiggy.core.policy import normalize_allergens
+from twiggy.core.query_diet import some_are_veg
 from twiggy.core.quotes import PendingQuote, get_pending_quote, get_quote_outcome
 from twiggy.core.tokens import new_id
 from twiggy.core.types import Ctx
@@ -106,6 +107,7 @@ from twiggy.genie.brief import (
     after_clearing,
     cart_conflict,
     held_preview,
+    leaving_out,
     merge,
     note,
     spared_by,
@@ -123,7 +125,6 @@ from twiggy.genie.choice import (
     may_lock,
     may_replace,
     reminders,
-    some_are_veg,
     turns_down_an_offer,
 )
 from twiggy.genie.claims import (
@@ -139,7 +140,13 @@ from twiggy.genie.claims import (
 from twiggy.genie.confirm import classify_reply, only_approves, says_stop, says_to_order
 from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, greeting
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
-from twiggy.genie.intent import Intent, parse_intent, unlabelled
+from twiggy.genie.intent import (
+    Intent,
+    own_allergies,
+    parse_intent,
+    speaks_of_others,
+    unlabelled,
+)
 from twiggy.genie.mcp_client import TwiggyConnection, connect_twiggy
 from twiggy.genie.models import (
     TracedModel,
@@ -732,9 +739,15 @@ class _Turn:
             if (reply != "other" or only_approves(self.message)) and self._in_hindi(prev):
                 # "👍" and "ok" are in no language; the chat they answer is.
                 intent = intent.model_copy(update={"language": "hinglish"})
-            brief = await self._merge(prev, intent)
-            if intent.declared_allergens:
-                added, profile = await self._add_allergens(intent.declared_allergens)
+            own = own_allergies(self.message, intent.declared_allergens)
+            for_this_order = [name for name in intent.declared_allergens if name not in own]
+            leave_out, unchecked = normalize_allergens(for_this_order)
+            brief = await self._merge(prev, intent, leave_out)
+            known = {*prev.brief.avoid, *(snap.profile.get("allergens") or [])}
+            if said := self._kept_out([t for t in leave_out if t not in known], unchecked):
+                yield ev.notice("kept_for_this_order", said)
+            if own:
+                added, profile = await self._add_allergens(own)
                 if profile is not None:
                     snap.profile = profile
                     yield ev.notice(
@@ -840,14 +853,35 @@ class _Turn:
         async with self.maker() as session:
             return await session.get(Dish, dish_id)
 
-    async def _merge(self, prev: _Previous, intent: Intent) -> Brief:
-        """The chat's brief with this message in it, stored."""
+    def _kept_out(self, tags: Sequence[str], unchecked: Sequence[str]) -> str:
+        """What is said of an allergy that is not the user's own, or not said to be: it holds
+        for this order, and their profile does not change."""
+        said: list[str] = []
+        names = _join([t.replace("_", " ") for t in tags]) if tags else ""
+        if names:
+            said.append(f"I'll keep {names} out of this order.")
+            said.append(
+                "Your own allergies stay as they are."
+                if speaks_of_others(self.message)
+                else f"If it's your own allergy, say \u201cI'm allergic to {names}\u201d and I'll "
+                "save it."
+            )
+        if unchecked:
+            said.append(
+                f"Menus don't say which dishes have {_join(unchecked)}, so please check with the "
+                "restaurant."
+            )
+        return " ".join(said)
+
+    async def _merge(self, prev: _Previous, intent: Intent, leave_out: Sequence[str] = ()) -> Brief:
+        """The chat's brief with this message in it, and `leave_out` (allergens), stored."""
         asked = prev.assistant_text if prev.asked else ""
         asked = "" if asked == NOT_ORDERED else asked  # an open question: a new order may follow
         brief = merge(prev.brief, self.message, intent, await self._restaurants(), asked=asked)
         if some_are_veg(self.message) and not prev.brief.diet_of_person:
             none = {"veg": prev.brief.veg, "jain": prev.brief.jain, "diet_of_person": False}
             brief = brief.model_copy(update=none)
+        brief = leaving_out(brief, leave_out)
         async with self.maker() as session:
             await turns.note_brief(session, self.turn_id, brief.stored())
         return brief
