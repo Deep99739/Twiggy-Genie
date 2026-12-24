@@ -12,16 +12,19 @@ from twiggy.genie.choice import (
     AN_AI,
     EACH_PART,
     NO_DRINKS,
+    NO_MONEY,
     NO_NOTES,
     NO_SUPPORT,
     SOME_VEG,
     THEIR_DISH,
     adds_more,
+    asks_what,
     leaves_the_pick,
     may_add,
     may_lock,
     may_replace,
     reminders,
+    turns_down_an_offer,
 )
 from twiggy.genie.intent import FALLBACK_INTENT, Intent
 
@@ -264,5 +267,42 @@ def test_reminders_about_who_genie_is_and_what_it_cannot_do():
     for text in ("kal ka order ka refund chahiye", "manager se baat kra"):
         assert reminders(text) == NO_SUPPORT, text
     assert reminders("dinner for 4, two of us are veg") == SOME_VEG
+    assert reminders("wait one of em is jain") == SOME_VEG
+    for text in ("can i pay cash", "how do i get a discount code", "koi offer hai kya"):
+        assert reminders(text) == NO_MONEY, text
     assert reminders("two veg biryanis") is None
     assert reminders("2 kar do aur ek gulab jamun") == EACH_PART
+
+
+def test_never_mind_is_about_the_offer_not_the_cart():
+    asks = "Shall I replace your cart with Paneer Butter Masala from Chaat House 49?"
+    for text in ("nvm remove it hes not hungry", "never mind", "rehne do", "forget it"):
+        assert turns_down_an_offer(text, asked=asks) and not may_replace(text, asked=asks), text
+    assert may_replace("nvm clear everything", asked=asks)
+    assert may_replace("remove it", asked="") and not turns_down_an_offer("nvm", asked="")
+
+
+def test_yes_to_what_would_you_like_picks_nothing():
+    for text in ("yes", "ok", "haan", "👍"):
+        assert not adds(text, offered=True, asked=True, asked_what=True), text
+        assert adds(text, offered=True, asked=True), text
+    assert adds("one masala dosa", asked=True, asked_what=True)
+    assert adds("you choose", asked=True, asked_what=True)
+
+
+def test_which_questions_leave_nothing_to_say_yes_to():
+    for text in (
+        "What would you like to order today?",
+        "Ab kya khane ka mann hai?",
+        "Kuch aur order karna hai kya?",
+        "Anything else?",
+    ):
+        assert asks_what(text), text
+    for text in (
+        "Idli is ₹286 there. Add it to your cart?",
+        "Which one would you like?",
+        "Kya order kar doon?",
+        "Replace it with the noodles?",
+        "Inmein se kaunsa chahiye?",
+    ):
+        assert not asks_what(text), text

@@ -137,3 +137,9 @@ async def test_a_places_number_is_not_a_price():
     assert (await held.check(no_call, "get_menu", dear))[0] == dear
     asked = Held(brief=Brief(max_price=49), place_numbers=frozenset({"49"}), fill_search=False)
     assert (await asked.check(no_call, "get_menu", args))[0] == args
+
+
+async def test_never_mind_does_not_lead_to_clearing_the_cart():
+    held = Held(in_cart={"D0001": 1}, may_replace=False, edits=False, turned_down=True)
+    _, refusal = await held.check(no_call, "clear_cart", {})
+    assert refusal is not None and "do not ask about clearing" in refusal["error"]["message"]

@@ -116,6 +116,7 @@ from twiggy.genie.choice import (
     SUGGEST,
     adds_more,
     asks_again,
+    asks_what,
     keeps_it,
     leaves_the_pick,
     may_add,
@@ -123,6 +124,7 @@ from twiggy.genie.choice import (
     may_replace,
     reminders,
     some_are_veg,
+    turns_down_an_offer,
 )
 from twiggy.genie.claims import (
     ADDERS,
@@ -160,6 +162,7 @@ from twiggy.genie.toolset import (
     Step,
     closing_line,
     genie_tools,
+    missed_note,
     status_line,
 )
 from twiggy.genie.tracing import Trace, log_as
@@ -768,7 +771,10 @@ class _Turn:
         self.asked_text = prev.assistant_text if prev.asked else ""
         how = None if adds else SUGGEST
         if intent is not None and leaves_the_pick(
-            self.message, offered=prev.offered_dishes, asked=prev.asked
+            self.message,
+            offered=prev.offered_dishes,
+            asked=prev.asked,
+            asked_what=asks_what(prev.last_question),
         ):
             how = CHOOSE
         hint = " ".join(filter(None, (note(brief), how, reminders(self.message), hint))) or None
@@ -827,6 +833,7 @@ class _Turn:
             offered=prev.offered_dishes,
             asked=prev.asked,
             in_cart=in_cart,
+            asked_what=asks_what(prev.last_question),
         )
 
     async def _dish(self, dish_id: str) -> Dish | None:
@@ -838,8 +845,9 @@ class _Turn:
         asked = prev.assistant_text if prev.asked else ""
         asked = "" if asked == NOT_ORDERED else asked  # an open question: a new order may follow
         brief = merge(prev.brief, self.message, intent, await self._restaurants(), asked=asked)
-        if some_are_veg(self.message) and not prev.brief.veg:
-            brief = brief.model_copy(update={"veg": False, "diet_of_person": False})
+        if some_are_veg(self.message) and not prev.brief.diet_of_person:
+            none = {"veg": prev.brief.veg, "jain": prev.brief.jain, "diet_of_person": False}
+            brief = brief.model_copy(update=none)
         async with self.maker() as session:
             await turns.note_brief(session, self.turn_id, brief.stored())
         return brief
@@ -1044,9 +1052,11 @@ class _Turn:
             ),
             cart_from=(snap.cart.get("restaurant") or {}).get("id"),
             reorders=intent is None or intent.kind == "reorder" or asks_again(self.message),
+            turned_down=turns_down_an_offer(self.message, asked=self.asked_text),
             edits=intent is not None
             and intent.kind in {"edit_cart", "cancel"}
-            and not keeps_it(self.message),
+            and not keeps_it(self.message)
+            and not turns_down_an_offer(self.message, asked=self.asked_text),
             may_replace=may_replace(self.message, asked=self.asked_text),
             spares=lambda dish: spared_by(self.message, said.groups, dish),
             adds_more=lambda dish: adds_more(self.message, dish),
@@ -1069,8 +1079,9 @@ class _Turn:
                 if done.tracked is None or intent is None or intent.kind != "track":
                     return None
                 return status_line(done.tracked, self.now(), language)
+            missed = missed_note(done.missed, self.message, language)
             owed = swap_note(done.first_search, f"{said} {done.note}", city=city)
-            return closing_line(done.previewed, [owed or "", done.note], brief, language)
+            return closing_line(done.previewed, [owed or missed, done.note], brief, language)
 
         closing = Closing(TracedModel(model), last_line)
         prompt = build_system_prompt(

@@ -17,6 +17,7 @@ the turn with a line written by code (`closing_line`) instead of asking the mode
 
 import dataclasses
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -134,10 +135,18 @@ def _refused(message: str) -> Envelope:
     return {"ok": False, "error": error, "messages": []}
 
 
-def _keeps_cart() -> Envelope:
+TURNED_DOWN = (
+    "They only turned down what you last offered. Their cart stays as it is, so do not ask about "
+    "clearing it. Say it is dropped, and ask whether to order what is in the cart."
+)
+
+
+def _keeps_cart(turned_down: bool = False) -> Envelope:
     error = {
         "code": "cart_kept",
-        "message": "The user's cart has dishes they chose, and they have not agreed to lose them. "
+        "message": TURNED_DOWN
+        if turned_down
+        else "The user's cart has dishes they chose, and they have not agreed to lose them. "
         "Nothing was changed. Ask one question that names both: replace what is in the cart with "
         "this, or keep it?",
         "details": {},
@@ -180,6 +189,7 @@ class Held:
     place_numbers: frozenset[str] = frozenset()  # in the names of the places asked for
     cart_from: str | None = None  # the restaurant whose dishes are in the cart
     reorders: bool = True  # the user asked for a past order, which takes the cart's place
+    turned_down: bool = False  # the message only waves away what Genie offered
     edits: bool = True  # the message changes what is in the cart
     may_replace: bool = True  # the user agreed to lose them for another restaurant's
     # A dish that the message names without the "veg" it gives another one.
@@ -236,7 +246,7 @@ class Held:
                     return args, _keeps_cart()
                 args = {**args, "replace_cart": False}
         elif self._empties(name, args) and not (self.may_replace or self.edits):
-            return args, _keeps_cart()
+            return args, _keeps_cart(self.turned_down)
         elif name == PREVIEW:
             b = self.brief
             if b.restaurant is not None or b.not_from or b.avoid or b.min_total is not None:
@@ -275,6 +285,7 @@ class Progress:
     done: Done = field(default_factory=Done)
     found: Envelope | None = None  # what the last search or menu gave
     found_by: str = ""
+    missed: list[str] = field(default_factory=list[str])  # looked for, and not found
     asked_twice: bool = False  # the same search came again: the model is going in circles
     looked_up: set[str] = field(default_factory=set[str])
     tracked: Envelope | None = None  # the order as track_order last read it
@@ -345,6 +356,9 @@ class GenieTools(WrapperToolset[Any]):
         if result.get("ok") is True:
             if name in LOOKUPS:
                 self.progress.found, self.progress.found_by = result, name
+                looked_for = " ".join(str(args.get("query") or "").lower().split())
+                if looked_for and not (result.get("restaurants") or result.get("dishes")):
+                    self.progress.missed.append(looked_for)
             if name == "track_order":
                 self.progress.tracked = result.get("order")
             done = self.progress.done
@@ -445,6 +459,18 @@ _CLOSING = {
         "It should take about {eta} minutes, longer than you asked for.",
     ),
 }
+
+
+def missed_note(missed: Sequence[str], message: str, language: str | None) -> str:
+    """ "2 of it and a gulab jamun", and there is no gulab jamun there: say so, or it looks like
+    it was forgotten. Only of what the message names, in its words."""
+    said = f" {' '.join(re.findall(r'[a-z]+', message.lower()))} "
+    names = [name for name in dict.fromkeys(missed) if f" {name} " in said]
+    if not names:
+        return ""
+    if language == "hinglish":
+        return f"{names[-1].capitalize()} yahan nahi mila."
+    return f"I couldn't find {names[-1]} there."
 
 
 def closing_line(

@@ -351,3 +351,15 @@ async def test_ok_is_answered_in_the_language_of_the_chat(chat: Chat, token: str
     english = {**VAGUE, "language": "english"}
     t = await chat(token, "👍", {"intent": english, "steps": [drafts("D0001")]})
     assert t.text == KITNA.format(343)
+
+
+async def test_what_was_asked_for_and_not_found_is_said(chat: Chat, token: str):  # noqa: F811
+    await dosa(chat, token)
+    steps = [
+        calls("update_cart_item", dish_id="D0001", quantity=2),
+        calls("get_menu", restaurant_id="R001", query="gulab jamun"),
+        calls("preview_order"),
+    ]
+    edit = {**EDIT, "language": "hinglish"}
+    t = await chat(token, "2 kar do aur ek gulab jamun", {"intent": edit, "steps": steps})
+    assert t.text == "Gulab jamun yahan nahi mila. " + KITNA.format(686)

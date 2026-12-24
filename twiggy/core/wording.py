@@ -531,7 +531,17 @@ def _asks_for(m: re.Match[str]) -> str:
     return m[0] if only_avoided else f"{m['of']} hai"
 
 
+# "Don't remove the paneer", "paneer mat hatana": it is to stay.
+_KEEPS = re.compile(
+    rf"\b(?:do\s+not|don['\u2019]?t|never)\s+(?:remove|exclude|drop|skip|delete|take\s+out|leave\s+out)\s+"
+    rf"(?:(?:the|my|any|that)\s+)?(?P<en>{_LIST})"
+    rf"|(?P<hi>{_LIST})\s+(?:ko\s+)?(?:mat|nahi|nhi|na)\s+(?:ha?ta\w*|nikaa?l\w*|remove)\b(?:\s+karna)?",
+    re.IGNORECASE,
+)
+
+
 def _this_or_that(text: str) -> str:
+    text = _KEEPS.sub(lambda m: m["en"] or m["hi"], text)
     text = _WO.sub(_that_or_without, text)
     return text if _IN_IT.search(text) else _IS_THERE.sub(_asks_for, text)
 

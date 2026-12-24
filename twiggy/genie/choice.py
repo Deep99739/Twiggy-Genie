@@ -101,6 +101,18 @@ _REFUSES = re.compile(
 _CAN_YOU = re.compile(r"\b(?:can|could|will|would)\s+(?:you|we)\b|\bplease\b", re.IGNORECASE)
 
 
+# "What would you like to eat?" leaves nothing to say yes to. "Which one?" does: the first.
+_WHAT = re.compile(
+    r"\bwhat(?:\s+else)?\s+(?:would|do|can|should|are|shall)\b|\banything\s+else\b|\bkuch\s+aur\b"
+    r"|\bkya\s+(?:khan[ae]|khaoge|chahiye|mangwan[ae]|len[ae]|pasand|(?:order\s+)?karn[ae])\b",
+    re.IGNORECASE,
+)
+
+
+def asks_what(question: str) -> bool:
+    return _WHAT.search(question) is not None
+
+
 def keeps_it(message: str) -> bool:
     """ "Don't remove the rolls", "cart mat hatana", "hatana mat": it says what must not go."""
     return any(
@@ -114,9 +126,26 @@ def asks_again(message: str) -> bool:
     return _AGAIN.search(message) is not None
 
 
+# "Nvm, remove it": the thing they were just offered, not what they chose before.
+_NEVER_MIND = re.compile(
+    r"\b(?:nvm|never\s?mind|forget\s+(?:it|that)|leave\s+(?:it|that)|rehne\s+d[eo]|jaane\s+do)\b",
+    re.I,
+)
+_EVERYTHING = re.compile(r"\b(?:everything|all|cart|sab|sabh?i|pura|poora)\b", re.IGNORECASE)
+
+
+def turns_down_an_offer(message: str, *, asked: str) -> bool:
+    """Whether the message only waves away what Genie's last question was about."""
+    return bool(asked) and (
+        _NEVER_MIND.search(message) is not None and _EVERYTHING.search(message) is None
+    )
+
+
 def may_replace(message: str, *, asked: str) -> bool:
     """Whether the dishes in the cart may go for another restaurant's: the user said so, or said
     yes when Genie asked. `asked`: Genie's last words, if they were a question."""
+    if turns_down_an_offer(message, asked=asked):
+        return False
     if _REPLACES.search(message):
         return not keeps_it(message)
     # "Your cart has 2 paneer. Add gulab jamun from Biryani Express too?" does not say that the
@@ -144,12 +173,14 @@ CHOOSE = (
 )
 
 
-def leaves_the_pick(message: str, *, offered: bool, asked: bool) -> bool:
+def leaves_the_pick(message: str, *, offered: bool, asked: bool, asked_what: bool = False) -> bool:
     """ "Go ahead and order it", "you choose": a yes to going on that may not say to which."""
     if _REFUSES.search(message) or _NOT_THAT.search(message):
         return False
     if _LEFT_TO_GENIE.search(message):
         return True
+    if asked_what and _agrees(message):
+        return False
     takes = _TAKES_IT.search(message) is not None or only_approves(message)
     return (offered or asked) and takes
 
@@ -198,14 +229,23 @@ NO_SUPPORT = (
     "cancelled on its page until it leaves the restaurant. If the state block has no such order, "
     "say that you see none."
 )
+_MONEY = re.compile(
+    r"\b(?:cash|cod|upi|gpay|paytm|pay|payment|card|discounts?|coupons?|promo\w*|offers?|vouchers?"
+    r"|cashback)\b",
+    re.IGNORECASE,
+)
+NO_MONEY = (
+    "This app has no payment step, no discounts, offers or codes. If they ask, say so; never "
+    "name a way to pay or a place to find an offer."
+)
 _SOME_VEG = re.compile(
-    r"\b(?:one|two|three|four|some|half|ek|do|teen|\d+)\s+(?:of\s+(?:us|them)|people|log|friends?|guests?)?"
-    r"\s*(?:(?:are|is|hai|hain|eats?|only)\s+){0,2}(?:pure\s+)?(?:veg|vegetarians?)\b",
+    r"\b(?:one|two|three|four|some|half|ek|do|teen|\d+)\s+of\s+(?:us|them|em|my\s+\w+)\b"
+    r"(?:\s+(?:is|are|r|s|eats?|only|a|pure)){0,3}\s+(?:veg|vegetarians?|vegans?|jains?)\b",
     re.IGNORECASE,
 )
 SOME_VEG = (
-    "Only some of them are vegetarian. Search without veg_only, and offer a mix that has veg "
-    "dishes for them."
+    "Only some of them are vegetarian or Jain. Do not search for that alone: offer a mix with "
+    "something for them. What is in the cart stays."
 )
 _MORE_THAN_ONE = re.compile(r"\b(?:and|aur|also|plus|n)\b", re.IGNORECASE)
 EACH_PART = (
@@ -219,9 +259,7 @@ THEIR_DISH = (
 
 def some_are_veg(message: str) -> bool:
     """ "Dinner for four, two of us are veg": not everyone's dish has to be."""
-    return re.search(r"\bof\s+(?:us|them)\b", message, re.I) is not None and (
-        _SOME_VEG.search(message) is not None
-    )
+    return _SOME_VEG.search(message) is not None
 
 
 def reminders(message: str) -> str | None:
@@ -231,6 +269,7 @@ def reminders(message: str) -> str | None:
         NO_DRINKS if _DRINK.search(message) else None,
         AN_AI if _BOT.search(message) else None,
         NO_SUPPORT if _SUPPORT.search(message) else None,
+        NO_MONEY if _MONEY.search(message) else None,
         SOME_VEG if some_are_veg(message) else None,
         THEIR_DISH if FOR_OTHER.search(message) else None,
     ]
@@ -271,12 +310,14 @@ def may_add(
     offered: bool = False,
     asked: bool = False,
     in_cart: bool = False,
+    asked_what: bool = False,
 ) -> bool:
     """Whether this message lets Genie put a dish in the cart.
 
     `names`: every dish on the menu. `wanted`: the food words asked for earlier in this chat,
     if they still stand. `in_cart`: the cart has dishes. `offered`: dishes were shown lately.
-    `asked`: Genie's last words were a question."""
+    `asked`: Genie's last words were a question. `asked_what`: one that named no dish ("what
+    would you like?"), to which "yes" picks nothing."""
     if intent.kind == "reorder":
         return True
     opens = _OPEN.search(message) is not None and _THAT_ONE.search(message) is None
@@ -296,6 +337,8 @@ def may_add(
         picked = _TAKES_IT.search(message) is not None or _agrees(message)
         limits = request.limits.max_price is not None or request.limits.max_eta is not None
         new = opens and (bool(request.words) or limits)
+        if asked_what and _agrees(message):
+            return False
         if not new and (picked or (offered and intent.refers_to_previous)):
             return True
     if intent.kind == "question" and "?" in message:
