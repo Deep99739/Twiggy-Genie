@@ -52,7 +52,7 @@ from twiggy.core.cart import (
     profile_reasons,
     total_error,
 )
-from twiggy.core.catalog import to_dish_view
+from twiggy.core.catalog import check_can_deliver, to_dish_view
 from twiggy.core.constants import DELIVERY_FEE_INR, MAX_CART_LINES, MAX_CART_TOTAL_INR
 from twiggy.core.errors import DomainError
 from twiggy.core.policy import normalize_allergens, normalize_diet
@@ -358,6 +358,7 @@ async def start_group(
             f"{restaurant.name} is closed now and cannot take orders.",
             details={"restaurant_id": restaurant.id},
         )
+    await check_can_deliver(ctx, restaurant)  # before friends choose, not after
 
     loaded = await load_active_cart(ctx, for_update=True)  # cart first, then the group
     live = await _host_groups(ctx, LIVE_STATUSES)

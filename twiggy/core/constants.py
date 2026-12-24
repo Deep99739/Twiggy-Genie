@@ -11,6 +11,7 @@ DELIVERY_FEE_INR = 0
 TRAVEL_MIN_PER_KM = 2.5  # 24 km/h
 MIN_TRAVEL_MINUTES = 2
 FAR_DISTANCE_KM = 25  # warn above this
+OTHER_CITY_KM = 70  # no address of a city is this far from its restaurants, nor two cities closer
 SIM_SECONDS_PER_MINUTE = 3  # real seconds per simulated minute; env overrides
 EVAL_TOKEN_TTL_DAYS = 14
 EVAL_TOKEN_RATE_PER_MINUTE = 60  # per IP

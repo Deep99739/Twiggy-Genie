@@ -48,6 +48,7 @@ const REFUSED: Record<string, string> = {
   cart_kept: "Your cart was kept as it is",
   over_request_budget: "Over the limit you gave",
   restaurant_closed: "That restaurant is closed",
+  out_of_delivery_area: "That restaurant is in another city",
 };
 
 const POLICY_REFUSALS = new Set(["allergen_conflict", "diet_conflict"]);

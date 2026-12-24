@@ -193,3 +193,19 @@ def test_nothing_is_taken_out_when_nothing_is_avoided():
     assert Held().without_avoided("get_menu", menu) is menu
     cart = {"ok": True, "cart": {"lines": [{"allergens": ["peanut"]}]}}
     assert Held(brief=NO_PEANUT).without_avoided("view_cart", cart) is cart
+
+
+def test_genie_is_not_shown_dishes_that_cannot_be_delivered():
+    """Seen with a real model: no desserts in Mumbai, so it offered some from Pune."""
+    far = {
+        "ok": True,
+        "scope": "other_cities",
+        "restaurants": [{"id": "R047", "city": "Pune", "matching_dishes": [{"name": "Kulfi"}]}],
+        "similar_in_city": [],
+        "messages": [{"code": "no_match_in_city", "content": "Nothing in Mumbai matched."}],
+    }
+    assert for_model("search_restaurants", far)["restaurants"] == []
+    assert far["restaurants"], "the user's own copy of the result is not changed"
+    # One they named is shown: the model has to say where it is.
+    named = {**far, "messages": [{"code": "far_restaurant", "content": "It is in Pune."}]}
+    assert for_model("search_restaurants", named)["restaurants"]

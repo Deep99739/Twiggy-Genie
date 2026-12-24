@@ -36,9 +36,15 @@ async def _paneer_biryani_user(a: Agent) -> Body:
 async def test_ten_paneer_biryanis_need_two_confirmations(agent: OpenAgent):
     async with agent(diet="veg", allergens=[], city="Pune", budget=400) as a:
         found = await _paneer_biryani_user(a)
-        dish = found["restaurants"][0]["matching_dishes"][0]
-        assert "paneer biryani" in dish["name"].lower()
-        await a.ok("add_to_cart", dish_id=dish["id"], quantity=10)
+        # Nothing is sent from another city, so the closest dish in Pune takes its place.
+        away = found["restaurants"][0]["matching_dishes"][0]
+        assert "paneer biryani" in away["name"].lower()
+        await a.ok("add_to_cart", dish_id=away["id"], quantity=10)
+        await a.fails("preview_order", "out_of_delivery_area")
+        assert "similar_in_city" in found["next_step"]
+        dish = found["similar_in_city"][0]
+        assert "paneer" in dish["name"].lower()
+        await a.ok("add_to_cart", dish_id=dish["id"], quantity=10, replace_cart=True)
         preview = await a.ok("preview_order")
         total = preview["order_preview"]["bill"]["total"]
         assert total == dish["price"] * 10

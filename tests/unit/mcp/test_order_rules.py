@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.conftest import MakeUser
 from tests.support import Clock, find_dish
 from twiggy.core.types import Ctx
+from twiggy.core.users import add_address
 from twiggy.db.models import Dish, Order, Restaurant
 from twiggy.mcp.tools import run_tool
 
@@ -223,3 +224,36 @@ async def test_the_limit_ends_with_the_order(run: Run):
     assert (await run("place_order", confirmation_id=confirmation))["ok"]
     await run("add_to_cart", dish_id="D0001", quantity=2)
     assert (await run("preview_order"))["ok"]
+
+
+# --- another city --------------------------------------------------------------------------------
+
+
+async def test_food_is_not_sent_to_another_city(run: Run, db: AsyncSession, host: Ctx):
+    away = await find_dish(db, city="Chennai", open=True)
+    added = await run("add_to_cart", dish_id=away.id)
+    far = next(m for m in added["messages"] if m["code"] == "far_restaurant")
+    assert "Chennai" in far["content"] and "cannot deliver" in far["content"]
+    for via in ("agent", "web", "genie"):
+        out = await run("preview_order", via=via)
+        assert code(out) == "out_of_delivery_area", via
+        assert out["error"]["details"]["restaurant_city"] == "Chennai"
+        assert out["error"]["details"]["delivery_city"] == "Bengaluru"
+    assert await orders(db) == 0
+
+
+async def test_an_address_in_that_city_can_be_delivered_to(run: Run, db: AsyncSession, host: Ctx):
+    away = await find_dish(db, city="Chennai", open=True)
+    there = await add_address(host, label="Parents", line="4 Beach Road", city="Chennai")
+    await db.commit()
+    await run("add_to_cart", dish_id=away.id)
+    assert code(await run("preview_order")) == "out_of_delivery_area"
+    out = await run("preview_order", address_id=there.address_id)
+    assert out["ok"] and out["order_preview"]["deliver_to"]["city"] == "Chennai"
+    assert out["order_preview"]["eta_minutes"] < 180
+
+
+async def test_a_group_order_starts_only_where_the_host_has_an_address(run: Run, db: AsyncSession):
+    away = await find_dish(db, city="Chennai", open=True)
+    out = await run("start_group_order", restaurant_id=away.restaurant_id)
+    assert code(out) == "out_of_delivery_area"

@@ -395,13 +395,11 @@ async def test_preview_waits_for_an_address_move_in_flight(
         task = asyncio.create_task(preview())
         assert await _is_waiting(task)  # held until the move commits
         await mover.commit()
-        p = await task
-    assert (p.order_preview.deliver_to.city, p.order_preview.deliver_to.line) == (
-        "Pune",
-        "Pune city centre",
-    )
-    placed = await _as_caller(sessionmaker, clock, uid, p.confirmation_id)
-    assert isinstance(placed, PlaceResult) and placed.order.deliver_to.city == "Pune"
+        # Priced for the new city, so the Bengaluru restaurant is refused.
+        with pytest.raises(DomainError) as e:
+            await task
+    assert e.value.code == "out_of_delivery_area"
+    assert (e.value.details or {})["delivery_city"] == "Pune"
 
 
 async def test_address_move_waits_for_a_preview_in_flight_and_supersedes_it(

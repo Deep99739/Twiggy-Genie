@@ -193,8 +193,7 @@ a different restaurant silently. If they then say to go ahead, use the \
 first one, unless they wanted only that restaurant: then order nothing.
 - On scope: "other_cities", the dish is not available in the user's city. \
 Draft the order from similar_in_city instead (same quantity, no second search), and say so \
-in the note. Offer the other-city result only if asked, and say \
-it would take hours.
+in the note. Restaurants do not deliver to other cities.
 - On all_matches_blocked, say which allergen or diet rule removed the \
 matches.
 - When nothing fits (all_matches_blocked, or similar_in_city is empty), search again \

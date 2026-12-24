@@ -224,7 +224,9 @@ async def test_foreign_address(veg: Ctx, make_user: MakeUser, db: AsyncSession):
 async def test_chosen_address_is_used(veg: Ctx, db: AsyncSession):
     await add_to_cart(veg, dish_id="D0001")
     home = await preview_order(veg)
-    office = await add_address(veg, label="Office", line="1 MG Road", city="Mumbai")
+    office = await add_address(
+        veg, label="Office", line="1 MG Road", city="Bengaluru", lat=13.35, lng=77.7
+    )
     p = await preview_order(veg, address_id=office.address_id)
     assert p.order_preview.deliver_to == office
     assert (await _quote(db, p.confirmation_id)).address_id == office.address_id
@@ -411,8 +413,11 @@ async def test_untracked_allergens_are_passed_through(make_user: MakeUser):
 
 
 async def test_far_restaurant_is_passed_through(veg: Ctx, db: AsyncSession):
-    other = await find_dish(db, restaurant_id="R002", open=True, compatible_with=veg)
-    await add_to_cart(veg, dish_id=other.id)
+    await add_to_cart(veg, dish_id="D0001")
+    # The far side of the same city: long, but still a delivery.
+    home = await resolve_address(veg, None)
+    home.lat += 0.3
+    await db.flush()
     p = await preview_order(veg)
     far = [m for m in p.messages if m.code == "far_restaurant"]
     assert len(far) == 1 and far[0].severity == "requires_buyer_review"

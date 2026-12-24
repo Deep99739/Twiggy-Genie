@@ -33,7 +33,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from twiggy.core.constants import FAR_DISTANCE_KM
+from twiggy.core.constants import FAR_DISTANCE_KM, OTHER_CITY_KM
 from twiggy.core.errors import DomainError
 from twiggy.core.geo import haversine_km, travel_minutes
 from twiggy.core.lexicon import normalize_query
@@ -601,7 +601,8 @@ def read_request(query: str | None, restaurants: Iterable[Restaurant] = ()) -> R
         and named is None
         and not left_out
         and not (words or descriptive)
-        and limits == QueryLimits(rest=limits.rest, min_total=limits.min_total)
+        and limits
+        == QueryLimits(rest=limits.rest, min_total=limits.min_total, open_for=limits.open_for)
         and spice == Spice(words=spice.words)
         and not (diet.describe() or diet.not_applied)
         and not said & (CHOOSE_FOR_ME | CHEAPEST_WORDS)
@@ -861,14 +862,48 @@ def _closed_message(restaurant: Restaurant) -> list[Message]:
 def _far_message(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
     if km <= FAR_DISTANCE_KM:
         return []
+    if km <= OTHER_CITY_KM:
+        about = f"{km:.0f} km away. Delivery would take about {travel} minutes."
+    else:
+        about = (
+            f"in {restaurant.city}, {km:.0f} km away, and cannot deliver to this address. Choose "
+            f"a restaurant in the same city, or a delivery address in {restaurant.city}."
+        )
     return [
         Message(
             code="far_restaurant",
             severity="requires_buyer_review",
-            content=f"{restaurant.name} is in {restaurant.city}, {km:.0f} km away. "
-            f"Delivery would take about {travel} minutes.",
+            content=f"{restaurant.name} is {about}",
         )
     ]
+
+
+def check_delivers_to(restaurant: Restaurant, address: Address) -> None:
+    """Restaurants deliver in their own city, to any address there."""
+    if restaurant.city != address.city:
+        raise _out_of_area(restaurant, address.city)
+
+
+async def check_can_deliver(ctx: Ctx, restaurant: Restaurant) -> None:
+    """The same before an address is chosen: one of the caller's has to be in that city."""
+    cities = set(
+        await ctx.session.scalars(select(Address.city).where(Address.user_id == ctx.user_id))
+    )
+    if cities and restaurant.city not in cities:
+        raise _out_of_area(restaurant, ", ".join(sorted(cities)))
+
+
+def _out_of_area(restaurant: Restaurant, delivery_city: str) -> DomainError:
+    return DomainError(
+        "out_of_delivery_area",
+        f"{restaurant.name} is in {restaurant.city} and does not deliver to {delivery_city}. "
+        f"Choose a restaurant in {delivery_city}, or a delivery address in {restaurant.city}.",
+        details={
+            "restaurant_id": restaurant.id,
+            "restaurant_city": restaurant.city,
+            "delivery_city": delivery_city,
+        },
+    )
 
 
 def about_restaurant(restaurant: Restaurant) -> str:
@@ -1372,8 +1407,8 @@ async def search_restaurants(
                 severity="requires_buyer_review",
                 content=f"Nothing in {caller.city} matched. "
                 + (
-                    "These restaurants are in other cities. They can be ordered from, but the "
-                    "food would take hours to arrive."
+                    "These restaurants are in other cities and cannot deliver to the user's "
+                    "address."
                     if hits
                     else "Matches exist only in other cities."
                 )

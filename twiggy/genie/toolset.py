@@ -116,6 +116,11 @@ def for_model(name: str, result: Envelope) -> Envelope:
     tells a client to call place_order is replaced. Everything else is passed as is.
     """
     result = _in_words(result)
+    if name == SEARCH and any(
+        m.get("code") == "no_match_in_city" for m in result.get("messages") or []
+    ):
+        # Nothing is sent from another city, and a model shown those dishes offers them.
+        return {**result, "restaurants": []}
     if name != PREVIEW:
         return result
     if result.get("ok") is not True:

@@ -42,7 +42,7 @@ from twiggy.core.cart import (
     total_error,
     whose,
 )
-from twiggy.core.catalog import restaurant_messages, untracked_message
+from twiggy.core.catalog import check_delivers_to, restaurant_messages, untracked_message
 from twiggy.core.constants import (
     CONFIRMATION_TTL_SECONDS,
     MAX_CART_TOTAL_INR,
@@ -363,6 +363,7 @@ async def preview_order(
     if (avoided := avoided_in_cart_error(asked, own_dishes)) is not None:
         raise avoided
     address = await resolve_address(ctx, address_id)
+    check_delivers_to(restaurant, address)
 
     quote_input = build_quote_input(ctx, loaded, address)
     bill = Bill(
