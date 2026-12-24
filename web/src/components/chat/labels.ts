@@ -44,6 +44,7 @@ const STATUS_WORDS = new Map<string, string>([...STEPS.map((s) => [s.status, s.l
 const REFUSED: Record<string, string> = {
   not_as_asked: "Left out a dish that isn't what you asked for",
   same_search: "Looked at the same dishes again",
+  cart_restaurant_conflict: "Your cart has another restaurant's dishes",
   cart_kept: "Your cart was kept as it is",
   over_request_budget: "Over the limit you gave",
   restaurant_closed: "That restaurant is closed",
