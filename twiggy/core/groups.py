@@ -469,10 +469,14 @@ async def get_group(ctx: Ctx) -> GroupResult:
     return GroupResult(group=await _view(ctx.session, group, now), messages=messages)
 
 
-async def lock_group(ctx: Ctx) -> CartResult:
-    """Close the host's open group and replace their cart with it: one line per guest and
+async def lock_group(ctx: Ctx, *, replace_cart: bool = False) -> CartResult:
+    """Close the host's open group and put its dishes in their cart: one line per guest and
     dish, each carrying the guest's name and their own profile. Bumps the cart version, so
     any earlier preview is stale. Locking a group already locked changes nothing.
+
+    The host's own dishes from the same restaurant stay. A cart holds one restaurant, so
+    dishes from another one would have to go: that is refused, and the group stays open,
+    unless `replace_cart` says the host agreed to lose them.
 
     Every guest's dish is checked again against that guest's profile; one that no longer
     fits is left out and named.
@@ -546,12 +550,46 @@ async def lock_group(ctx: Ctx) -> CartResult:
             f"A cart can hold at most {MAX_CART_LINES} lines.",
             details={"lines": len(keep), "limit": MAX_CART_LINES},
         )
-    total = sum(dish.price * item.quantity for item, _, dish in keep) + DELIVERY_FEE_INR
+    cart = loaded.cart
+    own = [(line, dish) for line, dish in loaded.lines if line.added_for is None]
+    lost: list[Dish] = []
+    if cart.restaurant_id != group.restaurant_id:
+        lost, own = [dish for _, dish in own], []
+    if lost and not replace_cart:
+        names = ", ".join(dish.name for dish in lost)
+        raise DomainError(
+            "cart_restaurant_conflict",
+            f"The user's cart holds {names} from another restaurant, and closing the group order "
+            f"would take that out. Nothing was changed, and friends can still add dishes. Ask the "
+            f"user; if they agree to lose {names}, call this again with replace_cart.",
+            details={
+                "current_restaurant": {
+                    "id": cart.restaurant_id,
+                    "name": loaded.restaurant.name if loaded.restaurant else None,
+                },
+                "requested_restaurant": {"id": restaurant.id, "name": restaurant.name},
+            },
+        )
+    if len(own) + len(keep) > MAX_CART_LINES:
+        raise DomainError(
+            "cart_limit_exceeded",
+            f"A cart can hold at most {MAX_CART_LINES} lines, and the user's own dishes are "
+            f"{len(own)} of them. Ask them which to take out.",
+            details={"lines": len(own) + len(keep), "limit": MAX_CART_LINES},
+        )
+    total = (
+        sum(dish.price * line.quantity for line, dish in own)
+        + sum(dish.price * item.quantity for item, _, dish in keep)
+        + DELIVERY_FEE_INR
+    )
     if total > MAX_CART_TOTAL_INR:
         raise total_error(total)
 
-    cart = loaded.cart
-    await ctx.session.execute(delete(CartLine).where(CartLine.cart_id == cart.id))
+    # Whatever is not the host's own dish from here: another restaurant's, or an old group's.
+    staying = [line.id for line, _ in own]
+    await ctx.session.execute(
+        delete(CartLine).where(CartLine.cart_id == cart.id, CartLine.id.not_in(staying))
+    )
     for item, member, dish in keep:
         ctx.session.add(
             CartLine(
@@ -571,6 +609,9 @@ async def lock_group(ctx: Ctx) -> CartResult:
     await ctx.session.flush()
 
     people = len({member.id for _, member, _ in keep})
+    about_own = "What the user had already in the cart stays. " if own else ""
+    if lost:
+        about_own = f"{', '.join(d.name for d in lost)} was taken out of the cart. "
     result = await cart_result(ctx)
     result.messages[:0] = [
         Message(
@@ -579,8 +620,8 @@ async def lock_group(ctx: Ctx) -> CartResult:
             content=f"Locked the group order at {now.astimezone(UTC):%H:%M} UTC: "
             f"{len(keep)} {'line' if len(keep) == 1 else 'lines'} for {people} "
             f"{'person' if people == 1 else 'people'} are in the cart, each checked against "
-            "that person's own diet and allergens. Preview the order and confirm it with the "
-            "user as usual.",
+            f"that person's own diet and allergens. {about_own}Preview the order and confirm it "
+            "with the user as usual.",
         ),
         *(
             Message(

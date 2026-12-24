@@ -371,6 +371,41 @@ _DISH_WORDS = frozenset(
 )
 
 
+# --- whose diet it is ----------------------------------------------------------------------
+
+MEAT = re.compile(
+    r"\b(?:chicken|chiken|mutton|fish|prawns?|crab|lamb|keema|eggs?|anda|murgh?)\b", re.IGNORECASE
+)
+SOMEONE = (
+    r"(?:mumm?y|mom|mum|maa|mother|papa|dad|daddy|father|bhai|bhaiya|behe?n|didi|sister|brother"
+    r"|wife|husband|biwi|pati|gf|bf|girlfriend|boyfriend|partner|friends?|dost|beta|beti|son"
+    r"|daughter|kids?|child|children|bacch?[aeo]\w*|baby|roommate|flatmate|colleague|boss|uncle"
+    r"|aunty?|dad[ai]|nan[ai]|grand\w+|guests?|mehmaan|him|her|uske|unke)"
+)
+# "Mummy ke liye", "for my son": what follows is about their dish.
+FOR_OTHER = re.compile(
+    rf"\b{SOMEONE}\s+(?:k[ei]?\s+)?liye\b|\bfor\s+(?:(?:my|our|the)\s+)?{SOMEONE}\b",
+    re.IGNORECASE,
+)
+DIET_OF_PERSON = re.compile(
+    r"\b(?:i|we|he|she|they|everyone|all\s+of\s+us|my\s+\w+)(?:['\u2019]?(?:m|re|s))?\s+"
+    r"(?:(?:am|are|is|eats?|only|a|an|strictly|pure|strict|have|follow|all|both)\s+){0,4}"
+    r"(?:pure\s+)?(?:veg|vegetarians?|vegans?|jains?)\b(?!\s+\w*(?:biryani|dosa|thali|dish|food\s+from))"
+    r"|\bmain\s+(?:veg|vegetarian|shakahari|jain)\b",
+    re.IGNORECASE,
+)
+_SOME_VEG = re.compile(
+    r"\b(?:one|two|three|four|some|half|ek|do|teen|\d+)\s+of\s+(?:us|them|em|my\s+\w+)\b"
+    r"(?:\s+(?:is|are|r|s|eats?|only|a|pure)){0,3}\s+(?:veg|vegetarians?|vegans?|jains?)\b",
+    re.IGNORECASE,
+)
+
+
+def some_are_veg(message: str) -> bool:
+    """ "Dinner for four, two of us are veg": not everyone's dish has to be."""
+    return _SOME_VEG.search(message) is not None
+
+
 @dataclass(frozen=True)
 class QueryDiet:
     """What a query asks for beyond the saved profile, and its remaining food words."""

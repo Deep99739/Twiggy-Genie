@@ -22,7 +22,9 @@ from twiggy.config import get_settings
 from twiggy.core.asked import (
     above_search_limit,
     asked_to_avoid,
+    avoided_in_cart_error,
     later_than_asked,
+    limit_raised,
     what_was_asked,
 )
 from twiggy.core.cart import (
@@ -325,10 +327,12 @@ async def preview_order(
     """Price the caller's cart for an address and issue a ten-minute confirmation id.
 
     Refuses, in this order: an empty cart, a closed restaurant, any line that no longer
-    fits the current profile, an address that is not the caller's, a total above the
-    cart cap, above the user's agent spend limit (`over_spend_limit`, no acknowledgment
-    path) or above `max_total`. A refused preview changes nothing; a successful one
-    supersedes the caller's earlier active quotes.
+    fits the current profile, a dish an outside assistant was asked to leave out
+    (`core/asked.py`), an address that is not the caller's or is in another city than the
+    restaurant, a total above the cart cap, above the user's agent spend limit
+    (`over_spend_limit`, no acknowledgment path) or above `max_total`. An assistant that
+    leaves `max_total` out is held to the last one it gave for this order. A refused preview
+    changes nothing; a successful one supersedes the caller's earlier active quotes.
     """
     _check_max_total(max_total)
     now = ctx.now()
@@ -354,6 +358,10 @@ async def preview_order(
     profile = await get_profile(ctx)
     if (conflict := profile_conflict_error(loaded, profile)) is not None:
         raise conflict
+    asked = await what_was_asked(ctx)
+    own_dishes = [dish for line, dish in loaded.lines if line.added_for is None]
+    if (avoided := avoided_in_cart_error(asked, own_dishes)) is not None:
+        raise avoided
     address = await resolve_address(ctx, address_id)
 
     quote_input = build_quote_input(ctx, loaded, address)
@@ -368,11 +376,15 @@ async def preview_order(
         raise total_error(total)
     if (limit_error := spend_limit_error(total, profile.agent_spend_limit)) is not None:
         raise limit_error
-    if max_total is not None and total > max_total:
+    limit = max_total if max_total is not None else asked.max_total
+    if limit is not None and total > limit:
+        given = "limit for this request" if max_total is not None else "limit given for this order"
         raise DomainError(
             "over_request_budget",
-            f"The total is ₹{total:,}, above the ₹{max_total:,} limit for this request.",
-            details={"total": total, "max_total": max_total},
+            f"The total is ₹{total:,}, above the ₹{limit:,} {given}. Leaving max_total out does "
+            "not lift it: change the cart, or, once the user agrees to spend more, send the "
+            "amount they agreed to as max_total.",
+            details={"total": total, "max_total": limit},
         )
 
     # Supersede before inserting: the database allows one active quote per user.
@@ -405,9 +417,8 @@ async def preview_order(
     next_step = _next_step(total, reasons, profile.budget)
     if ctx.via == "agent" and profile.approve_on_site:
         next_step = f"{next_step} {_approval_step(quote.id)}"
-    asked = await what_was_asked(ctx)
-    not_as_asked = asked_to_avoid(asked, (d for line, d in loaded.lines if line.added_for is None))
-    if max_total is None:  # one that was sent was checked above
+    not_as_asked = [*limit_raised(asked, max_total), *asked_to_avoid(asked, own_dishes)]
+    if limit is None:  # one that was given for the order was checked above
         not_as_asked += above_search_limit(asked, total)
     order_preview = order_preview_view(loaded, restaurant, address, bill)
     not_as_asked += later_than_asked(asked, order_preview.eta_minutes)

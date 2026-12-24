@@ -255,7 +255,11 @@ def test_input_defaults_match_the_spec():
 def test_input_normalisation_without_a_database():
     add = TOOLS_BY_NAME["add_to_cart"].input
     args = add.model_validate({"dish_id": " d0001 ", "quantity": "2", "replace_cart": "true"})
-    assert args.model_dump() == {"dish_id": "D0001", "quantity": 2, "replace_cart": True}
+    assert args.model_dump(exclude_defaults=True) == {
+        "dish_id": "D0001",
+        "quantity": 2,
+        "replace_cart": True,
+    }
     menu = TOOLS_BY_NAME["get_menu"].input.model_validate({"restaurant_id": "r001 "})
     assert menu.model_dump()["restaurant_id"] == "R001"
     # Opaque ids are stripped but keep their case.
@@ -608,7 +612,12 @@ async def test_audit_detail_is_the_validated_arguments(run: Run, veg: Ctx, peanu
     ok_event, blocked, invalid = await list_audit(veg)
     assert ok_event.detail == {
         "tool": "add_to_cart",
-        "args": {"dish_id": "D0001", "quantity": 2, "replace_cart": False},
+        "args": {
+            "dish_id": "D0001",
+            "quantity": 2,
+            "replace_cart": False,
+            "allowed_anyway": False,
+        },
     }
     assert blocked.detail["code"] == "allergen_conflict"
     assert blocked.detail["args"]["dish_id"] == peanut_dish
@@ -827,23 +836,20 @@ async def test_an_old_or_used_limit_is_not_brought_up(run: Run, veg_dish: str, c
         "avoid Biryani Hub 96 and dairy",  # the restaurant's name is part of how it reads
     ],
 )
-async def test_an_allergy_named_in_a_search_is_remembered(run: Run, query: str):
+async def test_an_allergy_named_in_a_search_is_remembered(
+    run: Run, veg: Ctx, db: AsyncSession, query: str
+):
     """It is not in the saved profile, so only the search knew of it."""
     await run("search_restaurants", {"query": query})
     for _ in range(31):  # searches that say nothing do not push it out
         await run("search_restaurants", {})
-    menu = await run("get_menu", {"restaurant_id": "R017"})
+    menu = await run("get_menu", {"restaurant_id": "R001"})
     fits = [d for d in menu["dishes"] if d["compatible"]]
     safe = next(d for d in fits if "dairy" not in d["allergens"])
-    risky = next(d for d in fits if "dairy" in d["allergens"])
-
-    out = await run("add_to_cart", {"dish_id": safe["id"]})
-    assert out["next_step"].startswith("Nothing is ordered yet")
-    for name, raw in (("add_to_cart", {"dish_id": risky["id"]}), ("preview_order", {})):
-        out = await run(name, raw)
-        note = next(m for m in out["messages"] if m["code"] == "asked_to_avoid")
-        assert note["severity"] == "requires_buyer_review" and "contains dairy" in note["content"]
-        assert out["next_step"].startswith(note["content"])
+    assert (await run("add_to_cart", {"dish_id": safe["id"]}))["ok"]
+    risky = await find_dish(db, city="Bengaluru", allergen="dairy", open=True, compatible_with=veg)
+    out = await run("add_to_cart", {"dish_id": risky.id, "replace_cart": True})
+    assert out["error"]["code"] == "asked_to_avoid" and "dairy" in out["error"]["message"]
 
 
 async def test_more_searches_than_are_read_is_said_out_loud(run: Run, veg_dish: str):

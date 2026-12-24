@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from twiggy.core.asked import asked_to_avoid, what_was_asked
+from twiggy.core.asked import asked_to_avoid, avoided_error, what_was_asked
 from twiggy.core.catalog import (
     ASK_BEFORE_SWITCHING,
     restaurant_messages,
@@ -508,7 +508,12 @@ async def view_cart(ctx: Ctx) -> CartResult:
 
 
 async def add_to_cart(
-    ctx: Ctx, *, dish_id: str, quantity: int = 1, replace_cart: bool = False
+    ctx: Ctx,
+    *,
+    dish_id: str,
+    quantity: int = 1,
+    replace_cart: bool = False,
+    allowed_anyway: bool = False,
 ) -> CartResult:
     """Add a dish, or raise its quantity if it is already in the cart.
 
@@ -516,6 +521,9 @@ async def add_to_cart(
     and allergens. A cart holding another restaurant's dishes is refused unless
     `replace_cart` is set, which empties it first; with dishes from the same restaurant
     `replace_cart` changes nothing. A refused call leaves the cart as it was.
+
+    An outside assistant is also held to the allergies and diets of its own searches
+    (`core/asked.py`), which `allowed_anyway` lifts for this dish once it has been refused.
     """
     check_quantity(quantity, minimum=1)
     dish = await ctx.session.get(Dish, dish_id)
@@ -540,6 +548,9 @@ async def add_to_cart(
     reasons = profile_reasons(dish, profile)
     if reasons:
         raise await _blocked_error(ctx, dish, profile, reasons)
+    asked = await what_was_asked(ctx)
+    if (avoided := avoided_error(asked, dish, allowed_anyway=allowed_anyway)) is not None:
+        raise avoided
     # This line alone already breaks the cap whatever the cart holds: refuse before a
     # cart row is created, so a refused first add leaves nothing behind.
     if dish.price * quantity + DELIVERY_FEE_INR > MAX_CART_TOTAL_INR:
@@ -593,7 +604,7 @@ async def add_to_cart(
     cart.version += 1
     await ctx.session.flush()
     result = await cart_result(ctx, profile)
-    result.messages.extend(asked_to_avoid(await what_was_asked(ctx), [dish]))
+    result.messages.extend(asked_to_avoid(asked, [dish]))
     return result
 
 
@@ -794,4 +805,6 @@ async def reorder(ctx: Ctx, *, order_id: str) -> CartResult:
         for dish in capped
         if any(d is dish for d, _ in keep)
     )
+    # The preview refuses these; said here so that nobody is asked to confirm them first.
+    result.messages.extend(asked_to_avoid(await what_was_asked(ctx), [d for d, _ in keep]))
     return result

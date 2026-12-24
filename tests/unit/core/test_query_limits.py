@@ -165,3 +165,49 @@ def test_no_request_word_is_food_or_a_name():
         for word in re.findall(r"[a-z]+", text.lower())
     }
     assert menu & REQUEST_WORDS == set()
+
+
+# --- how long a group order stays open -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "minutes"),
+    [
+        ("start a group order at Dosa Junction 7, let people add dishes for ten minutes", 10),
+        ("group order from Chaat Hub 1, keep it open for 20 min", 20),
+        ("group order, close it in 15 minutes", 15),
+        ("it closes in 15 mins", 15),
+        ("lock it after half an hour", 30),
+        ("give everyone 10 minutes", 10),
+        ("they have 10 minutes to add their food", 10),
+        ("friends get 25 minutes to choose", 25),
+        ("10 minute tak sabko add karne do", 10),
+        ("15 min ke liye khula rakho", 15),
+        ("10 min me band kar dena", 10),
+    ],
+)
+def test_the_time_friends_have_is_not_a_delivery_time(query: str, minutes: int):
+    out = read_limits(query)
+    assert (out.max_eta, out.open_for) == (None, minutes)
+
+
+@pytest.mark.parametrize(
+    ("query", "eta"),
+    [
+        ("a place that is open and delivers in 30 minutes", 30),
+        ("open places within 25 min", 25),
+        ("dosa in 20 minutes", 20),
+        ("30 min tak aa jaye", 30),
+        ("give me a dosa in 20 minutes", 20),
+        ("add a coke, deliver within 40 minutes", 40),
+        ("biryani for 4 in 45 minutes", 45),
+    ],
+)
+def test_a_delivery_time_is_still_one(query: str, eta: int):
+    out = read_limits(query)
+    assert (out.max_eta, out.open_for) == (eta, None)
+
+
+def test_both_times_in_one_message():
+    out = read_limits("let them add dishes for 10 minutes, and it must arrive within 45 minutes")
+    assert (out.max_eta, out.open_for) == (45, 10)

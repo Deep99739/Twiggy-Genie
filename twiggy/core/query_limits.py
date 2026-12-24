@@ -83,6 +83,22 @@ _BARE_TIME = re.compile(
     r"|\b(?:with)?in\s+(\d{2})\b(?=\s*(?:$|[,.;!?]|\b(?:and|please|pls)\b))",
     re.I,
 )
+# "Let people add dishes for ten minutes", "close it in 15 min": how long friends have to join a
+# group order, which says nothing of when the food comes.
+_JOINERS = r"(?:them|everyone|every\s?body|people|friends|guests|folks|us|sab(?:ko)?|they)"
+_OPEN_FOR = tuple(
+    re.compile(pattern, re.I)
+    for pattern in (
+        rf"\bfor\s+(?:the\s+next\s+|about\s+|only\s+|another\s+)*{_MINUTES}(?!\s+deliver\w*)",
+        r"\b(?:clos(?:e[sd]?|ing)|lock(?:s|ed|ing)?|deadline|cut\s?-?off)\b"
+        r"(?:\s+(?!deliver|arriv|reach)(?:it|the|this|order|group|is|of|for|after|in|at|about))*"
+        rf"\s+{_MINUTES}",
+        rf"\b{_JOINERS}\s+(?:only\s+)?(?:(?:have|has|get|got)\s+)?(?:about\s+|only\s+)?{_MINUTES}",
+        rf"\b(?:in|within|after)?\s*{_MINUTES}\s+(?:to|for)\s+(?:add|join|choose|pick|order|{_JOINERS})\b",
+        rf"\b{_MINUTES}\s+(?:tak|ke\s+liye|me|mein|baad|ke\s+baad)\s+(?:\w+\s+){{0,3}}?"
+        r"(?:add|join|khul[aei]\w*|band|close|lock)\b",
+    )
+)
 _RATING = re.compile(
     r"\b(?:min(?:imum)?\s+)?(?:rated|rating|ratings)\s*(?:(?:of|above|over|at\s+least|is|min(?:imum)?|under"
     r"|:|=|>=|>|\u2265)\s*){0,3}([1-5](?:\.\d)?)\b(?:\s*\+|\s+(?:or|and)\s+(?:above|up|more|higher))?"
@@ -189,6 +205,7 @@ class QueryLimits:
     max_eta: int | None = None
     min_rating: float | None = None
     min_total: int | None = None  # "at least 3,000 rupees of food": for an order, not a dish
+    open_for: int | None = None  # minutes friends have to add to a group order
     rest: str = ""  # the sentence without its limits
 
     def describe(self) -> list[str]:
@@ -285,6 +302,11 @@ def read_limits(query: str | None) -> QueryLimits:
     etas: list[int] = []
     ratings: list[float] = []
     floors: list[int] = []
+    windows: list[int] = []
+
+    def window(m: re.Match[str]) -> str:
+        windows.append(_minutes(m[1], m[2]))
+        return " "
 
     def floor(m: re.Match[str]) -> str:
         if _CURRENCY.search(m[0]):  # not "at least 4 dosas"
@@ -310,6 +332,8 @@ def read_limits(query: str | None) -> QueryLimits:
         ratings.append(float(m[1] or m[2]))
         return " "
 
+    for pattern in _OPEN_FOR:
+        text = pattern.sub(window, text)
     text = _TIME.sub(time, _WITHIN_THE_HOUR.sub("in 60 minutes", text))
     text = _BARE_TIME.sub(bare_time, text)
     text = _RATING.sub(rating, text)
@@ -329,6 +353,7 @@ def read_limits(query: str | None) -> QueryLimits:
         max_eta=min(etas, default=None),
         min_rating=max(ratings, default=None),
         min_total=max(floors, default=None),
+        open_for=min(windows, default=None),
         rest=" ".join(text.split()),
     )
 

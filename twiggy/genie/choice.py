@@ -14,8 +14,7 @@ from collections.abc import Collection, Iterable
 
 from twiggy.core.catalog import Request, dishes_called
 from twiggy.core.lexicon import FILLER
-from twiggy.core.query_diet import MENU_WORDS
-from twiggy.genie.brief import FOR_OTHER
+from twiggy.core.query_diet import FOR_OTHER, MENU_WORDS, some_are_veg
 from twiggy.genie.confirm import classify_reply, only_approves
 from twiggy.genie.intent import Intent
 
@@ -238,11 +237,6 @@ NO_MONEY = (
     "This app has no payment step, no discounts, offers or codes. If they ask, say so; never "
     "name a way to pay or a place to find an offer."
 )
-_SOME_VEG = re.compile(
-    r"\b(?:one|two|three|four|some|half|ek|do|teen|\d+)\s+of\s+(?:us|them|em|my\s+\w+)\b"
-    r"(?:\s+(?:is|are|r|s|eats?|only|a|pure)){0,3}\s+(?:veg|vegetarians?|vegans?|jains?)\b",
-    re.IGNORECASE,
-)
 SOME_VEG = (
     "Only some of them are vegetarian or Jain. Do not search for that alone: offer a mix with "
     "something for them. What is in the cart stays."
@@ -255,11 +249,6 @@ THEIR_DISH = (
     "What they ask for someone else (veg, mild) is about that person's dish only. The rest of "
     "the cart stays as it is."
 )
-
-
-def some_are_veg(message: str) -> bool:
-    """ "Dinner for four, two of us are veg": not everyone's dish has to be."""
-    return _SOME_VEG.search(message) is not None
 
 
 def reminders(message: str) -> str | None:

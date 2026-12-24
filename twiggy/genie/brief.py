@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from twiggy.core.catalog import read_request
 from twiggy.core.policy import allergen_tags
+from twiggy.core.query_diet import DIET_OF_PERSON, FOR_OTHER, MEAT
 from twiggy.core.query_limits import CHOOSE_FOR_ME
 from twiggy.db.models import Dish, Restaurant
 from twiggy.genie.confirm import classify_reply, only_approves
@@ -81,31 +82,17 @@ _UNAVAILABLE = re.compile(
     r"|(?:could|can|does|is|do|are)(?:n['\u2019]t|\s*not))\b",
     re.IGNORECASE,
 )
-_NOT_VEG = re.compile(
-    r"\b(?:chicken|chiken|mutton|fish|prawns?|crab|lamb|keema|eggs?|anda|murgh?)\b", re.IGNORECASE
-)
-_SOMEONE = (
-    r"(?:mumm?y|mom|mum|maa|mother|papa|dad|daddy|father|bhai|bhaiya|behe?n|didi|sister|brother"
-    r"|wife|husband|biwi|pati|gf|bf|girlfriend|boyfriend|partner|friends?|dost|beta|beti|son"
-    r"|daughter|kids?|child|children|bacch?[aeo]\w*|baby|roommate|flatmate|colleague|boss|uncle"
-    r"|aunty?|dad[ai]|nan[ai]|grand\w+|guest|mehmaan|him|her|uske|unke)"
-)
-# "Mummy ke liye", "for my son": what follows is about their dish.
-FOR_OTHER = re.compile(
-    rf"\b{_SOMEONE}\s+(?:k[ei]?\s+)?liye\b|\bfor\s+(?:(?:my|our|the)\s+)?{_SOMEONE}\b",
-    re.IGNORECASE,
-)
 _SWAP = re.compile(
     r"\b(?:replac\w*|instead|swap\w*|switch\w*|change|rather|badal\w*|ki\s+jagah)\b", re.IGNORECASE
 )
-_DIET_OF_PERSON = re.compile(
-    r"\b(?:i|we|he|she|they|everyone|all\s+of\s+us|my\s+\w+)(?:['\u2019]?(?:m|re|s))?\s+"
-    r"(?:(?:am|are|is|eats?|only|a|an|strictly|pure|strict|have|follow|all|both)\s+){0,4}"
-    r"(?:pure\s+)?(?:veg|vegetarians?|vegans?|jains?)\b(?!\s+\w*(?:biryani|dosa|thali|dish|food\s+from))"
-    r"|\bmain\s+(?:veg|vegetarian|shakahari|jain)\b",
+_IN_ALL = re.compile(r"\b(?:in\s+all|total|altogether|comes?\s+to|for\s+(?:all|both))\b", re.I)
+# "How long should your friends have to add their dishes?"
+_ASKS_HOW_LONG = re.compile(
+    r"\b(?:how\s+(?:long|many\s+minutes)|kitn[aei]\s+(?:der|time|minutes?))\b"
+    r"(?=[^?]*\b(?:open|clos\w+|lock|add|join|friends|guests|everyone|group|khul\w*)\b)",
     re.IGNORECASE,
 )
-_IN_ALL = re.compile(r"\b(?:in\s+all|total|altogether|comes?\s+to|for\s+(?:all|both))\b", re.I)
+_ASKS_WHEN = re.compile(r"\b(?:deliver\w*|arriv\w*|reach\w*|how\s+soon)\b", re.IGNORECASE)
 _YES = re.compile(r"\s*(?:yes|yeah|yep|yup|sure|haan)\b", re.IGNORECASE)
 # "Acha chal, wo wala de de" gives in to what was offered.
 _GIVES_IN = re.compile(
@@ -173,6 +160,12 @@ class Brief(BaseModel):
 # --- merging a message ------------------------------------------------------------------------
 
 
+def leaving_out(brief: Brief, tags: Sequence[str]) -> Brief:
+    """The brief of an order that must also be without these allergens."""
+    avoid = tuple(sorted({*brief.avoid, *tags}))
+    return brief if avoid == brief.avoid else brief.model_copy(update={"avoid": avoid})
+
+
 def merge(
     brief: Brief, text: str, intent: Intent, restaurants: Sequence[Restaurant], *, asked: str = ""
 ) -> Brief:
@@ -181,8 +174,7 @@ def merge(
     read = read_request(text, restaurants)
     if intent.kind not in ABOUT_FOOD:
         # Whatever else the message is about, what must not be eaten is remembered.
-        avoid = tuple(sorted({*brief.avoid, *read.diet.exclude}))
-        return brief if avoid == brief.avoid else brief.model_copy(update={"avoid": avoid})
+        return leaving_out(brief, read.diet.exclude)
     words = set(_WORDS.findall(text.lower()))
     dish = _named_in(text, intent.dish) if intent.has_target else None
     agreed = bool(asked) and _YES.match(text) is not None and _BUT.search(text) is None
@@ -207,7 +199,7 @@ def merge(
         # "Replace it with butter chicken": what was said of the first dish was not of this one.
         # "Add a coke" replaces nothing, so there it all stands.
         new.update(dish=dish, min_spice=None, max_spice=None, **_diet_after(brief))
-    elif brief.diet_for_other and dish and _NOT_VEG.search(dish) and not read.diet.veg_only:
+    elif brief.diet_for_other and dish and MEAT.search(dish) and not read.diet.veg_only:
         # "Add a chicken roll", after something veg for mum: this one is not hers.
         new.update(_diet_after(brief))
     if intent.quantity is not None and intent.quantity > 0:
@@ -254,6 +246,10 @@ def merge(
     elif agreed and brief.max_price is not None:
         new["max_price"] = _raised_to(brief, asked)
     eta = read.limits.max_eta if read.limits.max_eta is not None else intent.max_eta_minutes
+    if (read.limits.open_for is not None and read.limits.max_eta is None) or (
+        _ASKS_HOW_LONG.search(asked) and not _ASKS_WHEN.search(asked)
+    ):
+        eta = None  # how long friends can add to a group order, not when the food is due
     if eta is not None:
         new["max_eta"] = eta
     elif "time" in dropped:
@@ -268,7 +264,7 @@ def merge(
         new["veg"] = True
     if read.diet.jain_only:
         new["jain"] = True
-    if (read.diet.veg_only or read.diet.jain_only) and _DIET_OF_PERSON.search(text):
+    if (read.diet.veg_only or read.diet.jain_only) and DIET_OF_PERSON.search(text):
         new["diet_of_person"] = True
     if read.diet.veg_only or read.diet.jain_only:
         new["diet_for_other"] = FOR_OTHER.search(text) is not None

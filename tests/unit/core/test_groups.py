@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.conftest import MakeUser
-from tests.support import Clock, catalog_patch, count_orders
+from tests.support import Clock, catalog_patch, count_orders, find_dish
 from twiggy.core import groups
 from twiggy.core.cart import add_to_cart, clear_cart, reorder, update_cart_item, view_cart
 from twiggy.core.errors import DomainError
@@ -455,7 +455,7 @@ async def test_guest_view_hides_host_details(veg: Ctx, db: AsyncSession, clock: 
 async def test_lock_builds_the_host_cart_with_per_line_profiles(
     veg: Ctx, db: AsyncSession, clock: Clock
 ):
-    await add_to_cart(veg, dish_id="D0005")  # the host's own cart, replaced by the lock
+    await add_to_cart(veg, dish_id="D0005")  # the host's own dish, which stays
     code = (await start_group(veg, restaurant_id="R001")).group.code
     ravi = await _join(db, code, clock, "Ravi", diet="nonveg", allergens=["peanut"])
     asha = await _join(db, code, clock, "Asha", diet="veg")
@@ -468,13 +468,19 @@ async def test_lock_builds_the_host_cart_with_per_line_profiles(
     cart = result.cart
     assert cart.version == before + 1 and cart.restaurant is not None
     assert [(ln.dish_id, ln.quantity, _for(ln)) for ln in cart.lines] == [
+        ("D0005", 1, None),
         (CHICKEN, 2, "Ravi"),
         (DOSA, 1, "Ravi"),
         (DOSA, 1, "Asha"),
     ]
     assert not any(m.code == "profile_conflict" for m in result.messages)
+    assert "already in the cart stays" in result.messages[0].content
 
-    rows = (await db.scalars(select(CartLine).order_by(CartLine.created_at))).all()
+    rows = (
+        await db.scalars(
+            select(CartLine).where(CartLine.added_for.is_not(None)).order_by(CartLine.created_at)
+        )
+    ).all()
     assert [r.policy_profile for r in rows] == [
         {"diet": "nonveg", "allergens": ["peanut"], "allergens_untracked": []},
         {"diet": "nonveg", "allergens": ["peanut"], "allergens_untracked": []},
@@ -484,8 +490,58 @@ async def test_lock_builds_the_host_cart_with_per_line_profiles(
 
     # A nonveg line for Ravi sits in a veg host's cart, and the preview accepts it.
     preview = await preview_order(veg)
-    assert preview.order_preview.bill.subtotal == 2 * 286 + 343 + 343
-    assert [_for(ln) for ln in preview.order_preview.lines] == ["Ravi", "Ravi", "Asha"]
+    own = preview.order_preview.lines[0].line_total
+    assert preview.order_preview.bill.subtotal == own + 2 * 286 + 343 + 343
+    assert [_for(ln) for ln in preview.order_preview.lines] == [None, "Ravi", "Ravi", "Asha"]
+
+
+async def test_the_host_and_a_guest_can_have_the_same_dish(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    await add_to_cart(veg, dish_id=DOSA)
+    ravi = await _join(db, code, clock, "Ravi")
+    await _add(db, ravi, clock, DOSA)
+    cart = (await lock_group(veg)).cart
+    assert [(ln.dish_id, ln.quantity, _for(ln)) for ln in cart.lines] == [
+        (DOSA, 1, None),
+        (DOSA, 1, "Ravi"),
+    ]
+
+
+async def test_lock_asks_before_losing_a_cart_from_elsewhere(
+    veg: Ctx, db: AsyncSession, clock: Clock
+):
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    ravi = await _join(db, code, clock, "Ravi")
+    await _add(db, ravi, clock, DOSA)
+    elsewhere = await find_dish(db, restaurant_id="R017", open=True, compatible_with=veg)
+    await add_to_cart(veg, dish_id=elsewhere.id)
+    before = (await view_cart(veg)).cart
+
+    err = await _expect("cart_restaurant_conflict", lock_group(veg))
+    assert elsewhere.name in err.message and "replace_cart" in err.message
+    assert (await view_cart(veg)).cart == before
+    assert (await get_group(veg)).group.status == "open"  # guests can still add
+
+    locked = await lock_group(veg, replace_cart=True)
+    assert [(ln.dish_id, _for(ln)) for ln in locked.cart.lines] == [(DOSA, "Ravi")]
+    assert elsewhere.name in locked.messages[0].content
+
+
+async def test_lock_counts_the_hosts_dishes_against_the_cart_limits(
+    veg: Ctx, db: AsyncSession, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    code = (await start_group(veg, restaurant_id="R001")).group.code
+    ravi = await _join(db, code, clock, "Ravi")
+    await _add(db, ravi, clock, DOSA)
+    await add_to_cart(veg, dish_id="D0005")
+    monkeypatch.setattr("twiggy.core.groups.MAX_CART_LINES", 1)
+    await _expect("cart_limit_exceeded", lock_group(veg))
+    monkeypatch.setattr("twiggy.core.groups.MAX_CART_LINES", 20)
+    monkeypatch.setattr("twiggy.core.groups.MAX_CART_TOTAL_INR", 400)
+    await _expect("cart_limit_exceeded", lock_group(veg))
+    assert (await get_group(veg)).group.status == "open"
 
 
 async def test_lock_supersedes_a_preview_and_is_idempotent(
@@ -1086,8 +1142,6 @@ async def test_a_guest_line_that_breaks_the_host_profile_is_flagged_to_the_host(
     token = await _join(db, code, clock, "Made Up", diet="veg")
     await _add(db, token, clock, LEMON_RICE)
     await _add(db, token, clock, DOSA)
-    await add_to_cart(veg, dish_id="D0005")  # replaced by the lock
-
     locked = await lock_group(veg)
     flagged = [m for m in locked.messages if m.code == OUTSIDE]
     assert len(flagged) == 1 and flagged[0].severity == "requires_buyer_review"

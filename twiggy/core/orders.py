@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 
 from twiggy.config import get_settings
+from twiggy.core.asked import avoided_in_cart_error, what_was_asked
 from twiggy.core.cart import (
     LoadedCart,
     guest_line_content,
@@ -363,7 +364,8 @@ async def place_order(
     1. invalid id  2. replay if consumed  3. superseded  4. expired  5. stale cart,
     prices or address (and the total cap)  6. restaurant closed  7. profile conflict,
     then the agent spend limit (`over_spend_limit`)  8. first budget challenge
-    9. acknowledged total mismatch, then `approval_required` when an outside assistant is
+    9. acknowledged total mismatch, then a dish the assistant has since been asked to leave
+    out (`asked_to_avoid`), then `approval_required` when an outside assistant is
     calling, the user approves orders on Twiggy and has not approved this quote there
     10. consume and create.
 
@@ -398,6 +400,11 @@ async def place_order(
                 severity="requires_buyer_input",
                 details={"expected_total": total},
             )
+    if ctx.via == "agent" and quote.approved_at is None:
+        # An allergy named after the preview. One they approved on Twiggy, they saw themselves.
+        own_dishes = [dish for line, dish in loaded.lines if line.added_for is None]
+        if (avoided := avoided_in_cart_error(await what_was_asked(ctx), own_dishes)) is not None:
+            raise avoided
     if ctx.via == "agent" and profile.approve_on_site and quote.approved_at is None:
         raise _approval_required(quote, acknowledged_total if reasons else None)
 
