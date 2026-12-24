@@ -32,6 +32,7 @@ from twiggy.core.users import (
     UNSET,
     add_address,
     centroid_home,
+    get_profile,
     set_default_address,
     update_profile,
 )
@@ -251,6 +252,55 @@ async def account_info(session: AsyncSession, user_id: str) -> Account:
 
 
 # --- onboarding and addresses -------------------------------------------------------------------
+
+
+STRICTNESS: dict[str, int] = {"nonveg": 0, "eggetarian": 1, "veg": 2, "jain": 3}
+
+
+def check_only_stricter(before: Profile, after: Profile) -> None:
+    """Refuse a profile edit that loosens what the user's orders are held to.
+
+    For edits made with a token. The food rules are there to hold an assistant, so it may
+    add an allergy, choose a stricter diet or lower the budget, and never the other way:
+    that takes the user, signed in.
+    """
+    untracked = {name.casefold() for name in after.allergens_untracked}
+    # No diet yet (a sign-up not finished) is no rule to loosen.
+    if STRICTNESS[after.diet or "nonveg"] < STRICTNESS[before.diet or "nonveg"]:
+        field = "diet"
+    elif not (
+        set(before.allergens) <= set(after.allergens)
+        and {name.casefold() for name in before.allergens_untracked} <= untracked
+    ):
+        field = "allergens"
+    elif before.budget is not None and (after.budget is None or after.budget > before.budget):
+        field = "budget"
+    else:
+        return
+    raise DomainError(
+        "forbidden_field",
+        f"A token can make {field} stricter, not looser. Only the user can do that, in Settings "
+        "on the Twiggy website.",
+        severity="requires_buyer_input",
+        details={"field": field},
+    )
+
+
+async def update_web_profile_with_token(
+    ctx: Ctx, raw: dict[str, Any]
+) -> tuple[Profile, list[Message]]:
+    """`update_web_profile` for a token. A refusal must be rolled back by the caller, as any
+    DomainError is. The profile is locked first, so two edits cannot pass each other."""
+    await ctx.session.execute(
+        select(ProfileRow)
+        .where(ProfileRow.user_id == ctx.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    before = await get_profile(ctx)
+    profile, messages = await update_web_profile(ctx, raw)
+    check_only_stricter(before, profile)
+    return profile, messages
 
 
 async def update_web_profile(ctx: Ctx, raw: dict[str, Any]) -> tuple[Profile, list[Message]]:

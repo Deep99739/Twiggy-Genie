@@ -16,6 +16,7 @@ EXPECTED = {
     "invalid_input": 400,
     "not_found": 404,
     "address_not_found": 404,
+    "forbidden_field": 403,
     "rate_limited": 429,
     "internal_error": 500,
 }

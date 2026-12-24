@@ -11,7 +11,8 @@ list or revoke tokens. Likewise the agent spend limit (`agent_spend_limit` in a 
 edit) and "approve on Twiggy" (`approve_on_site`) are set only with the session cookie; a
 bearer token that sends one is refused whole with 403 `forbidden_field`, so an agent can never
 raise its own ceiling or excuse itself from the user's approval. `/api/v1/approvals`, where the
-user gives that approval, takes only the session cookie too.
+user gives that approval, takes only the session cookie too. The food rules (diet, allergens,
+budget) a token can make stricter and not looser: they are what holds the agent that has it.
 """
 
 from collections.abc import Awaitable, Callable
@@ -40,6 +41,7 @@ from twiggy.core.accounts import (
     revoke_personal_token,
     update_web_address,
     update_web_profile,
+    update_web_profile_with_token,
 )
 from twiggy.core.approvals import Approval, approve_quote, get_approval
 from twiggy.core.errors import DomainError
@@ -59,6 +61,7 @@ _STATUS: dict[str, int] = {
     "invalid_input": 400,
     "not_found": 404,
     "address_not_found": 404,
+    "forbidden_field": 403,
     "rate_limited": 429,
     "internal_error": 500,
 }
@@ -312,11 +315,12 @@ def _is_bearer(request: Request) -> bool:
 @router.patch("/profile")
 async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) -> JSONResponse:
     body = await _body(request)
+    by_token = _is_bearer(request)
     limit: object = UNSET_FIELD
     on_site: object = UNSET_FIELD
     if isinstance(body, dict):
         for field in SESSION_ONLY_PROFILE_FIELDS:
-            if field in body and _is_bearer(request):
+            if field in body and by_token:
                 raise ApiError(
                     403,
                     "forbidden_field",
@@ -334,7 +338,8 @@ async def update_profile(request: Request, user_id: UserDep, clock: ClockDep) ->
             await set_agent_spend_limit(ctx, limit)
         if on_site is not UNSET_FIELD:
             await set_approve_on_site(ctx, on_site)
-        profile, messages = await update_web_profile(ctx, body)
+        edit = update_web_profile_with_token if by_token else update_web_profile
+        profile, messages = await edit(ctx, body)
         return _ProfileResult(profile=profile, messages=messages)
 
     return await _run_service(request, user_id, clock, ProfileOutput, work)
