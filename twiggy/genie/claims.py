@@ -49,7 +49,8 @@ _PLACED = re.compile(
 )
 _ADDED = re.compile(
     rf"\b(?:{_I_HAVE}|{_IS})(?:added|updated|changed|increased|reduced|replaced|swapped|made\s+it)\b"
-    rf"|\b(?:add|update|change|badal|daal|dal|jod)\s+{_KAR_DIYA}",
+    rf"|\b(?:add|update|change|badal|daal|dal|jod)\s+{_KAR_DIYA}"
+    r"|\b(?:\d+|ek|do|teen|char|paanch)\s+(?:kar|ho)\s+(?:diy[ae]|di|gay[aei])\b",
     re.IGNORECASE,
 )
 _REMOVED = re.compile(

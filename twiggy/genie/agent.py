@@ -199,7 +199,9 @@ _HINDI_YES = re.compile(
     re.IGNORECASE,
 )
 _CANCELS = re.compile(r"\bcan[cs][ae]ll?(?:ed|ing|ation)?\b|\bcancle\b", re.IGNORECASE)
-_HINDI_STOP = re.compile(r"\b(?:ruk\w*|mat|kar\w*|abhi|bhai|yaar|nah[iy]n?|nhi)\b", re.I)
+_HINDI_WORDS = re.compile(
+    r"\b(?:ruk\w*|mat|kar\w*|abhi|bhai|yaar|nah[iy]n?|nhi|hai|hain|aap\w*|kya|doon|mein)\b", re.I
+)
 MAX_CORRECTIONS = 1  # a false claim is sent back this often; then code writes the reply
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
 
@@ -228,6 +230,7 @@ STOPPED_NOTICE = "You stopped this reply. Anything already in your cart is still
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
 # A thumbs-up is easily sent by mistake, so it does not spend money.
 SAY_YES = "Great! Tap Confirm order, or type yes, and I'll place it."
+SAY_YES_HINGLISH = "Badhiya! Confirm order dabaiye, ya haan likhiye, aur order ho jayega."
 HELD = "Okay, I've stopped. Nothing is ordered. What would you like to do?"
 HELD_HINGLISH = "Theek hai, ruk gaya. Kuch order nahi hua. Ab kya karna hai?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
@@ -682,11 +685,12 @@ class _Turn:
             running = any(o.get("status") not in {"DELIVERED", "CANCELLED"} for o in snap.orders)
             if says_stop(self.message) and not running:
                 yield ev.clarify(HELD, [])
-                yield ev.text(HELD_HINGLISH if _HINDI_STOP.search(self.message) else HELD)
+                yield ev.text(HELD_HINGLISH if self._in_hindi(prev) else HELD)
                 return
             if prev.shown is not None and only_approves(self.message):
+                say = SAY_YES_HINGLISH if self._in_hindi(prev) else SAY_YES
                 shown = False
-                async for event in self._show_total(tw, snap, brief, say=SAY_YES):
+                async for event in self._show_total(tw, snap, brief, say=say):
                     shown = True
                     yield event
                 if shown:
@@ -722,6 +726,9 @@ class _Turn:
                 # Go on: an allergy in the message must be kept even if the reply fails too.
                 logger.warning("no intent model answered (%s)", type(error).__name__)
                 intent = unlabelled(self.message)
+            if (reply != "other" or only_approves(self.message)) and self._in_hindi(prev):
+                # "👍" and "ok" are in no language; the chat they answer is.
+                intent = intent.model_copy(update={"language": "hinglish"})
             brief = await self._merge(prev, intent)
             if intent.declared_allergens:
                 added, profile = await self._add_allergens(intent.declared_allergens)
@@ -767,6 +774,11 @@ class _Turn:
         hint = " ".join(filter(None, (note(brief), how, reminders(self.message), hint))) or None
         async for event in self._run_model(tw, snap, hint, brief, intent, adds):
             yield event
+
+    def _in_hindi(self, prev: _Previous) -> bool:
+        """For a reply written before anything has read the language: "cancel" says nothing of
+        it, but Genie's last answer does."""
+        return any(_HINDI_WORDS.search(t) for t in (self.message, prev.assistant_text))
 
     def _means_the_cart(self, prev: _Previous, snap: _Snapshot) -> bool:
         """Whether a yes that answers no preview is a yes to ordering what is in the cart. It
@@ -1024,6 +1036,12 @@ class _Turn:
                 for line in snap.cart.get("lines") or []
                 if not line.get("for_group_member")
             },
+            place_numbers=frozenset(
+                number
+                for place in (said.named, brief.restaurant)
+                if place is not None
+                for number in re.findall(r"\d+", place.name)
+            ),
             cart_from=(snap.cart.get("restaurant") or {}).get("id"),
             reorders=intent is None or intent.kind == "reorder" or asks_again(self.message),
             edits=intent is not None

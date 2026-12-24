@@ -177,6 +177,7 @@ class Held:
     dish: Callable[[str], Awaitable[Dish | None]] | None = None
     may_lock: bool = True  # close the group order, which moves its dishes into the cart
     in_cart: Mapping[str, int] = field(default_factory=dict[str, int])  # dish id: how many
+    place_numbers: frozenset[str] = frozenset()  # in the names of the places asked for
     cart_from: str | None = None  # the restaurant whose dishes are in the cart
     reorders: bool = True  # the user asked for a past order, which takes the cart's place
     edits: bool = True  # the message changes what is in the cart
@@ -204,6 +205,9 @@ class Held:
         """The arguments to send, and a refusal if the call must not be made."""
         if name in (SEARCH, ADD, PREVIEW):
             args = _as_the_server_reads(name, args)
+        # "From Chaat House 49" is where, not how much.
+        if self.brief.max_price is None and str(args.get("max_price")) in self.place_numbers:
+            args = {k: v for k, v in args.items() if k != "max_price"}
         if name == SEARCH:
             first, self._searched = not self._searched, True
             # Only the first: with nothing found, the model may look wider for what to offer.

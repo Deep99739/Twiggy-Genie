@@ -343,3 +343,11 @@ async def test_cancel_after_ordering_is_about_the_order(
         t = await chat(token, "cancel kar de galti se ho gya", mock)
         assert [o["order"]["order_id"] for o in t.of("order")] == [order["order_id"]]
         assert "Cancel order" in t.text and t.tool_calls == []
+
+
+async def test_ok_is_answered_in_the_language_of_the_chat(chat: Chat, token: str):  # noqa: F811
+    asks = says("Sweet Corner 85 ka Masala Dosa ₹272 ka hai. Add kar doon?")
+    await chat(token, "koi dosa", {"intent": QUESTION, "steps": [asks]})
+    english = {**VAGUE, "language": "english"}
+    t = await chat(token, "👍", {"intent": english, "steps": [drafts("D0001")]})
+    assert t.text == KITNA.format(343)

@@ -50,6 +50,7 @@ def test_words_about_an_order_that_claim_none(said: str):
         "The roll contains egg. I've removed it from your cart.",
         "Your cart has been cleared.",
         "Roll hata diya hai.",
+        "Cart mein Paneer Butter Masala 2 kar diya hai.",
         "No problem, I've removed the rolls.",
     ],
 )

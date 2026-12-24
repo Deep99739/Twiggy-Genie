@@ -126,3 +126,14 @@ async def test_nothing_leaves_the_cart_unasked_however_the_call_is_written(
     assert refusal is not None and refusal["error"]["code"] == "cart_kept"
     empty = Held(may_replace=False, edits=False, reorders=False)
     assert (await empty.check(no_call, name, args))[1] is None
+
+
+async def test_a_places_number_is_not_a_price():
+    """ "Chaat House 49 se" was once searched for dishes under ₹49."""
+    held = Held(place_numbers=frozenset({"49"}), fill_search=False)
+    args = {"restaurant_id": "R049", "max_price": 49}
+    assert (await held.check(no_call, "get_menu", args))[0] == {"restaurant_id": "R049"}
+    dear = {"restaurant_id": "R049", "max_price": 300}
+    assert (await held.check(no_call, "get_menu", dear))[0] == dear
+    asked = Held(brief=Brief(max_price=49), place_numbers=frozenset({"49"}), fill_search=False)
+    assert (await asked.check(no_call, "get_menu", args))[0] == args

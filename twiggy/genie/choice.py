@@ -13,6 +13,7 @@ import re
 from collections.abc import Collection, Iterable
 
 from twiggy.core.catalog import Request, dishes_called
+from twiggy.core.lexicon import FILLER
 from twiggy.core.query_diet import MENU_WORDS
 from twiggy.genie.brief import FOR_OTHER
 from twiggy.genie.confirm import classify_reply, only_approves
@@ -46,7 +47,7 @@ _TAKES_IT = re.compile(
     re.IGNORECASE,
 )
 _NOT_THAT = re.compile(
-    r"\b(?:but|no|not|nahi|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao)|dont|mat|wait|later)\b|n['\u2019]t\b",
+    r"\b(?:but|no|not|nah[iy]n?|nhi|meh[ae]?ng[aei]|other\s+options?|something\s+else|else|more\s+options?|aur\s+(?:kya|batao|dikhao)|dont|mat|wait|later)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
 
@@ -74,7 +75,7 @@ _NOT_BEFORE = re.compile(
 )
 _NOT_AFTER = re.compile(r"\s*(?:mat|nahi|nahin|nhi|na)\b", re.IGNORECASE)
 _ASKS_TO_REPLACE = re.compile(
-    r"\b(?:cart|replac\w*|instead|swap\w*|remov\w*|clear\w*|hata\w*|badal\w*|khaa?li|ki\s+jagah)\b",
+    r"\b(?:replac\w*|instead|swap\w*|remov\w*|clear\w*|hata\w*|badal\w*|khaa?li|ki\s+jagah)\b",
     re.IGNORECASE,
 )
 
@@ -118,7 +119,10 @@ def may_replace(message: str, *, asked: str) -> bool:
     yes when Genie asked. `asked`: Genie's last words, if they were a question."""
     if _REPLACES.search(message):
         return not keeps_it(message)
-    if not _ASKS_TO_REPLACE.search(asked) or _REFUSES.search(message):
+    # "Your cart has 2 paneer. Add gulab jamun from Biryani Express too?" does not say that the
+    # paneer goes, so only what the question itself says counts.
+    questions = " ".join(re.findall(r"[^.!?\n\u0964]*\?", asked))
+    if not _ASKS_TO_REPLACE.search(questions) or _REFUSES.search(message):
         return False
     return _agrees(message) or _TAKES_IT.search(message) is not None
 
@@ -203,6 +207,10 @@ SOME_VEG = (
     "Only some of them are vegetarian. Search without veg_only, and offer a mix that has veg "
     "dishes for them."
 )
+_MORE_THAN_ONE = re.compile(r"\b(?:and|aur|also|plus|n)\b", re.IGNORECASE)
+EACH_PART = (
+    "They may ask for more than one thing: do or answer each, and say plainly which you could not."
+)
 THEIR_DISH = (
     "What they ask for someone else (veg, mild) is about that person's dish only. The rest of "
     "the cart stays as it is."
@@ -226,6 +234,8 @@ def reminders(message: str) -> str | None:
         SOME_VEG if some_are_veg(message) else None,
         THEIR_DISH if FOR_OTHER.search(message) else None,
     ]
+    if _MORE_THAN_ONE.search(message):
+        said.append(EACH_PART)
     return " ".join(filter(None, said)) or None
 
 
@@ -292,5 +302,8 @@ def may_add(
         return False  # "is the pav bhaji spicy?"
     if names_a_dish(request, names):
         return True
+    if _NOT_THAT.search(message):
+        return False  # "nahi yaar, ye mehnga hai" turns down what was offered
     # "Try again", "anywhere is fine": the dish was named before, and nothing new is asked for.
-    return not food and 1 <= len(dishes_called(wanted, names)) <= A_FEW
+    asked_for = [word for word in wanted if word not in FILLER]
+    return not food and 1 <= len(dishes_called(asked_for, names)) <= A_FEW

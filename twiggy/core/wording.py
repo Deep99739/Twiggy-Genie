@@ -472,8 +472,17 @@ def _spell_allergens(text: str) -> str:
 
 
 # "Wo" is "without" in "biryani wo nuts", and "that" in "wo paneer wala de do". It is read as
-# "without" unless what follows it says otherwise: a dish name, or how Hindi goes on.
-_WO = re.compile(rf"\bwo\s+(?P<what>{_LIST})(?:\s+(?P<after>\w+))?", re.IGNORECASE)
+# "without" right after a dish, before an allergen that nothing Hindi follows, and in any message
+# without Hindi in it, however the allergen is spelt.
+_WO = re.compile(
+    rf"\bwo\b(?=\s+(?:(?:any|the|all|extra)\s+)*(?:(?P<what>{_LIST})(?:\s+(?P<after>\w+))?|\w))",
+    re.IGNORECASE,
+)
+_HINDI = re.compile(
+    r"\b(?:wal[aei]|hain?|dedo|de|kr?do|kar\s?do|nah[iy]n?|nhi|mat|mujhe|yaar|bhai|aur|kya|k[aei]|chalo?"
+    r"|ac+h+a|thee?k|thik|mangwa\w*|bhej\w*|chahi\w*|dikha\w*|bata\w*|hata\w*|wahi|khan[aei]|tha|thi)\b",
+    re.IGNORECASE,
+)
 _THAT_ONE = frozenset(
     {"wala", "wali", "wale", "hi", "bhi", "jo", "de", "do", "dedo", "dena", "nahi", "nhi", "mat"}
     | {
@@ -508,11 +517,12 @@ _ALSO_DISHES = frozenset(
 def _that_or_without(m: re.Match[str]) -> str:
     before = next(iter(re.findall(r"\w+", m.string[max(0, m.start() - 30) : m.start()])[-1:]), "")
     before, after = before.lower(), (m["after"] or "").lower()
-    names_a_dish = before.removesuffix("s") in DISH_HEADS or before in MENU_WORDS
+    if before.removesuffix("s") in DISH_HEADS or before in MENU_WORDS:
+        return "without"
+    if m["what"] is None:
+        return m[0] if _HINDI.search(m.string) else "without"
     goes_on = after in _THAT_ONE or after.removesuffix("s") in DISH_HEADS or after in MENU_WORDS
-    if goes_on and not names_a_dish:
-        return m[0]
-    return f"without {m[0][2:].lstrip()}"
+    return m[0] if goes_on else "without"
 
 
 def _asks_for(m: re.Match[str]) -> str:

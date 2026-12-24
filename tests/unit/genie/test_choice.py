@@ -10,6 +10,7 @@ from twiggy.core.catalog import read_request
 from twiggy.db.models import Restaurant
 from twiggy.genie.choice import (
     AN_AI,
+    EACH_PART,
     NO_DRINKS,
     NO_NOTES,
     NO_SUPPORT,
@@ -229,6 +230,8 @@ def test_an_open_request_adds_nothing_whatever_it_starts_with():
     ):
         assert not adds(text, offered=True, asked=True, in_cart=True), text
     assert not adds("and add raita", "edit_cart", in_cart=True)
+    assert not adds("nhi yaar ye mehnga h", offered=True, asked=True, wanted=["dal", "makhani"])
+    assert not adds("ye wala", wanted=["paneer", "wala", "kuch"])
     assert not adds("hmm not indian", "edit_cart", offered=True, asked=True)
     assert not adds("actually make it 3 and add smth sweet", "edit_cart", in_cart=True)
     for text in ("ok kuch bhi de do", "any of them", "acha chal wo paneer wala hi de de"):
@@ -240,6 +243,10 @@ def test_the_cart_goes_only_when_the_user_lets_it():
     assert may_replace("yes", asked=asks) and may_replace("haan kr do", asked=asks)
     assert not may_replace("no, keep it", asked=asks)
     assert not may_replace("yes", asked="Butter Chicken is ₹184. Shall I add it?")
+    too = "Cart mein 2 paneer hai. Kya Biryani Express 31 se gulab jamun add kar doon?"
+    assert not may_replace("👍", asked=too) and not may_replace("haan", asked=too)
+    gone = "Cart mein pehle se items hain. Kya unhe hata kar ye dosa add kar doon?"
+    assert may_replace("👍", asked=gone)
     for text in (
         "butter chicken instead",
         "no wait remove the rolls",
@@ -258,3 +265,4 @@ def test_reminders_about_who_genie_is_and_what_it_cannot_do():
         assert reminders(text) == NO_SUPPORT, text
     assert reminders("dinner for 4, two of us are veg") == SOME_VEG
     assert reminders("two veg biryanis") is None
+    assert reminders("2 kar do aur ek gulab jamun") == EACH_PART
