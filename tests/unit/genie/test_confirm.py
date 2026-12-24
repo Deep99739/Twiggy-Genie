@@ -8,6 +8,7 @@ from twiggy.genie.confirm import (
     YES_PHRASES,
     classify_reply,
     normalise,
+    only_approves,
     says_stop,
     says_to_order,
 )
@@ -383,3 +384,22 @@ def test_a_halt():
         assert says_stop(t), t
     for t in ("no", "nahi", "stop?", "wait how much", "cancel the dosa", "mat dalna pyaaz", "ok"):
         assert not says_stop(t), t
+
+
+@pytest.mark.parametrize("t", ["हाँ", "हां कर दो", "जी हाँ", "ठीक है", "ऑर्डर कर दो", "हाँ भाई।"])
+def test_yes_in_hindi_script(t: str):
+    assert classify_reply(t) == "yes"
+
+
+def test_no_and_other_in_hindi_script():
+    assert classify_reply("नहीं") == "no" and classify_reply("नहीं मत करो") == "no"
+    assert says_stop("रुको") and says_stop("अभी मत करो")
+    for t in ("हाँ लेकिन कम तीखा", "हाँ?", "मत करो हाँ", "मुझे कुछ मीठा चाहिए"):
+        assert classify_reply(t) != "yes", t
+
+
+def test_a_thumbs_up_agrees_and_is_no_order():
+    for t in ("👍", "👍🏽", "👍👍", " ✅ "):
+        assert only_approves(t) and classify_reply(t) == "other", t
+    for t in ("👍 ok", "👎", "👍👎", "", "🙂"):
+        assert not only_approves(t), t

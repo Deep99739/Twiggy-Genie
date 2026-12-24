@@ -35,7 +35,7 @@ from twiggy.core.catalog import read_request
 from twiggy.core.policy import allergen_tags
 from twiggy.core.query_limits import CHOOSE_FOR_ME
 from twiggy.db.models import Dish, Restaurant
-from twiggy.genie.confirm import classify_reply
+from twiggy.genie.confirm import classify_reply, only_approves
 from twiggy.genie.intent import Intent
 
 ABOUT_FOOD = frozenset({"order", "edit_cart", "checkout", "reorder", "question"})
@@ -190,6 +190,7 @@ def merge(
         bool(asked)
         and (
             classify_reply(text) == "yes"
+            or only_approves(text)
             or (_GIVES_IN.match(text) is not None and _BUT.search(text) is None)
         )
     )

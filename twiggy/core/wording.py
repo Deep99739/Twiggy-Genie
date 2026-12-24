@@ -12,8 +12,8 @@ A list of phrases is never complete, so what no phrase here covers is read from 
 import re
 from collections.abc import Iterable
 
-from twiggy.core.policy import ALLERGEN_NAMES
-from twiggy.core.query_diet import MENU_WORDS
+from twiggy.core.policy import ALLERGEN_NAMES, allergen_tags
+from twiggy.core.query_diet import DISH_HEADS, MENU_WORDS
 
 
 def _any_of(names: Iterable[str]) -> str:
@@ -471,28 +471,59 @@ def _spell_allergens(text: str) -> str:
     return re.sub(r"[A-Za-z]{2,14}", spelt, text)
 
 
-# "Wo" is "without" in "biryani wo nuts", and "that" in "wo paneer wala de do".
-_WO = re.compile(r"\bwo\b", re.IGNORECASE)
-_HINDI = re.compile(
-    r"\b(?:wal[aei]|de|do|dedo|dena|hi|hai|hain|h|chal\w*|kar\w*|kr\w*|bhi|nah[iy]n?|nhi|mat|mujhe|yaar|bhai"
-    r"|aur|kya|ka|ki|ke|ko|se|jo|toh?|na|ac+h+a|thee?k|thik|mangwa\w*|bhej\w*|chahi\w*|dikha\w*|bata\w*"
-    r"|hata\w*|pehl[aei]|dusr[aei]|ye|yeh|wahi|isme|usme|khan[aei]|tha|thi|tune|maine)\b",
-    re.IGNORECASE,
+# "Wo" is "without" in "biryani wo nuts", and "that" in "wo paneer wala de do". It is read as
+# "without" unless what follows it says otherwise: a dish name, or how Hindi goes on.
+_WO = re.compile(rf"\bwo\s+(?P<what>{_LIST})(?:\s+(?P<after>\w+))?", re.IGNORECASE)
+_THAT_ONE = frozenset(
+    {"wala", "wali", "wale", "hi", "bhi", "jo", "de", "do", "dedo", "dena", "nahi", "nhi", "mat"}
+    | {
+        "chahiye",
+        "dikha",
+        "dikhao",
+        "bhej",
+        "bhejo",
+        "mangwa",
+        "mangwao",
+        "mil",
+        "milega",
+        "milegi",
+    }
+    | {"kitne", "kitna", "kaisa", "kaisi", "kahan", "tha", "thi", "hai", "h", "kya", "chalega"}
 )
-# "Prawn curry nahi milega?", "gulab jamun nahi hai kya?" ask for it. "Isme peanut nahi hai
-# kya?" asks whether it is free of it, so there the "nahi" stays.
+# "Prawn curry nahi milega?", "gulab jamun nahi hai kya?" ask for it. "Peanut nahi hai kya?" and
+# "isme paneer nahi hai kya?" ask whether it is free of it, so there the "nahi" stays.
 _IS_THERE = re.compile(
-    r"\b(?:nah[iy]n?|nhi|nai)\s+(?:(?:mil(?:eg[aei]|t[aei]|\s+rah[aei]|\s+sakt[aei])|bacha)\b(?:\s+(?:kya|hai|h))*"
-    r"|(?:hai|h|he|hain)\s+kya\b)",
+    r"(?P<of>\w+)\s+(?:nah[iy]n?|nhi|nai)\s+(?:(?:mil(?:eg[aei]|t[aei]|\s+rah[aei]|\s+sakt[aei])|bacha)\b"
+    r"(?:\s+(?:kya|hai|h))*|(?:hai|h|he|hain)\s+kya\b)",
     re.IGNORECASE,
 )
-_IN_IT = re.compile(r"\b(?:is|us|in|un)(?:me|mein|mai)\b|\bin\s+it\b|\ballerg", re.IGNORECASE)
+_IN_IT = re.compile(
+    r"\b(?:is|us|in|un)?(?:me|mein|mai)\b|\bin\s+(?:it|this|that)\b|\ballerg", re.IGNORECASE
+)
+_ALSO_DISHES = frozenset(
+    {"paneer", "egg", "eggs", "anda", "ande", "prawn", "prawns", "jhinga", "crab", "crabs", "kekda"}
+)
+
+
+def _that_or_without(m: re.Match[str]) -> str:
+    before = next(iter(re.findall(r"\w+", m.string[max(0, m.start() - 30) : m.start()])[-1:]), "")
+    before, after = before.lower(), (m["after"] or "").lower()
+    names_a_dish = before.removesuffix("s") in DISH_HEADS or before in MENU_WORDS
+    goes_on = after in _THAT_ONE or after.removesuffix("s") in DISH_HEADS or after in MENU_WORDS
+    if goes_on and not names_a_dish:
+        return m[0]
+    return f"without {m[0][2:].lstrip()}"
+
+
+def _asks_for(m: re.Match[str]) -> str:
+    word = m["of"].lower()
+    only_avoided = allergen_tags(word) is not None and word not in _ALSO_DISHES
+    return m[0] if only_avoided else f"{m['of']} hai"
 
 
 def _this_or_that(text: str) -> str:
-    if _WO.search(text) and _HINDI.search(text) is None:
-        text = _WO.sub("without", text)
-    return text if _IN_IT.search(text) else _IS_THERE.sub("hai", text)
+    text = _WO.sub(_that_or_without, text)
+    return text if _IN_IT.search(text) else _IS_THERE.sub(_asks_for, text)
 
 
 def mentions_allergy(text: str) -> bool:

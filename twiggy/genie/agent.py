@@ -115,6 +115,8 @@ from twiggy.genie.choice import (
     CHOOSE,
     SUGGEST,
     adds_more,
+    asks_again,
+    keeps_it,
     leaves_the_pick,
     may_add,
     may_lock,
@@ -132,7 +134,7 @@ from twiggy.genie.claims import (
     offer_found,
     plain_truth,
 )
-from twiggy.genie.confirm import classify_reply, says_stop, says_to_order
+from twiggy.genie.confirm import classify_reply, only_approves, says_stop, says_to_order
 from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, greeting
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import Intent, parse_intent, unlabelled
@@ -196,6 +198,7 @@ _HINDI_YES = re.compile(
     r"\b(?:haa?n?|ji|th?ik|theek|chl|chlo|chalo|kr|kar|krdo|krde|kardo|bhej\w*|mangwa\w*|jaldi|accha)\b",
     re.IGNORECASE,
 )
+_CANCELS = re.compile(r"\bcan[cs][ae]ll?(?:ed|ing|ation)?\b|\bcancle\b", re.IGNORECASE)
 _HINDI_STOP = re.compile(r"\b(?:ruk\w*|mat|kar\w*|abhi|bhai|yaar|nah[iy]n?|nhi)\b", re.I)
 MAX_CORRECTIONS = 1  # a false claim is sent back this often; then code writes the reply
 OFFERING_TOOLS = frozenset({"search_restaurants", "get_menu"})
@@ -211,6 +214,10 @@ ALREADY_PLACED_ON_NO = (
     "That order is already placed. You can still cancel it from your orders until it "
     "leaves the restaurant."
 )
+CANCEL_IT_HERE = (
+    "Ye order place ho chuka hai. Restaurant se nikalne tak aap ise upar Cancel order dabakar "
+    "cancel kar sakte hain."
+)
 PLACED_ON_NO_BY_STATUS = {
     "OUT_FOR_DELIVERY": "That order is already placed and on its way, so it can't be cancelled.",
     "DELIVERED": "That order was already placed, and it has been delivered.",
@@ -219,6 +226,8 @@ PLACED_ON_NO_BY_STATUS = {
 PLACED_ON_NO_UNKNOWN = "That order is already placed. You'll find it in your orders."
 STOPPED_NOTICE = "You stopped this reply. Anything already in your cart is still there."
 NOT_ORDERED = "Okay, I haven't ordered anything. What would you like to change?"
+# A thumbs-up is easily sent by mistake, so it does not spend money.
+SAY_YES = "Great! Tap Confirm order, or type yes, and I'll place it."
 HELD = "Okay, I've stopped. Nothing is ordered. What would you like to do?"
 HELD_HINGLISH = "Theek hai, ruk gaya. Kuch order nahi hua. Ab kya karna hai?"
 STALE_HINT = "The last preview is no longer valid. Show the user a fresh preview."
@@ -329,7 +338,13 @@ def _finished_steps(messages: list[ModelMessage]) -> list[ModelMessage]:
 
 def language_hint(intent: Intent) -> str | None:
     """The models drift into Hinglish over Indian dish and city names, whatever the rules say."""
-    return ENGLISH_HINT if intent.language == "english" else None
+    if intent.language == "english":
+        return ENGLISH_HINT
+    if intent.language == "hindi":
+        return "The user wrote in Hindi. Reply in simple Hindi, in Devanagari."
+    if intent.language == "hinglish":
+        return "The user wrote in Hinglish. Reply in Hinglish, not in English."
+    return None
 
 
 def _asked_what(turns: Iterable[list[dict[str, Any]]]) -> bool:
@@ -397,6 +412,11 @@ class _Previous:
         return self.preview is None and (
             text.endswith("?") or _OFFER.search(last_sentence) is not None
         )
+
+    @property
+    def last_question(self) -> str:
+        asked = re.findall(r"[^.!?\n\u0964]*\?", self.assistant_text)
+        return asked[-1].strip() if asked else ""
 
     @property
     def preview(self) -> dict[str, Any] | None:
@@ -659,10 +679,18 @@ class _Turn:
             hint = STALE_HINT
             snap = await self._snapshot(tw)  # the model sees the cart as it is now
         else:
-            if says_stop(self.message):
+            running = any(o.get("status") not in {"DELIVERED", "CANCELLED"} for o in snap.orders)
+            if says_stop(self.message) and not running:
                 yield ev.clarify(HELD, [])
                 yield ev.text(HELD_HINGLISH if _HINDI_STOP.search(self.message) else HELD)
                 return
+            if prev.shown is not None and only_approves(self.message):
+                shown = False
+                async for event in self._show_total(tw, snap, brief, say=SAY_YES):
+                    shown = True
+                    yield event
+                if shown:
+                    return
             if reply == "yes" and self._means_the_cart(prev, snap):
                 shown = False
                 async for event in self._show_total(tw, snap, brief):
@@ -670,7 +698,12 @@ class _Turn:
                     yield event
                 if shown:
                     return
-            if (hello := greeting(self.message)) is not None:
+            hello = greeting(self.message)
+            if hello is not None and prev.asked and prev.last_question:
+                # "Hello??" while a question stands: they are waiting, not starting over.
+                yield ev.text(prev.last_question)
+                return
+            if hello is not None:
                 yield ev.clarify(WHAT_QUESTION, list(WHAT_CHIPS))
                 yield ev.text(hello)
                 return
@@ -699,6 +732,11 @@ class _Turn:
                         f"I've added {_join(added)} to your allergies. "
                         "You can change this in Settings.",
                     )
+            if (order_id := self._order_to_cancel(intent, snap)) is not None:
+                # Emptying an empty cart and saying "done" would leave the order on its way.
+                async for event in self._show_placed(tw, order_id, "no", intent.language):
+                    yield event
+                return
             decision = decide(
                 intent,
                 TurnState(
@@ -742,7 +780,7 @@ class _Turn:
         return says_to_order(self.message)
 
     async def _show_total(
-        self, tw: TwiggyConnection, snap: _Snapshot, brief: Brief
+        self, tw: TwiggyConnection, snap: _Snapshot, brief: Brief, *, say: str | None = None
     ) -> AsyncIterator[dict[str, Any]]:
         """The preview again, to say yes to. Nothing is placed on a yes to words alone. Yields
         nothing if there can be none: the model then says why."""
@@ -759,7 +797,7 @@ class _Turn:
         yield ev.tool_end(call_id, PREVIEW, result, _ms_since(started))
         yield ev.preview("confirm", preview_data(result))
         language = "hinglish" if _HINDI_YES.search(self.message) else "english"
-        yield ev.text(closing_line(result, [], brief, language))
+        yield ev.text(say or closing_line(result, [], brief, language))
 
     async def _restaurants(self) -> list[Restaurant]:
         async with self.maker() as session:
@@ -803,8 +841,17 @@ class _Turn:
             return None
         return outcome.order_id
 
+    def _order_to_cancel(self, intent: Intent, snap: _Snapshot) -> str | None:
+        """The order that "cancel it" is about: one still on its way, when the cart is empty."""
+        if snap.cart.get("lines"):
+            return None
+        if intent.kind != "cancel" and _CANCELS.search(self.message) is None:
+            return None
+        ended = {"DELIVERED", "CANCELLED"}
+        return next((o["order_id"] for o in snap.orders if o.get("status") not in ended), None)
+
     async def _show_placed(
-        self, tw: TwiggyConnection, order_id: str, reply: str
+        self, tw: TwiggyConnection, order_id: str, reply: str, language: str | None = None
     ) -> AsyncIterator[dict[str, Any]]:
         """The order the shown preview already placed, as the server reports it now."""
         result = await tw.call("track_order", order_id=order_id)
@@ -815,7 +862,12 @@ class _Turn:
         else:
             code = (result.get("error") or {}).get("code")
             logger.warning("could not read back a placed order for the chat (%s)", code)
-        yield ev.text(ALREADY_PLACED if reply == "yes" else already_placed_on_no(order))
+        if reply == "yes":
+            yield ev.text(ALREADY_PLACED)
+        elif language == "hinglish" and order is not None and order.get("cancellable") is True:
+            yield ev.text(CANCEL_IT_HERE)
+        else:
+            yield ev.text(already_placed_on_no(order))
 
     async def _place(
         self, tw: TwiggyConnection, snap: _Snapshot, pending: PendingQuote, prev: _Previous
@@ -973,7 +1025,10 @@ class _Turn:
                 if not line.get("for_group_member")
             },
             cart_from=(snap.cart.get("restaurant") or {}).get("id"),
-            edits=intent is None or intent.kind in {"edit_cart", "cancel"},
+            reorders=intent is None or intent.kind == "reorder" or asks_again(self.message),
+            edits=intent is not None
+            and intent.kind in {"edit_cart", "cancel"}
+            and not keeps_it(self.message),
             may_replace=may_replace(self.message, asked=self.asked_text),
             spares=lambda dish: spared_by(self.message, said.groups, dish),
             adds_more=lambda dish: adds_more(self.message, dish),

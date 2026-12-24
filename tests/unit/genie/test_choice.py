@@ -240,9 +240,16 @@ def test_the_cart_goes_only_when_the_user_lets_it():
     assert may_replace("yes", asked=asks) and may_replace("haan kr do", asked=asks)
     assert not may_replace("no, keep it", asked=asks)
     assert not may_replace("yes", asked="Butter Chicken is ₹184. Shall I add it?")
-    for text in ("butter chicken instead", "remove the rolls", "sab hta de", "something cheaper"):
+    for text in (
+        "butter chicken instead",
+        "no wait remove the rolls",
+        "sab hta de",
+        "nahi ye hta do",
+    ):
         assert may_replace(text, asked=""), text
-    assert not may_replace("one butter chicken", asked="")
+    kept = ("don't remove the rolls", "cart mat hatana", "do not clear my cart", "hatana mat")
+    for text in ("one butter chicken", "something cheaper", *kept):
+        assert not may_replace(text, asked="") and not may_replace(text, asked=asks), text
 
 
 def test_reminders_about_who_genie_is_and_what_it_cannot_do():

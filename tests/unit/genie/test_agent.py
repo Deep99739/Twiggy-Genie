@@ -196,12 +196,14 @@ def test_a_question_in_the_models_words_counts_as_asking(parts: list[Any], asked
     assert _Previous(parts=parts).asked is asked
 
 
-def test_only_an_english_message_pins_the_reply_to_english():
+def test_the_reply_is_pinned_to_the_language_of_the_message():
     def hint(language: Any) -> str | None:
         return language_hint(FALLBACK_INTENT.model_copy(update={"language": language}))
 
     assert "in English" in (hint("english") or "")
-    assert hint("hinglish") is None and hint("hindi") is None and hint(None) is None
+    # Seen in a real chat: an English question back to "हाँ पहला वाला".
+    assert "in Hinglish" in (hint("hinglish") or "") and "in Devanagari" in (hint("hindi") or "")
+    assert hint(None) is None
 
 
 async def test_an_allergen_saved_from_the_chat_wakes_the_live_stream(

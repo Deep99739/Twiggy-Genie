@@ -106,3 +106,23 @@ def test_where_an_order_is(status: str, language: str | None, want: str | None):
         "estimated_delivery_at": (now + timedelta(minutes=20)).isoformat(),
     }
     assert status_line(order, now, language) == want
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("update_cart_item", {"dish_id": "D0001", "quantity": 0}),
+        ("update_cart_item", {"dish_id": "D0001", "quantity": "0"}),
+        ("update_cart_item", {"id": "D0001", "qty": 0}),
+        ("clear_cart", {}),
+        ("reorder", {"order_id": "ord_1"}),
+    ],
+)
+async def test_nothing_leaves_the_cart_unasked_however_the_call_is_written(
+    name: str, args: dict[str, Any]
+):
+    held = Held(in_cart={"D0001": 1}, may_replace=False, edits=False, reorders=False)
+    _, refusal = await held.check(no_call, name, args)
+    assert refusal is not None and refusal["error"]["code"] == "cart_kept"
+    empty = Held(may_replace=False, edits=False, reorders=False)
+    assert (await empty.check(no_call, name, args))[1] is None

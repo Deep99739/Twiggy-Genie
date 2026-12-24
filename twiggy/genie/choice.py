@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable
 from twiggy.core.catalog import Request, dishes_called
 from twiggy.core.query_diet import MENU_WORDS
 from twiggy.genie.brief import FOR_OTHER
-from twiggy.genie.confirm import classify_reply
+from twiggy.genie.confirm import classify_reply, only_approves
 from twiggy.genie.intent import Intent
 
 A_FEW = 2  # words that fit more kinds of dish than this leave a choice
@@ -66,10 +66,13 @@ _SWAPS = re.compile(
 _REPLACES = re.compile(
     r"\b(?:replac\w*|instead|swap\w*|switch\w*|chang\w*|badal\w*|hata\w*|hta\w*|nikaa?l\w*|remov\w*"
     r"|clear\w*|empty|khaa?li|delet\w*|scrap|forget|ch+h?o[dr]\w*|rehne|cancel\w*|new\s+order"
-    r"|start\s+(?:over|again|fresh)|(?:something|anything)\s+else|kuch\s+aur|du?oo?sr[aei]|other|another"
-    r"|cheaper|sast[aei]|quicker|faster|ki\s+jagah)\b",
+    r"|start\s+(?:over|again|fresh)|ki\s+jagah)\b",
     re.IGNORECASE,
 )
+_NOT_BEFORE = re.compile(
+    r"(?:\b(?:do\s+not|dont|never|mat|without|not)|n['\u2019]t)\s+(?:\w+\s+){0,2}$", re.IGNORECASE
+)
+_NOT_AFTER = re.compile(r"\s*(?:mat|nahi|nahin|nhi|na)\b", re.IGNORECASE)
 _ASKS_TO_REPLACE = re.compile(
     r"\b(?:cart|replac\w*|instead|swap\w*|remov\w*|clear\w*|hata\w*|badal\w*|khaa?li|ki\s+jagah)\b",
     re.IGNORECASE,
@@ -97,14 +100,27 @@ _REFUSES = re.compile(
 _CAN_YOU = re.compile(r"\b(?:can|could|will|would)\s+(?:you|we)\b|\bplease\b", re.IGNORECASE)
 
 
+def keeps_it(message: str) -> bool:
+    """ "Don't remove the rolls", "cart mat hatana", "hatana mat": it says what must not go."""
+    return any(
+        _NOT_BEFORE.search(message[: m.start()]) or _NOT_AFTER.match(message[m.end() :])
+        for m in _REPLACES.finditer(message)
+    )
+
+
+def asks_again(message: str) -> bool:
+    """ "My usual", "same as last time"."""
+    return _AGAIN.search(message) is not None
+
+
 def may_replace(message: str, *, asked: str) -> bool:
     """Whether the dishes in the cart may go for another restaurant's: the user said so, or said
     yes when Genie asked. `asked`: Genie's last words, if they were a question."""
     if _REPLACES.search(message):
-        return True
+        return not keeps_it(message)
     if not _ASKS_TO_REPLACE.search(asked) or _REFUSES.search(message):
         return False
-    return classify_reply(message) == "yes" or _TAKES_IT.search(message) is not None
+    return _agrees(message) or _TAKES_IT.search(message) is not None
 
 
 def may_lock(message: str, *, asked: bool) -> bool:
@@ -112,7 +128,7 @@ def may_lock(message: str, *, asked: bool) -> bool:
     lock it yet", nor "is everyone done?"."""
     if _REFUSES.search(message) or ("?" in message and not _CAN_YOU.search(message)):
         return False
-    agrees = asked and (classify_reply(message) == "yes" or _TAKES_IT.search(message) is not None)
+    agrees = asked and (_agrees(message) or _TAKES_IT.search(message) is not None)
     return agrees or _CLOSES_GROUP.search(message) is not None
 
 
@@ -130,7 +146,8 @@ def leaves_the_pick(message: str, *, offered: bool, asked: bool) -> bool:
         return False
     if _LEFT_TO_GENIE.search(message):
         return True
-    return (offered or asked) and _TAKES_IT.search(message) is not None
+    takes = _TAKES_IT.search(message) is not None or only_approves(message)
+    return (offered or asked) and takes
 
 
 _ONE_MORE = re.compile(
@@ -212,6 +229,10 @@ def reminders(message: str) -> str | None:
     return " ".join(filter(None, said)) or None
 
 
+def _agrees(message: str) -> bool:
+    return classify_reply(message) == "yes" or only_approves(message)
+
+
 def adds_more(message: str, dish: str) -> bool:
     """Whether the message wants more of a dish that is in the cart already: "one more", or
     "add" with its name. "Yes, order it all" does not."""
@@ -262,7 +283,7 @@ def may_add(
     if left and _REFUSES.search(message[: left.start()]) is None:
         return True
     if (offered or asked) and _NOT_THAT.search(message) is None:
-        picked = _TAKES_IT.search(message) is not None or classify_reply(message) == "yes"
+        picked = _TAKES_IT.search(message) is not None or _agrees(message)
         limits = request.limits.max_price is not None or request.limits.max_eta is not None
         new = opens and (bool(request.words) or limits)
         if not new and (picked or (offered and intent.refers_to_previous)):

@@ -303,3 +303,43 @@ async def test_a_halt_needs_no_model_and_touches_nothing(
     t = await chat(token, "ruko mat karo")
     assert t.model_calls == 0 and t.text.startswith("Theek hai, ruk gaya.")
     assert await quantities(rest, token) == {"D0001": 1}
+
+
+async def test_a_thumbs_up_agrees_but_never_spends_money(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+    rest: Any,  # noqa: F811
+):
+    await dosa(chat, token)
+    t = await chat(token, "👍")
+    assert t.of("preview") and "type yes" in t.text and t.model_calls == 0
+    assert await orders(token) == []
+    asks = says("Your cart has a dosa from Chaat Hub 1. Replace it with the noodles?")
+    await chat(token, "and noodles?", {"intent": QUESTION, "steps": [asks]})
+    t = await chat(token, "👍", {"intent": VAGUE, "steps": [drafts_new("D0451")]})
+    assert t.of("preview") and await quantities(rest, token) == {"D0451": 1}
+
+
+async def test_hello_while_a_question_stands_repeats_it(chat: Chat, token: str):  # noqa: F811
+    asks = says("Chaat Hub 1 has two dosas. Masala or Mysore?")
+    await chat(token, "a dosa", {"intent": QUESTION, "steps": [asks]})
+    t = await chat(token, "hello??")
+    assert t.text == "Masala or Mysore?" and t.model_calls == 0
+
+
+async def test_cancel_after_ordering_is_about_the_order(
+    chat: Chat,  # noqa: F811
+    token: str,  # noqa: F811
+    orders: Orders,  # noqa: F811
+):
+    """ "Cart cleared!" was the answer once, and the food kept coming."""
+    await dosa(chat, token)
+    await chat(token, "yes")
+    (order,) = await orders(token)
+    for kind in ("cancel", "edit_cart"):  # however the model labels it
+        cancels = {**ORDER, "kind": kind, "has_target": False, "language": "hinglish"}
+        mock = {"intent": cancels, "steps": [calls("clear_cart"), says("Cart cleared!")]}
+        t = await chat(token, "cancel kar de galti se ho gya", mock)
+        assert [o["order"]["order_id"] for o in t.of("order")] == [order["order_id"]]
+        assert "Cancel order" in t.text and t.tool_calls == []

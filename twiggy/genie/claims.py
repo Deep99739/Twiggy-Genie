@@ -133,8 +133,8 @@ def plain_truth(claim: Claim, cart: Mapping[str, Any], language: str | None) -> 
             return f"Abhi kuch order nahi hua hai. Cart mein hai: {held}. Order kar doon?"
         return f"Nothing is ordered yet. Your cart has {held}. Shall I place the order?"
     if hinglish:
-        return f"Cart mein abhi ye hai: {held}. Kya badalna hai?"
-    return f"Your cart has {held}. What would you like to change?"
+        return f"Cart mein ye hai: {held}. Order kar doon, ya kuch badalna hai?"
+    return f"Your cart has {held}. Shall I place the order, or change something?"
 
 
 # --- when no model answers any more -------------------------------------------------------------

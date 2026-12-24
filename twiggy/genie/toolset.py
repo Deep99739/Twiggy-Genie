@@ -50,7 +50,7 @@ from twiggy.genie.choice import SUGGEST
 from twiggy.genie.claims import Done, says_ordered
 from twiggy.genie.mcp_client import MODEL_HIDDEN_TOOLS
 from twiggy.genie.tracing import Trace, ms_since
-from twiggy.mcp.tools import TOOLS_BY_NAME, AddToCartInput
+from twiggy.mcp.tools import TOOLS_BY_NAME, AddToCartInput, UpdateCartItemInput
 
 type Call = Callable[..., Awaitable[dict[str, Any]]]
 type Envelope = dict[str, Any]
@@ -178,6 +178,7 @@ class Held:
     may_lock: bool = True  # close the group order, which moves its dishes into the cart
     in_cart: Mapping[str, int] = field(default_factory=dict[str, int])  # dish id: how many
     cart_from: str | None = None  # the restaurant whose dishes are in the cart
+    reorders: bool = True  # the user asked for a past order, which takes the cart's place
     edits: bool = True  # the message changes what is in the cart
     may_replace: bool = True  # the user agreed to lose them for another restaurant's
     # A dish that the message names without the "veg" it gives another one.
@@ -188,8 +189,14 @@ class Held:
 
     def _empties(self, name: str, args: dict[str, Any]) -> bool:
         """Whether the call takes something out of a cart that has something in it."""
-        takes_out = name == "update_cart_item" and args.get("quantity") == 0
-        return bool(self.in_cart) and (takes_out or name == "clear_cart")
+        if not self.in_cart:
+            return False
+        if name == "update_cart_item":
+            try:
+                return UpdateCartItemInput.model_validate(args).quantity == 0
+            except ValidationError:
+                return False  # the server refuses it, by the same rules
+        return name == "clear_cart" or (name == "reorder" and not self.reorders)
 
     async def check(
         self, call: Call, name: str, args: dict[str, Any]

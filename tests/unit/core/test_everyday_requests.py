@@ -480,6 +480,13 @@ def test_is_there_keeps_the_dish():
         ("I have a peanut thing", {"peanut"}),
         ("biryani wo nuts", NUTS),
         ("dosa wo dairy", {"dairy"}),
+        ("hi, dosa wo dairy", {"dairy"}),
+        ("do dosa wo nuts bhai", NUTS),
+        ("dosa wo peanuts de do", {"peanut"}),
+        ("biryani wo egg and dairy", {"egg", "dairy"}),
+        ("peanut nahi hai kya", {"peanut"}),
+        ("biryani me egg nahi hai kya", {"egg"}),
+        ("nuts nahi milega na", NUTS),
         ("isme peanut nahi hai kya?", {"peanut"}),
         ("wo jisme peanut nahi ho", {"peanut"}),
         ("paneer nahi chahiye", {"dairy"}),
@@ -489,3 +496,7 @@ def test_is_there_keeps_the_dish():
 )
 def test_what_is_to_be_left_out_still_is(text: str, avoid: set[str]):
     assert set(read(text).diet.exclude) == avoid
+
+
+def test_a_sweet_dessert_is_a_dessert():
+    assert read("sweet dessert under 300").words == ["dessert"]

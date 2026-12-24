@@ -125,6 +125,7 @@ _PHRASES: dict[tuple[str, str], tuple[str, ...]] = (
     | {("bina", w): ("mild",) for w in ("mirch", "mirchi", "teekha", "masala")}
     | {(w, "sweet"): ("dessert",) for w in ("something", "anything", "some", "kuch", "little")}
     | {("sweet", w): ("dessert",) for w in ("dish", "dishes", "tooth", "treat", "treats")}
+    | {("sweet", w): ("dessert",) for w in ("dessert", "desserts")}
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+|[,&/+;]")

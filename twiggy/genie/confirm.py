@@ -108,6 +108,15 @@ _SHORTHAND: dict[str, str] = {
     **dict.fromkeys(("acha", "achha", "acchha"), "accha"),
     **dict.fromkeys(("nhi", "nahin"), "nahi"),
 }
+_DEVANAGARI: dict[str, str] = {
+    **dict.fromkeys(("हाँ", "हां", "हा"), "haan"),
+    **dict.fromkeys(("नहीं", "नही", "ना"), "nahi"),
+    **dict.fromkeys(("रुको", "रुकिए", "रुक"), "ruko"),
+    **{"जी": "ji", "ठीक": "theek", "है": "hai", "कर": "kar", "करो": "karo", "दो": "do"},
+    **{"दीजिए": "dijiye", "दे": "de", "ऑर्डर": "order", "आर्डर": "order", "भेज": "bhej"},
+    **{"मंगवा": "mangwa", "मत": "mat", "बस": "bas", "चलो": "chalo", "भाई": "bhai", "अभी": "abhi"},
+    **{"प्लीज": "please", "प्लीज़": "please", "जल्दी": "jaldi", "कैंसल": "cancel", "अच्छा": "accha"},
+}
 _KAR = r"kar (?:do|de|dijiye|dena)|karo|kar"
 # One way of saying "order it". The first kind says so in as many words.
 _ORDERS = (
@@ -182,8 +191,21 @@ def _strip_invisible(text: str) -> str:
     )
 
 
+def only_approves(text: str) -> bool:
+    """A thumbs-up and nothing else. It agrees to a suggestion. It never places an order: for
+    that the user says so in words, or taps the button."""
+    signs = [char for char in _strip_invisible(text) if not char.isspace()]
+    return bool(signs) and all(char in APPROVING_EMOJI for char in signs)
+
+
+def _in_latin(text: str) -> str:
+    """Yes and no in Hindi script, in the letters the lists use. Other words stay as they are,
+    and make the reply "other"."""
+    return " ".join(_DEVANAGARI.get(word.strip("।.!,"), word) for word in text.split())
+
+
 def classify_reply(text: str) -> Reply:
-    folded = _fold(_strip_invisible(text))
+    folded = _fold(_in_latin(_strip_invisible(text)))
     if "?" in folded:
         return "other"
     approving = any(char in APPROVING_EMOJI for char in folded)
@@ -251,7 +273,7 @@ _HOLDS = frozenset({"stop", "wait", "ruk", "ruko", "mat", "cancel", "don't", "do
 
 def says_stop(text: str) -> bool:
     """A no that calls a halt ("no stop", "ruko mat karo"), rather than turning down an offer."""
-    said = _spelt_out(normalise(_strip_invisible(text))).split()
+    said = _spelt_out(normalise(_in_latin(_strip_invisible(text)))).split()
     halts = set(said) <= _HOLDS | _WITH_NO | _NO and bool(_HOLDS.intersection(said))
     return halts and "?" not in _fold(text)
 
@@ -260,4 +282,5 @@ def says_to_order(text: str) -> bool:
     """A yes that names what to do ("ok order kar do"), so it needs no question before it."""
     if classify_reply(text) != "yes":
         return False
-    return _SAYS_TO_ORDER.search(_spelt_out(normalise(_strip_invisible(text)))) is not None
+    said = _spelt_out(normalise(_in_latin(_strip_invisible(text))))
+    return _SAYS_TO_ORDER.search(said) is not None
