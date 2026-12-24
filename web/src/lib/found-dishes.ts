@@ -43,7 +43,7 @@ function mentions(text: string, names: Iterable<string>): { name: string; at: nu
   return found.sort((a, b) => a.at - b.at);
 }
 
-const PRICE = /₹\s?([\d,]+)/;
+const PRICE = /(?:₹|\bRs\.?)\s?([\d,]+)/i;
 const SAYS_NO = /\b(?:no|not|nahi|nahin|nhi)\b|n['\u2019]t\b/i;
 
 /** The dishes Genie names in its reply, in its order. A dish several places have is the one from
