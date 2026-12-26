@@ -24,6 +24,7 @@ from twiggy.genie.intent import (
     FALLBACK_INTENT,
     INTENT_INSTRUCTIONS,
     Intent,
+    only_points,
     own_allergies,
     parse_intent,
     speaks_of_others,
@@ -339,3 +340,39 @@ def test_whose_allergy_it_is(text: str, declared: list[str], own: list[str], oth
 )
 def test_whether_somebody_else_is_named(text: str, someone: bool):
     assert speaks_of_others(text) is someone
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'll take two of those.",
+        "ill have that one please",
+        "give me 2 of them",
+        "order it",
+        "the same",
+        "wahi de do",
+        "woh wala dena bhai",
+        "do aur wahi chahiye",
+    ],
+)
+def test_words_that_only_point_name_no_dish(text: str):
+    assert only_points(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'll take two of those dosas",
+        "two",
+        "give me two",
+        "yes",
+        "is it spicy",
+        "cancel it",
+        "that place from yesterday",
+        "wahi biryani de do",
+        "same as last time",
+        "",
+    ],
+)
+def test_other_words_are_left_to_the_model(text: str):
+    assert not only_points(text)

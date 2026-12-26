@@ -216,6 +216,27 @@ def _prompt(text: str, *, cart_item_count: int, last_assistant_text: str, standi
     )
 
 
+_POINTS = {
+    *("it", "that", "those", "these", "this", "them", "same"),
+    *("wahi", "wohi", "woh", "wo", "vo", "yeh", "ye", "yahi"),
+}
+_AROUND = {
+    *("i", "ill", "we", "well", "will", "would", "id", "like", "want", "take", "have", "get"),
+    *("give", "me", "us", "can", "could", "you", "please", "pls", "just", "ok", "okay", "so"),
+    *("order", "add", "buy", "the", "of", "one", "ones", "two", "three", "four", "five", "both"),
+    *("more", "another", "go", "ahead", "and", "with", "ek", "do", "teen", "char", "aur", "bhi"),
+    *("wala", "wali", "wale", "de", "dena", "dedo", "chahiye", "mujhe", "humein", "hame"),
+    *("mangwa", "manga", "mangao", "kar", "kardo", "bhai", "yaar", "ji", "bas"),
+}
+
+
+def only_points(text: str) -> bool:
+    """Whether a message is nothing but a word for something said earlier: "two of those",
+    "wahi de do". The model has read "those" as the name of a dish."""
+    words = re.findall(r"[^\W\d_]+", re.sub(r"['\u2019]", "", text.lower()))
+    return any(w in _POINTS for w in words) and all(w in _POINTS or w in _AROUND for w in words)
+
+
 async def parse_intent(
     model: Model,
     text: str,

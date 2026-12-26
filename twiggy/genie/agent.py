@@ -142,6 +142,7 @@ from twiggy.genie.decide import WHAT_CHIPS, WHAT_QUESTION, TurnState, decide, gr
 from twiggy.genie.history import FULL_HISTORY_TURNS, NO_REPLY, build_history
 from twiggy.genie.intent import (
     Intent,
+    only_points,
     own_allergies,
     parse_intent,
     speaks_of_others,
@@ -739,6 +740,8 @@ class _Turn:
             if (reply != "other" or only_approves(self.message)) and self._in_hindi(prev):
                 # "👍" and "ok" are in no language; the chat they answer is.
                 intent = intent.model_copy(update={"language": "hinglish"})
+            if only_points(self.message) and not prev.assistant_text:  # at nothing: ask
+                intent = intent.model_copy(update={"has_target": False, "refers_to_previous": True})
             own = own_allergies(self.message, intent.declared_allergens)
             for_this_order = [name for name in intent.declared_allergens if name not in own]
             leave_out, unchecked = normalize_allergens(for_this_order)

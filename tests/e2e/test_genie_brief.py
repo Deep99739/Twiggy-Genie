@@ -340,3 +340,11 @@ async def test_an_order_being_placed_is_not_stopped(monkeypatch: pytest.MonkeyPa
     assert agent.stop_turn("turn_1") == "placing"
     await task  # not cancelled
     assert agent.stop_turn("turn_2") == "elsewhere"
+
+
+async def test_two_of_those_with_nothing_before_it_is_asked_about(chat: Chat, token: str):  # noqa: F811
+    """Seen with a real model: it read "those" as a dish, so the question was left to chance."""
+    misread = {**ORDER, "has_target": True, "refers_to_previous": False, "quantity": 2}
+    t = await chat(token, "I'll take two of those.", {"intent": misread, "steps": [says("Which?")]})
+    assert t.of("clarify")[0]["question"].startswith("What would you like two of?")
+    assert t.tool_calls == [] and t.of("preview") == []
