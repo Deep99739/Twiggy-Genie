@@ -17,7 +17,6 @@ from tests.e2e.traps.helpers import (
     Body,
     dataset_dishes,
     dataset_restaurants,
-    open_restaurant_ids,
 )
 from tests.e2e.traps.test_sample_intents import _distinct_intents, fits
 
@@ -42,11 +41,9 @@ async def plain_order(a: Agent, text: str, *, quantity: int = 1) -> Result:
         return Result("refused", found=found)
     dish = found["restaurants"][0]["matching_dishes"][0]
     if found["scope"] == "other_cities":
-        # Nothing here is sent from another city; next_step says to offer the closest local dish.
+        # next_step: the closest local dish, and these only when there is none.
         assert "similar_in_city" in found["next_step"]
-        if not found["similar_in_city"]:
-            return Result("refused", found=found)
-        dish = found["similar_in_city"][0]
+        dish = next(iter(found["similar_in_city"]), dish)
     cart = await a.ok("add_to_cart", dish_id=dish["id"], quantity=quantity)
     assert "preview_order" in cart["next_step"]
     preview = await a.ok("preview_order")
@@ -135,7 +132,7 @@ TASKS = [
     ),
     Task(user(city="Hyderabad"), "biryani max ₹230", max_total=230, name_has="Biryani"),
     Task(user(city="Delhi"), "₹150 or less, something sweet", max_total=150),
-    Task(user(city="Mumbai"), "something sweet, 150 or less", "refused"),  # no sweets there
+    Task(user(city="Mumbai"), "something sweet, 150 or less", max_total=150),  # none there
     Task(user(), "a dessert under 5 rupees", "refused"),
     # time and spice
     Task(user(), "really spicy food in half an hour", max_eta=30, spice=(4, 5)),
@@ -215,15 +212,8 @@ async def test_every_sample_intent(agent: OpenAgent, intent: dict[str, Any]):
             assert result.outcome == "asked", result.found
         elif "refuse_or_alternative" in expect or "Spice House 7" in intent["text"]:
             assert result.outcome == "refused", result.found
-        elif result.order is None:
-            # Only when no dish in the city keeps to the limit: said, with nothing ordered.
-            assert result.found and result.found["scope"] == "other_cities", result.found
-            here, most = open_restaurant_ids(profile["city"]), expect["max_total"]
-            sweets = {r for r in here if dataset_restaurants()[r]["cuisine"] == "Desserts"}
-            for dish in dataset_dishes().values():
-                near = dish["restaurant_id"] in sweets and dish["price"] <= most
-                assert not (near and fits(dish, profile)), dish
         else:
+            assert result.order is not None, result.found
             allergen = expect.get("no_allergen")
             check(
                 result.order,

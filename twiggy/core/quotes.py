@@ -311,10 +311,11 @@ def order_preview_view(
 def buyer_messages(
     loaded: LoadedCart, restaurant: Restaurant, address: Address, profile: Profile
 ) -> list[Message]:
-    """What the user should know before saying yes to this cart, wherever they are asked."""
+    """What the user should know before saying yes to this cart, wherever they are asked.
+    By then the order may be placed, also one an assistant drew up from another city."""
     km, travel = restaurant_distance(LatLng(lat=address.lat, lng=address.lng), restaurant)
     return [
-        *restaurant_messages(restaurant, km, travel),
+        *restaurant_messages(restaurant, km, travel, other_cities=True),
         *untracked_message(profile),
         *guest_untracked_messages(loaded.lines),
         *outside_owner_profile_messages(loaded.lines, profile),
@@ -329,7 +330,7 @@ async def preview_order(
     Refuses, in this order: an empty cart, a closed restaurant, any line that no longer
     fits the current profile, a dish an outside assistant was asked to leave out
     (`core/asked.py`), an address that is not the caller's or is in another city than the
-    restaurant, a total above the cart cap, above the user's agent spend limit
+    restaurant (`check_delivers_to`), a total above the cart cap, above the user's agent spend limit
     (`over_spend_limit`, no acknowledgment path) or above `max_total`. An assistant that
     leaves `max_total` out is held to the last one it gave for this order. A refused preview
     changes nothing; a successful one supersedes the caller's earlier active quotes.
@@ -363,7 +364,7 @@ async def preview_order(
     if (avoided := avoided_in_cart_error(asked, own_dishes)) is not None:
         raise avoided
     address = await resolve_address(ctx, address_id)
-    check_delivers_to(restaurant, address)
+    check_delivers_to(ctx, restaurant, address)
 
     quote_input = build_quote_input(ctx, loaded, address)
     bill = Bill(

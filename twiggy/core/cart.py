@@ -28,6 +28,7 @@ from twiggy.core.asked import asked_to_avoid, avoided_error, what_was_asked
 from twiggy.core.catalog import (
     ASK_BEFORE_SWITCHING,
     restaurant_messages,
+    sends_to_other_cities,
     to_dish_view,
     untracked_message,
 )
@@ -225,7 +226,11 @@ async def cart_result(ctx: Ctx, profile: Profile | None = None) -> CartResult:
             km = 0.0  # with no address, distance is unknown: only the closed check applies
             if origin is not None:
                 km, travel = restaurant_distance(origin, restaurant)
-            messages.extend(restaurant_messages(restaurant, km, travel or 0))
+            messages.extend(
+                restaurant_messages(
+                    restaurant, km, travel or 0, other_cities=sends_to_other_cities(ctx)
+                )
+            )
         view = CartView(
             cart_id=loaded.cart.id,
             version=loaded.cart.version,

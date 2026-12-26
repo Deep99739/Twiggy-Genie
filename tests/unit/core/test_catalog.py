@@ -374,9 +374,10 @@ async def test_falls_back_to_other_cities_when_the_city_has_none(make_user: Make
     assert all(r.city != "Pune" for r in out.restaurants)
     assert all("Paneer Biryani" in d.name for r in out.restaurants for d in r.matching_dishes)
     assert any(
+        # Both a model and Genie once read "hours to arrive" as "cannot be ordered".
         m.code == "no_match_in_city"
         and m.severity == "requires_buyer_review"
-        and "cannot deliver to the user's address" in m.content
+        and "They can be ordered from" in m.content
         for m in out.messages
     )
     assert out.similar_in_city and all(
@@ -880,6 +881,10 @@ async def test_messages(make_user: MakeUser):
     far = await get_menu(mumbai, restaurant_id="R001")
     msg = next(m for m in far.messages if m.code == "far_restaurant")
     assert msg.severity == "requires_buyer_review"
+    assert "Bengaluru" in msg.content and "It can be ordered from" in msg.content
+    assert str(far.restaurant.travel_minutes) in msg.content
+    on_site = await get_menu(replace(mumbai, via="web"), restaurant_id="R001")
+    msg = next(m for m in on_site.messages if m.code == "far_restaurant")
     assert "Bengaluru" in msg.content and "cannot deliver" in msg.content
     assert far.restaurant.distance_km > 25
 

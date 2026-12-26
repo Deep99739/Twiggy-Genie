@@ -842,9 +842,20 @@ def _cannot_tell(words: Sequence[str]) -> Message:
     )
 
 
-def restaurant_messages(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
-    """Warnings about a restaurant itself: closed now, or far from the delivery address."""
-    return [*_closed_message(restaurant), *_far_message(restaurant, km, travel)]
+def restaurant_messages(
+    restaurant: Restaurant, km: float, travel: int, *, other_cities: bool
+) -> list[Message]:
+    """Warnings about a restaurant itself: closed now, or far from the delivery address.
+    `other_cities`: whether it can be ordered from when it is in another one."""
+    far = _far_message(restaurant, km, travel, other_cities=other_cities)
+    return [*_closed_message(restaurant), *far]
+
+
+def sends_to_other_cities(ctx: Ctx) -> bool:
+    """On our own site and in Genie, food comes from the user's city, as on any delivery app.
+    An assistant they chose may still order further away: it is told how long that takes, and
+    the preview says so before anyone says yes."""
+    return ctx.via == "agent"
 
 
 def _closed_message(restaurant: Restaurant) -> list[Message]:
@@ -859,11 +870,18 @@ def _closed_message(restaurant: Restaurant) -> list[Message]:
     ]
 
 
-def _far_message(restaurant: Restaurant, km: float, travel: int) -> list[Message]:
+def _far_message(
+    restaurant: Restaurant, km: float, travel: int, *, other_cities: bool
+) -> list[Message]:
     if km <= FAR_DISTANCE_KM:
         return []
     if km <= OTHER_CITY_KM:
         about = f"{km:.0f} km away. Delivery would take about {travel} minutes."
+    elif other_cities:
+        about = (
+            f"in {restaurant.city}, {km:.0f} km away. It can be ordered from, but delivery would "
+            f"take about {travel} minutes."
+        )
     else:
         about = (
             f"in {restaurant.city}, {km:.0f} km away, and cannot deliver to this address. Choose "
@@ -878,19 +896,27 @@ def _far_message(restaurant: Restaurant, km: float, travel: int) -> list[Message
     ]
 
 
-def check_delivers_to(restaurant: Restaurant, address: Address) -> None:
+def check_delivers_to(ctx: Ctx, restaurant: Restaurant, address: Address) -> None:
     """Restaurants deliver in their own city, to any address there."""
-    if restaurant.city != address.city:
+    if restaurant.city != address.city and not sends_to_other_cities(ctx):
         raise _out_of_area(restaurant, address.city)
 
 
 async def check_can_deliver(ctx: Ctx, restaurant: Restaurant) -> None:
     """The same before an address is chosen: one of the caller's has to be in that city."""
+    if sends_to_other_cities(ctx):
+        return
     cities = set(
         await ctx.session.scalars(select(Address.city).where(Address.user_id == ctx.user_id))
     )
     if cities and restaurant.city not in cities:
         raise _out_of_area(restaurant, ", ".join(sorted(cities)))
+
+
+def _other_cities_note(ctx: Ctx) -> str:
+    if sends_to_other_cities(ctx):
+        return "They can be ordered from, but the food would take hours to arrive."
+    return "They cannot deliver to the user's address."
 
 
 def _out_of_area(restaurant: Restaurant, delivery_city: str) -> DomainError:
@@ -1396,7 +1422,11 @@ async def search_restaurants(
     similar: list[LocatedDishView] = []
     if scope == "other_cities" and request.named is not None:
         named_km, named_travel = _distance(caller, request.named)
-        messages.extend(_far_message(request.named, named_km, named_travel))
+        messages.extend(
+            _far_message(
+                request.named, named_km, named_travel, other_cities=sends_to_other_cities(ctx)
+            )
+        )
     elif scope == "other_cities":
         similar = _similar_in_city(
             city_restaurants, dishes, food_words, caller, search_profile, filters, include_closed
@@ -1407,8 +1437,7 @@ async def search_restaurants(
                 severity="requires_buyer_review",
                 content=f"Nothing in {caller.city} matched. "
                 + (
-                    "These restaurants are in other cities and cannot deliver to the user's "
-                    "address."
+                    f"These restaurants are in other cities. {_other_cities_note(ctx)}"
                     if hits
                     else "Matches exist only in other cities."
                 )
@@ -1530,7 +1559,7 @@ async def get_menu(
     profile = caller.profile.model_copy(
         update={"allergens": sorted({*caller.profile.allergens, *request.diet.exclude})}
     )
-    messages = restaurant_messages(restaurant, km, travel)
+    messages = restaurant_messages(restaurant, km, travel, other_cities=sends_to_other_cities(ctx))
     messages.extend(untracked_message(caller.profile))
     messages.extend(_withheld_message(restaurant))
     messages.extend(_request_messages(request))

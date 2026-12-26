@@ -273,11 +273,8 @@ async def test_an_address_move_racing_a_preview_never_misdelivers(
                 api.post("/api/v1/orders/preview"), api.patch("/api/v1/profile", {"city": city})
             )
             assert moved.status_code == 200, moved.text
+            assert previewed.status_code == 200, previewed.text
             preview = previewed.json()
-            if previewed.status_code != 200:  # the move came first: too far for this restaurant
-                assert preview["error"]["code"] == "out_of_delivery_area", previewed.text
-                outcomes.append("too_far")
-                continue
             placed = await api.post(
                 "/api/v1/orders", {"confirmation_id": preview["confirmation_id"]}
             )

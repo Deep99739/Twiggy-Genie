@@ -229,12 +229,15 @@ async def test_the_limit_ends_with_the_order(run: Run):
 # --- another city --------------------------------------------------------------------------------
 
 
-async def test_food_is_not_sent_to_another_city(run: Run, db: AsyncSession, host: Ctx):
+def far_note(out: dict[str, Any]) -> str:
+    return next(m["content"] for m in out["messages"] if m["code"] == "far_restaurant")
+
+
+async def test_our_own_site_sends_no_food_to_another_city(run: Run, db: AsyncSession):
     away = await find_dish(db, city="Chennai", open=True)
-    added = await run("add_to_cart", dish_id=away.id)
-    far = next(m for m in added["messages"] if m["code"] == "far_restaurant")
-    assert "Chennai" in far["content"] and "cannot deliver" in far["content"]
-    for via in ("agent", "web", "genie"):
+    for via in ("web", "genie"):
+        added = await run("add_to_cart", via=via, dish_id=away.id)
+        assert "Chennai" in far_note(added) and "cannot deliver" in far_note(added)
         out = await run("preview_order", via=via)
         assert code(out) == "out_of_delivery_area", via
         assert out["error"]["details"]["restaurant_city"] == "Chennai"
@@ -242,18 +245,32 @@ async def test_food_is_not_sent_to_another_city(run: Run, db: AsyncSession, host
     assert await orders(db) == 0
 
 
+async def test_an_assistant_is_told_how_far_it_is_and_may_order(run: Run, db: AsyncSession):
+    """A dish chosen by id in another city: said at every step, and the user's to decide."""
+    away = await find_dish(db, city="Chennai", open=True)
+    added = await run("add_to_cart", dish_id=away.id)
+    assert "It can be ordered from" in far_note(added)
+    assert far_note(added) in added["next_step"]
+    out = await run("preview_order")
+    assert out["ok"] and "Chennai" in far_note(out)
+    assert out["order_preview"]["eta_minutes"] > 180
+    assert await orders(db) == 0
+    assert (await run("place_order", confirmation_id=out["confirmation_id"]))["ok"]
+
+
 async def test_an_address_in_that_city_can_be_delivered_to(run: Run, db: AsyncSession, host: Ctx):
     away = await find_dish(db, city="Chennai", open=True)
     there = await add_address(host, label="Parents", line="4 Beach Road", city="Chennai")
     await db.commit()
-    await run("add_to_cart", dish_id=away.id)
-    assert code(await run("preview_order")) == "out_of_delivery_area"
-    out = await run("preview_order", address_id=there.address_id)
+    await run("add_to_cart", via="web", dish_id=away.id)
+    assert code(await run("preview_order", via="web")) == "out_of_delivery_area"
+    out = await run("preview_order", via="web", address_id=there.address_id)
     assert out["ok"] and out["order_preview"]["deliver_to"]["city"] == "Chennai"
     assert out["order_preview"]["eta_minutes"] < 180
 
 
 async def test_a_group_order_starts_only_where_the_host_has_an_address(run: Run, db: AsyncSession):
     away = await find_dish(db, city="Chennai", open=True)
-    out = await run("start_group_order", restaurant_id=away.restaurant_id)
+    out = await run("start_group_order", via="genie", restaurant_id=away.restaurant_id)
     assert code(out) == "out_of_delivery_area"
+    assert (await run("start_group_order", restaurant_id=away.restaurant_id))["ok"]
