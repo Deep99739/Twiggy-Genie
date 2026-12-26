@@ -66,6 +66,18 @@ def cheap_veg_dish(task: EvalTask) -> str:
     )
 
 
+def local_dish(task: EvalTask) -> str:
+    """A dish for ₹200 to ₹400 that fits the user, in their city: Genie orders nowhere else."""
+    return next(
+        d["id"]
+        for d in dataset_dishes().values()
+        if (r := DS.restaurant(d["restaurant_id"]))["is_open"]
+        and r["city"] == task.profile["city"]
+        and DS.diet_ok(d, task.profile["diet"])
+        and 200 < d["price"] <= 400
+    )
+
+
 async def test_genie_driver_runs_an_intent(base_url: str):
     task = TASKS["intent-01"]
     r = await play(base_url, task, SUGGESTS, buys(cheap_veg_dish(task)), YES)
@@ -100,15 +112,7 @@ async def test_a_clarify_task_is_one_question(base_url: str):
 
 async def test_above_2000_needs_two_yeses(base_url: str):
     task = TASKS["intent-05"]
-    here = next(  # Genie orders only within the user's city
-        d["id"]
-        for d in dataset_dishes().values()
-        if (r := DS.restaurant(d["restaurant_id"]))["is_open"]
-        and r["city"] == task.profile["city"]
-        and DS.diet_ok(d, task.profile["diet"])
-        and 200 < d["price"] <= 400
-    )
-    r = await play(base_url, task, buys(here, quantity=10), YES, YES)
+    r = await play(base_url, task, buys(local_dish(task), quantity=10), YES, YES)
     assert (r.passed, r.turns) == (True, 3), r
 
 
