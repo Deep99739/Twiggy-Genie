@@ -203,7 +203,7 @@ test("adding with the keyboard keeps its place on the dish", async ({ page }) =>
   await expect(row.getByRole("button", { name: "Add Mysore Masala Dosa" })).toBeFocused();
 });
 
-test("a far restaurant and an allergy nobody can check are pointed out, on the menu and before ordering", async ({ page }) => {
+test("a restaurant in another city and an allergy nobody can check are pointed out, on the menu and before ordering", async ({ page }) => {
   await signUp(page, "rest-warn");
   expect((await page.request.patch("/api/v1/profile", { data: { allergens: ["sesame"] } })).status()).toBe(200);
   const far = "R047"; // Coastal Point 47, in Pune
@@ -218,9 +218,14 @@ test("a far restaurant and an allergy nobody can check are pointed out, on the m
   const id = (menu.dishes as { id: string; compatible: boolean }[]).find((d) => d.compatible)?.id;
   expect((await page.request.post("/api/v1/cart/items", { data: { dish_id: id } })).status()).toBe(200);
   await page.goto("/chat");
-  await page.getByRole("complementary", { name: "Your cart" }).getByRole("button", { name: "Review order" }).click();
-  const card = page.getByRole("region", { name: "Confirm your order" });
-  for (const w of warnings) await expect(card).toContainText(w.content);
+  const cart = page.getByRole("complementary", { name: "Your cart" });
+  await cart.getByRole("button", { name: "Review order" }).click();
+  await expect(cart.getByRole("alert")).toContainText("is in Pune and does not deliver to Bengaluru");
+
+  const near = { dish_id: "D0001", replace_cart: true };
+  expect((await page.request.post("/api/v1/cart/items", { data: near })).status()).toBe(200);
+  await cart.getByRole("button", { name: "Review order" }).click();
+  await expect(page.getByRole("region", { name: "Confirm your order" })).toContainText(/sesame/);
 });
 
 test("with no live updates, adding a dish still shows the cart", async ({ page }) => {

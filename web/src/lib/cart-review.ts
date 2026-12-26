@@ -8,7 +8,7 @@ import type { CartView } from "./use-live";
 
 const FAILED = "Couldn't review this order. Try again.";
 /** Codes whose server message is already written for the person reading it. */
-const PLAIN = new Set(["restaurant_closed", "allergen_conflict", "diet_conflict", "cart_limit_exceeded", "cart_empty"]);
+const PLAIN = new Set(["restaurant_closed", "allergen_conflict", "diet_conflict", "cart_limit_exceeded", "cart_empty", "out_of_delivery_area"]);
 
 export function reviewFailure(error: unknown): string {
   if (!(error instanceof ApiError)) return FAILED;

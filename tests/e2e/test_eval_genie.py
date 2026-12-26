@@ -100,7 +100,15 @@ async def test_a_clarify_task_is_one_question(base_url: str):
 
 async def test_above_2000_needs_two_yeses(base_url: str):
     task = TASKS["intent-05"]
-    r = await play(base_url, task, buys("D0001", quantity=10), YES, YES)
+    here = next(  # Genie orders only within the user's city
+        d["id"]
+        for d in dataset_dishes().values()
+        if (r := DS.restaurant(d["restaurant_id"]))["is_open"]
+        and r["city"] == task.profile["city"]
+        and DS.diet_ok(d, task.profile["diet"])
+        and 200 < d["price"] <= 400
+    )
+    r = await play(base_url, task, buys(here, quantity=10), YES, YES)
     assert (r.passed, r.turns) == (True, 3), r
 
 
