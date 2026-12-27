@@ -44,7 +44,7 @@ from starlette.background import BackgroundTask
 from twiggy.api.deps import ApiError, ClockDep, UserDep, current_user, request_sessionmaker
 from twiggy.config import get_settings
 from twiggy.core.events import LiveSnapshot, live_events
-from twiggy.core.live import Subscription, make_room
+from twiggy.core.live import Subscription, make_room, open_streams
 from twiggy.core.types import Ctx
 
 router = APIRouter(prefix="/api")
@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 PING_SECONDS = 15
 STATUS_MARGIN_SECONDS = 0.05  # look just after a status is due, never a hair before
 MAX_STREAMS_PER_USER = 3
+# Those told to end count until they have: a client that reads nothing can hold one open.
+MOST_STREAMS_UNCLOSED = 4 * MAX_STREAMS_PER_USER
+SEND_TIMEOUT_SECONDS = 30
+RETRY_AFTER_SECONDS = 5
 USER_EVENT = "user"
 STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 
@@ -113,6 +117,13 @@ async def stream_events(
 
 @router.get("/events")
 async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSourceResponse:
+    if open_streams(user_id) >= MOST_STREAMS_UNCLOSED:
+        raise ApiError(
+            429,
+            "too_many_streams",
+            "Too many live connections at once. Try again in a few seconds.",
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        )
     make_room(user_id, MAX_STREAMS_PER_USER)
     changes = Subscription(user_id)  # also this stream's place, until it is closed
 
@@ -145,6 +156,7 @@ async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSo
         body(),
         headers=STREAM_HEADERS,
         ping=PING_SECONDS,
+        send_timeout=SEND_TIMEOUT_SECONDS,
         sep="\n",
         ping_message_factory=lambda: ServerSentEvent(comment="ping", sep="\n"),
         background=BackgroundTask(changes.close),

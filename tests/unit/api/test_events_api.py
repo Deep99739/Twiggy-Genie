@@ -19,7 +19,7 @@ from tests.e2e.test_events import VEG, Stream, bearer, open_stream
 from tests.support import sql_statements
 from twiggy.api import events as events_api
 from twiggy.api.app import create_app
-from twiggy.core.live import open_streams
+from twiggy.core.live import Subscription, open_streams
 
 FETCH = {"X-Requested-With": "fetch"}
 
@@ -187,3 +187,19 @@ async def test_a_disconnect_unsubscribes_and_frees_the_slot(app_url: str) -> Non
         return open_streams(user_id) == 0
 
     assert await wait_until(freed, within=2, interval=0.01)
+
+
+async def test_streams_that_never_finish_ending_are_bounded(app_url: str) -> None:
+    """A client that opens streams and reads nothing: each is told to end, and none has."""
+    user_id, token = await _mint(app_url)
+    stuck = [Subscription(user_id) for _ in range(events_api.MOST_STREAMS_UNCLOSED)]
+    try:
+        async with httpx.AsyncClient(base_url=app_url, headers=bearer(token)) as http:
+            r = await http.get("/api/events")
+        assert r.status_code == 429 and r.json()["error"]["code"] == "too_many_streams"
+        assert int(r.headers["retry-after"]) > 0
+    finally:
+        for changes in stuck:
+            changes.close()
+    async with open_stream(app_url, token) as stream:
+        assert (await stream.next())[0] == "cart"
