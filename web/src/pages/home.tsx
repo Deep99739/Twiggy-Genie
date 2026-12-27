@@ -4,11 +4,13 @@ import { Link, useNavigate } from "react-router";
 import { AccountMenu } from "../components/account-menu";
 import { SkipLink } from "../components/app-layout";
 import { PhoneScene } from "../components/phone-scene";
+import { ApiError, api } from "../lib/api";
 import { MAX_ASK_CHARS, saveAsk } from "../lib/ask";
 import { useAuth } from "../lib/auth";
 import { platePhoto, platePhotoSet } from "../lib/dishes";
 import { ASKS, SHOWCASE, SHOWCASE_RULES, type ShowcaseRule, showcaseProblem } from "../lib/showcase";
 import { sessionStore } from "../lib/status-lines";
+import type { Me } from "../lib/types";
 import { prefersStill, useAsking, usePhoneChat } from "../lib/use-home-show";
 import "./home.css";
 
@@ -82,6 +84,7 @@ export function HomePage() {
                   Find food
                 </button>
               </form>
+              {!user && !loading && <DemoButton />}
             </div>
             <div className="home-pic" data-circle={ASKS[asking.now]?.circle} ref={asking.plates}>
               {ASKS.map((a, i) => (
@@ -147,6 +150,36 @@ export function HomePage() {
           </p>
         </div>
       </footer>
+    </div>
+  );
+}
+
+/** Signs the visitor in to a new account with its profile filled in. */
+function DemoButton() {
+  const { refresh } = useAuth();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onTry() {
+    setError(null);
+    setBusy(true);
+    try {
+      await api<Me>("/api/auth/demo", { method: "POST", body: {} });
+      await refresh();
+      navigate("/chat");
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Couldn't open the demo. Try again.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="home-demo">
+      <button type="button" aria-busy={busy} disabled={busy} onClick={onTry}>
+        {busy ? "Opening the demo" : "Try the demo"}
+      </button>
+      {error ? <p role="alert">{error}</p> : <p>No sign-up. Starts as a vegetarian in Bengaluru who avoids peanuts.</p>}
     </div>
   );
 }

@@ -111,6 +111,38 @@
     color: var(--color-on-ink);
     font-size: 1.25rem;
   }
+  .home-demo {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1rem;
+    max-width: 33.75rem;
+    margin-top: 1.25rem;
+
+    button {
+      flex: none;
+      height: 3rem;
+      padding-inline: 1.5rem;
+      border: 1.5px solid rgb(from var(--color-canvas) r g b / 0.55);
+      border-radius: 999px;
+      font-weight: 650;
+      transition:
+        transform 160ms var(--ease-out-strong),
+        background-color 200ms ease;
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+    button:disabled {
+      opacity: 0.7;
+    }
+    p {
+      flex: 1 1 14rem;
+      color: var(--color-on-ink);
+      font-size: 1rem;
+      line-height: 1.4;
+    }
+  }
   .home-find {
     display: flex;
     align-items: center;
@@ -599,6 +631,10 @@
       text-underline-offset: 6px;
     }
     .home-top nav .home-enter:hover {
+      border-color: var(--color-canvas);
+      background: rgb(from var(--color-canvas) r g b / 0.1);
+    }
+    .home-demo button:hover:not(:disabled) {
       border-color: var(--color-canvas);
       background: rgb(from var(--color-canvas) r g b / 0.1);
     }

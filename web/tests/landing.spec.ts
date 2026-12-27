@@ -198,3 +198,24 @@ test("no page is wider than the screen", async ({ page, browser }) => {
   }
   await visitor.close();
 });
+
+test("one press on the home page signs a visitor in, ready to order", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try the demo" }).click();
+  await expect(page).toHaveURL(/\/chat/);
+  await expect(composer(page)).toBeVisible();
+  // Signed in now, so there is nothing left to offer.
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "Open Twiggy" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try the demo" })).toBeHidden();
+});
+
+test("the demo button says so when it could not sign in", async ({ page }) => {
+  await page.route("**/api/auth/demo", (route) =>
+    route.fulfill({ status: 429, json: { error: { code: "rate_limited", message: "Too many demo attempts; retry later." } } }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try the demo" }).click();
+  await expect(page.getByRole("alert")).toContainText("Too many attempts");
+  await expect(page.getByRole("button", { name: "Try the demo" })).toBeEnabled();
+});
