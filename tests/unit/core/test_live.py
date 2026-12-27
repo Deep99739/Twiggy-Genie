@@ -3,7 +3,7 @@
 import asyncio
 import time
 
-from twiggy.core.live import Subscription, _open, notify, open_streams
+from twiggy.core.live import Subscription, _open, make_room, notify, open_streams
 
 
 async def _wakes(changes: Subscription, *, within: float = 0.05) -> bool:
@@ -57,3 +57,20 @@ async def test_closing_leaves_nothing_behind() -> None:
     assert open_streams("usr_1") == 0 and "usr_1" not in _open
     notify("usr_1")  # nobody is listening
     assert "usr_1" not in _open
+
+
+async def test_making_room_ends_the_oldest_and_only_as_many_as_needed() -> None:
+    a, b, c = (Subscription("usr_1") for _ in range(3))
+    other = Subscription("usr_2")
+    try:
+        make_room("usr_1", 4)
+        assert not (a.ended or b.ended or c.ended)
+        make_room("usr_1", 3)
+        assert a.ended and not (b.ended or c.ended or other.ended)
+        make_room("usr_1", 3)  # `a` is on its way out: it is not counted again
+        assert not b.ended
+        a.clear()
+        assert await _wakes(a)  # an ended stream never waits
+    finally:
+        for changes in (a, b, c, other):
+            changes.close()

@@ -10,12 +10,13 @@ import json
 import secrets
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import httpx
 
 from tests.e2e.conftest import McpFactory, MintToken, call, sign_up, wait_until
+from twiggy.api.events import MAX_STREAMS_PER_USER
 
 VEG = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"}
 STATUS_ORDER = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
@@ -142,21 +143,32 @@ async def test_stream_requires_auth(base_url: str) -> None:
         assert r.status_code == 401
 
 
-async def test_stream_count_is_bounded_per_user(base_url: str, mint_token: MintToken) -> None:
+async def test_a_stream_too_many_takes_the_oldest_ones_place(
+    base_url: str, mint_token: MintToken
+) -> None:
+    """A page just opened always gets its stream: the host may not have said that the pages
+    before it are gone, and those would hold every place for minutes."""
     token, other = await mint_token(**VEG), await mint_token(**VEG)
     async with (
-        open_stream(base_url, token),
-        open_stream(base_url, token),
-        open_stream(base_url, token),
+        open_stream(base_url, other) as theirs,
+        open_stream(base_url, token) as oldest,
+        AsyncExitStack() as opened,
     ):
-        async with httpx.AsyncClient(base_url=base_url) as http:
-            extra = await http.get("/api/events", headers=bearer(token))
-            assert extra.status_code == 429
-            assert extra.json()["error"]["code"] == "too_many_streams"
-            assert int(extra.headers["retry-after"]) > 0
-        # Another user is not affected.
-        async with open_stream(base_url, other) as stream:
+        assert (await theirs.next())[0] == (await oldest.next())[0] == "cart"
+        rest = []
+        for _ in range(MAX_STREAMS_PER_USER):  # one more than there is room for
+            stream = await opened.enter_async_context(open_stream(base_url, token))
             assert (await stream.next())[0] == "cart"
+            rest.append(stream)
+        assert await oldest.ended(within=2)
+        # The others, and another user's, still hear of changes.
+        async with httpx.AsyncClient(base_url=base_url, headers=bearer(token)) as http:
+            await http.post("/api/v1/cart/items", json={"dish_id": "D0001"})
+        for stream in rest:
+            await stream.until("cart", lambda c: c["item_count"] == 1, within=2)
+        async with httpx.AsyncClient(base_url=base_url, headers=bearer(other)) as http:
+            await http.post("/api/v1/cart/items", json={"dish_id": "D0001"})
+        await theirs.until("cart", lambda c: c["item_count"] == 1, within=2)
 
 
 async def test_closing_a_stream_frees_it(base_url: str, mint_token: MintToken) -> None:

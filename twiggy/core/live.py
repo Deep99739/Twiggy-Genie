@@ -15,7 +15,7 @@ Call it from the event loop, never from another thread. Nothing here touches the
 
 import asyncio
 
-_open: dict[str, set["Subscription"]] = {}
+_open: dict[str, list["Subscription"]] = {}  # each user's, oldest first
 
 
 class Subscription:
@@ -23,8 +23,9 @@ class Subscription:
 
     def __init__(self, user_id: str) -> None:
         self.user_id = user_id
+        self.ended = False  # told to stop: a newer stream needs its place
         self._changed = asyncio.Event()
-        _open.setdefault(user_id, set()).add(self)
+        _open.setdefault(user_id, []).append(self)
 
     def clear(self) -> None:
         """Forget earlier signals. Call it before reading, never after: a change that lands
@@ -32,25 +33,44 @@ class Subscription:
         self._changed.clear()
 
     async def wait(self, seconds: float) -> None:
-        """Return at the first signal since `clear`, or after `seconds` without one."""
+        """Return at the first signal since `clear`, or after `seconds` without one. At once
+        when the stream has been told to stop."""
+        if self.ended:
+            return
         try:
             async with asyncio.timeout(seconds):
                 await self._changed.wait()
         except TimeoutError:
             pass
 
+    def end(self) -> None:
+        """Tell the stream to stop."""
+        self.ended = True
+        self._changed.set()
+
     def close(self) -> None:
         """Leave the list; harmless when called again."""
         streams = _open.get(self.user_id)
-        if streams is None:
+        if streams is None or self not in streams:
             return
-        streams.discard(self)
+        streams.remove(self)
         if not streams:
             del _open[self.user_id]
 
 
 def open_streams(user_id: str) -> int:
     return len(_open.get(user_id, ()))
+
+
+def make_room(user_id: str, most: int) -> None:
+    """End the user's oldest streams until one more makes `most` at the most.
+
+    The oldest, as they may well have nobody at the other end: not every host says when a
+    browser has gone away.
+    """
+    streams = [stream for stream in _open.get(user_id, ()) if not stream.ended]
+    for stream in streams[: max(0, len(streams) - most + 1)]:
+        stream.end()
 
 
 def notify(user_id: str) -> None:

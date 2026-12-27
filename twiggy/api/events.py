@@ -25,9 +25,8 @@ or token that expires while a stream is open is noticed there, or sooner if the 
 
 The route is long-lived, so it never holds a database session between checks: each
 check opens a fresh, short session and closes it before anything is sent. A user may
-have MAX_STREAMS_PER_USER streams open (a few tabs); one more is a 429. The count is
-kept in this process, and a stream's slot is freed as soon as it ends, the client goes
-away included.
+have MAX_STREAMS_PER_USER streams open (a few tabs); one more ends the oldest, which may be a
+page that is long gone, as not every host tells us so. The count is kept in this process.
 """
 
 import json
@@ -45,7 +44,7 @@ from starlette.background import BackgroundTask
 from twiggy.api.deps import ApiError, ClockDep, UserDep, current_user, request_sessionmaker
 from twiggy.config import get_settings
 from twiggy.core.events import LiveSnapshot, live_events
-from twiggy.core.live import Subscription, open_streams
+from twiggy.core.live import Subscription, make_room
 from twiggy.core.types import Ctx
 
 router = APIRouter(prefix="/api")
@@ -54,7 +53,6 @@ logger = logging.getLogger(__name__)
 PING_SECONDS = 15
 STATUS_MARGIN_SECONDS = 0.05  # look just after a status is due, never a hair before
 MAX_STREAMS_PER_USER = 3
-RETRY_AFTER_SECONDS = 5
 USER_EVENT = "user"
 STREAM_HEADERS = {"cache-control": "no-cache", "x-accel-buffering": "no"}
 
@@ -109,20 +107,14 @@ async def stream_events(
             yield b"".join(frames)
         left = deadline - time.monotonic()
         await changes.wait(min(left, recheck, _seconds_until(before.next_change, clock())))
-        if time.monotonic() >= deadline:
+        if changes.ended or time.monotonic() >= deadline:
             return
 
 
 @router.get("/events")
 async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSourceResponse:
-    if open_streams(user_id) >= MAX_STREAMS_PER_USER:
-        raise ApiError(
-            429,
-            "too_many_streams",
-            f"At most {MAX_STREAMS_PER_USER} live connections at once. Close a tab and try again.",
-            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
-        )
-    changes = Subscription(user_id)  # also this stream's slot, until it is closed
+    make_room(user_id, MAX_STREAMS_PER_USER)
+    changes = Subscription(user_id)  # also this stream's place, until it is closed
 
     async def still_allowed() -> bool:
         # The connect-time check again, on the same cookie or Authorization header.
@@ -147,7 +139,7 @@ async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSo
         finally:
             changes.close()
 
-    # The generator's `finally` frees the slot when the stream ends or the client leaves;
+    # The generator's `finally` frees the place when the stream ends or the client leaves;
     # the background task covers a response whose body never started (a HEAD request).
     return EventSourceResponse(
         body(),
