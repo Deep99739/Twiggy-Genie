@@ -35,11 +35,12 @@ import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sse_starlette import EventSourceResponse, ServerSentEvent
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from twiggy.api.deps import ApiError, ClockDep, UserDep, current_user, request_sessionmaker
 from twiggy.config import get_settings
@@ -115,6 +116,21 @@ async def stream_events(
             return
 
 
+class LiveResponse(EventSourceResponse):
+    """A stream that gives up its place when the response is over, however it ends: finished,
+    the client gone, or a client that stopped reading."""
+
+    def __init__(self, body: AsyncIterator[bytes], changes: Subscription, **kwargs: Any) -> None:
+        super().__init__(body, **kwargs)
+        self._changes = changes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._changes.close()
+
+
 @router.get("/events")
 async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSourceResponse:
     if open_streams(user_id) >= MOST_STREAMS_UNCLOSED:
@@ -136,28 +152,20 @@ async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSo
 
     settings = get_settings()
 
-    async def body() -> AsyncIterator[bytes]:
-        try:
-            async for chunk in stream_events(
-                request_sessionmaker(request),
-                changes,
-                clock,
-                lifetime=settings.LIVE_STREAM_SECONDS,
-                recheck=settings.LIVE_RECHECK_SECONDS or math.inf,
-                allowed=still_allowed,
-            ):
-                yield chunk
-        finally:
-            changes.close()
-
-    # The generator's `finally` frees the place when the stream ends or the client leaves;
-    # the background task covers a response whose body never started (a HEAD request).
-    return EventSourceResponse(
-        body(),
+    body = stream_events(
+        request_sessionmaker(request),
+        changes,
+        clock,
+        lifetime=settings.LIVE_STREAM_SECONDS,
+        recheck=settings.LIVE_RECHECK_SECONDS or math.inf,
+        allowed=still_allowed,
+    )
+    return LiveResponse(
+        body,
+        changes,
         headers=STREAM_HEADERS,
         ping=PING_SECONDS,
         send_timeout=SEND_TIMEOUT_SECONDS,
         sep="\n",
         ping_message_factory=lambda: ServerSentEvent(comment="ping", sep="\n"),
-        background=BackgroundTask(changes.close),
     )

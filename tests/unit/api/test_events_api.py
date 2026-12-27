@@ -203,3 +203,22 @@ async def test_streams_that_never_finish_ending_are_bounded(app_url: str) -> Non
             changes.close()
     async with open_stream(app_url, token) as stream:
         assert (await stream.next())[0] == "cart"
+
+
+async def test_a_client_lost_before_the_first_byte_frees_the_place() -> None:
+    changes = Subscription("usr_lost")
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b"never read"
+
+    async def lost(_: object) -> None:
+        raise OSError("gone")
+
+    async def receive() -> dict[str, str]:
+        await asyncio.sleep(60)
+        return {"type": "http.disconnect"}
+
+    response = events_api.LiveResponse(body(), changes)
+    with pytest.raises(BaseException):  # noqa: B017, PT011 - whatever the server is told
+        await response({"type": "http", "method": "GET"}, receive, lost)
+    assert open_streams("usr_lost") == 0
