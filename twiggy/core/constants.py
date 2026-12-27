@@ -17,6 +17,7 @@ EVAL_TOKEN_TTL_DAYS = 14
 EVAL_TOKEN_RATE_PER_MINUTE = 60  # per IP
 SESSION_TTL_DAYS = 30  # web login
 LOGIN_RATE_PER_MINUTE = 10  # per IP and email
+DEMO_RATE_PER_MINUTE = 20  # per IP: one-press demo accounts
 CHAT_TURNS_PER_MINUTE = 20  # per user: each turn spends real model quota
 MAX_CHAT_MESSAGE_CHARS = 2000
 

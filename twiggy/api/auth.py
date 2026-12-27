@@ -1,4 +1,4 @@
-"""Web sign-up and login: /api/auth/signup, /login, /logout and /me.
+"""Web sign-up and login: /api/auth/signup, /login, /demo, /logout and /me.
 
 A successful sign-up or login sets the session token in an HttpOnly, SameSite=Lax cookie
 (Secure when COOKIE_SECURE). Login failures always answer the same 401, whatever went
@@ -27,13 +27,18 @@ from twiggy.config import get_settings
 from twiggy.core.accounts import (
     Account,
     account_info,
+    create_demo_user,
     log_in,
     log_out,
     session_user,
     sign_up,
     start_session,
 )
-from twiggy.core.constants import LOGIN_RATE_PER_MINUTE, SESSION_TTL_DAYS
+from twiggy.core.constants import (
+    DEMO_RATE_PER_MINUTE,
+    LOGIN_RATE_PER_MINUTE,
+    SESSION_TTL_DAYS,
+)
 from twiggy.core.errors import DomainError
 from twiggy.core.live import notify
 from twiggy.core.ratelimit import hit_rate_limit, retry_after_seconds
@@ -141,6 +146,24 @@ async def login(
         raise ApiError(401, "invalid_credentials", INVALID_CREDENTIALS)
     user_id = await session_user(session, token, now)
     assert user_id is not None  # created a moment ago in this transaction
+    account = await account_info(session, user_id)
+    await session.commit()
+    return _with_session_cookie(_account_body(account), token)
+
+
+@router.post("/demo")
+async def demo(
+    request: Request, session: SessionDep, clock: ClockDep, ip: ClientIpDep
+) -> JSONResponse:
+    """Sign the visitor in to a new demo account, ready to order from."""
+    now = clock()
+    require_json(request)
+    limited = await hit_rate_limit(session, f"demo:ip:{ip}", DEMO_RATE_PER_MINUTE, now)
+    await session.commit()
+    if limited:
+        raise _rate_limited(retry_after_seconds(now), "demo")
+    user_id = await create_demo_user(session, now)
+    token = await start_session(session, user_id, now)
     account = await account_info(session, user_id)
     await session.commit()
     return _with_session_cookie(_account_body(account), token)

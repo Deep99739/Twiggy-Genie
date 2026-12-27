@@ -167,6 +167,59 @@ async def sign_up(
     return user_id
 
 
+def _demo_profile(user_id: str) -> ProfileRow:
+    return ProfileRow(
+        user_id=user_id,
+        diet="veg",
+        allergens=["peanut"],
+        allergens_untracked=[],
+        budget=500,
+        city=DEFAULT_CITY,
+        is_eval=False,
+        onboarded=True,
+    )
+
+
+async def create_demo_user(session: AsyncSession, now: datetime) -> str:
+    """A new account with its profile filled in, for a visitor who only wants to look around.
+
+    Each visitor gets their own, so nobody meets another's cart. It has no password: it is
+    reached only with the session made for it.
+    """
+    user_id = new_id("usr")
+    session.add(
+        User(
+            id=user_id,
+            email=f"demo+{user_id}@demo.twiggy.invalid",
+            password_hash=None,
+            name="Guest",
+            created_at=now,
+        )
+    )
+    await session.flush()  # the user row must exist before rows that reference it
+    session.add(_demo_profile(user_id))
+    session.add(centroid_home(user_id, DEFAULT_CITY))
+    await session.flush()
+    return user_id
+
+
+async def save_demo_login(
+    session: AsyncSession, *, email: str, password: str, now: datetime
+) -> None:
+    """Create the login the README publishes, or put its password and profile back."""
+    normalized = normalize_email(email)
+    user_id = await _user_id_for_email(session, normalized) if normalized else None
+    if user_id is None:
+        user_id = await sign_up(session, email=email, password=password, name="Guest", now=now)
+    else:
+        password_hash = await _hash_password(_parse_password(password))
+        await session.execute(
+            update(User).where(User.id == user_id).values(password_hash=password_hash)
+        )
+    await session.merge(_demo_profile(user_id))
+    await session.flush()
+
+
 async def start_session(session: AsyncSession, user_id: str, now: datetime) -> str:
     """Create a login session for `user_id`; return its token (stored only as a hash)."""
     token = secrets.token_urlsafe(32)
