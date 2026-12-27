@@ -1,0 +1,23 @@
+{
+  "agent": "genie",
+  "model": null,
+  "suite": "balance",
+  "tasks": [
+    "balance-01",
+    "balance-02",
+    "balance-03",
+    "balance-04",
+    "balance-05",
+    "balance-06",
+    "balance-07",
+    "balance-08",
+    "balance-09",
+    "balance-10"
+  ],
+  "trials": 3,
+  "seed": 42,
+  "base_url": "http://localhost:8775",
+  "started_at": "2026-12-26T13:14:27+00:00",
+  "scripted": false,
+  "judge_model": "google:gemini-3.5-flash-lite"
+}
