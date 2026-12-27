@@ -205,6 +205,17 @@ async def test_a_signal_sends_the_change_at_once(
     assert time.monotonic() - committed < 1
 
 
+async def test_a_change_made_in_another_copy_of_the_app_is_seen_on_the_next_look(
+    sessionmaker: async_sessionmaker[AsyncSession], changes: Subscription
+) -> None:
+    """Nothing signals here: the other copy has its own list of open streams."""
+    stream = _frames(stream_events(sessionmaker, changes, _wall_clock, lifetime=30, recheck=0.2))
+    assert (await _next(stream))[1]["item_count"] == 0
+    await _commit(sessionmaker, changes.user_id, _add_a_dish)
+    name, cart = await _next(stream, within=3)
+    assert name == "cart" and cart["item_count"] == 1
+
+
 async def test_a_change_between_the_read_and_the_wait_is_not_lost(
     sessionmaker: async_sessionmaker[AsyncSession], changes: Subscription
 ) -> None:

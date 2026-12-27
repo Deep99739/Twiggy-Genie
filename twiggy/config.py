@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     INTERNAL_TOKEN_SECRET: str | None = None
     TRUSTED_PROXY_HOPS: int = 0
     ORDER_SIM_SECONDS_PER_MINUTE: float = 3
+    # How long one /api/events stream lasts; less than the host's limit on a request.
+    LIVE_STREAM_SECONDS: float = Field(default=900, gt=0)
+    # Where the host may run several copies of the app, a change made in another one wakes no
+    # stream in this one: look again this often. 0: only when woken.
+    LIVE_RECHECK_SECONDS: float = Field(default=0, ge=0)
     COOKIE_SECURE: bool = False
     # The built web app (`npm run build` in web/). Unset: the repo's web/dist. A missing
     # directory is fine: the API and /mcp run without the web app.

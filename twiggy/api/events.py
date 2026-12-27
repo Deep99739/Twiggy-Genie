@@ -17,8 +17,11 @@ order's status did. With nothing happening an open stream makes no database quer
 database can go to sleep: the `: ping` comment that keeps proxies from closing the
 connection, every 15 seconds, never touches it.
 
-After 15 minutes the stream ends and the browser reconnects. A session or token that
-expires while a stream is open is noticed there, or sooner if the stream wakes.
+Where the app runs as several copies (LIVE_RECHECK_SECONDS), a stream also looks every few
+seconds, as a change made in another copy does not wake it.
+
+After LIVE_STREAM_SECONDS (15 minutes) the stream ends and the browser reconnects. A session
+or token that expires while a stream is open is noticed there, or sooner if the stream wakes.
 
 The route is long-lived, so it never holds a database session between checks: each
 check opens a fresh, short session and closes it before anything is sent. A user may
@@ -40,6 +43,7 @@ from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.background import BackgroundTask
 
 from twiggy.api.deps import ApiError, ClockDep, UserDep, current_user, request_sessionmaker
+from twiggy.config import get_settings
 from twiggy.core.events import LiveSnapshot, live_events
 from twiggy.core.live import Subscription, open_streams
 from twiggy.core.types import Ctx
@@ -47,7 +51,6 @@ from twiggy.core.types import Ctx
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
 
-STREAM_SECONDS = 15 * 60
 PING_SECONDS = 15
 STATUS_MARGIN_SECONDS = 0.05  # look just after a status is due, never a hair before
 MAX_STREAMS_PER_USER = 3
@@ -74,12 +77,14 @@ async def stream_events(
     changes: Subscription,
     clock: Callable[[], datetime],
     *,
-    lifetime: float = STREAM_SECONDS,
+    lifetime: float,
+    recheck: float = math.inf,
     allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[bytes]:
     """What to send the user `changes` belongs to, one or more frames at a time, until
     `lifetime` seconds pass, `allowed` (asked before every read) says no, or the client
-    goes away (which cancels this at its next await)."""
+    goes away (which cancels this at its next await). It looks again after `recheck` seconds
+    at the latest."""
     deadline = time.monotonic() + lifetime
     before: LiveSnapshot | None = None
     while True:
@@ -103,7 +108,7 @@ async def stream_events(
             # In one piece, so a page that starts over is never briefly without its orders.
             yield b"".join(frames)
         left = deadline - time.monotonic()
-        await changes.wait(min(left, _seconds_until(before.next_change, clock())))
+        await changes.wait(min(left, recheck, _seconds_until(before.next_change, clock())))
         if time.monotonic() >= deadline:
             return
 
@@ -126,10 +131,17 @@ async def events(request: Request, user_id: UserDep, clock: ClockDep) -> EventSo
         except ApiError:
             return False
 
+    settings = get_settings()
+
     async def body() -> AsyncIterator[bytes]:
         try:
             async for chunk in stream_events(
-                request_sessionmaker(request), changes, clock, allowed=still_allowed
+                request_sessionmaker(request),
+                changes,
+                clock,
+                lifetime=settings.LIVE_STREAM_SECONDS,
+                recheck=settings.LIVE_RECHECK_SECONDS or math.inf,
+                allowed=still_allowed,
             ):
                 yield chunk
         finally:
